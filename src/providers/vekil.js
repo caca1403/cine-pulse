@@ -24,7 +24,7 @@
           - tek sağlayıcı 30 sn bütçeyi AŞAMAZ
    ========================================================================== */
 
-import { KAYIT, turDestekler, durumAyarla } from './kayit.js';
+import { KAYIT, turDestekler, durumAyarla, TEK_KAYNAK_MODU } from './kayit.js';
 import {
   alanYaniti, alanListesiIstegiMi, canliAlanlariYenile,
   gerektigindeYenile, alanYedekAdresleri, alanYedekOnayla, ALAN_OMUR_MS,
@@ -45,10 +45,10 @@ if (typeof fetch === 'function' && typeof window !== 'undefined') {
   // ÖLÇÜLEN SESSİZLİK (D, 2026-10-29): tazeleme hatası tamamıyla yutuluyordu;
   // alan adı taşındığında uygulamanın kendini düzeltip düzeltmediği hiç
   // bilinmiyordu. Yumuşak sinyal: tek satır uyarı, taramayı etkilemez.
-  setTimeout(() => { try { canliAlanlariYenile(); } catch (h) { console.warn('[kahraman] canlı alan adı tazeleme çağrısı başarısız —', String(h?.message || h).slice(0, 120)); } }, 1500);
+  setTimeout(() => { try { canliAlanlariYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (h) { console.warn('[kahraman] canlı alan adı tazeleme çağrısı başarısız —', String(h?.message || h).slice(0, 120)); } }, 1500);
   try {
     const zamanlayici = setInterval(() => {
-      try { gerektigindeYenile(undefined, { minAralikMs: ALAN_OMUR_MS }); }
+      try { gerektigindeYenile(undefined, { minAralikMs: ALAN_OMUR_MS, aktifKodlar: new Set(KAYIT.keys()) }); }
       catch (h) { console.warn('[kahraman] periyodik alan tazeleme başarısız —', String(h?.message || h).slice(0, 120)); }
     }, ALAN_OMUR_MS);
     // Node testlerine sızmayı önle: tarayıcıda interval uygulama ömrü boyunca kalır.
@@ -341,9 +341,40 @@ async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasl
   let cevap = null;
   try { cevap = await istek; } catch (e) { throw e; }
   try {
-    if (!cevap || typeof cevap.clone !== 'function' || !CF_KODLARI.has(cevap.status)) return cevap;
+    /* 2026-11-23 ÖLÇÜM: Node geçidi CF'li sayfalarda 403 değil BOŞ GÖVDELİ 404
+       de dönebiliyor (hdfilmcehennemi .mobi embed: Node 404/0 byte, Chromium
+       200/32 KB). 404 yalnız masaüstünde kurtarılır; gerçek 404 yine 404 döner. */
+    const masaustu = typeof window !== 'undefined' ? window.CinePulseDesktop : null;
+    const masaustuKurtarabilir = masaustu?.isDesktop === true && typeof masaustu.netFetch === 'function';
+    if (!cevap || typeof cevap.clone !== 'function'
+      || (!CF_KODLARI.has(cevap.status) && !(masaustuKurtarabilir && cevap.status === 404))) return cevap;
+    /* Masaüstü: önce Electron'un Chromium ağıyla dene (Node proxy'nin TLS'i CF'ye
+       takılıyor; Chromium ~150 ms'de 200 alıyor). Tutmazsa ghost pencereye düş. */
+    if (masaustu?.isDesktop === true && typeof masaustu.netFetch === 'function') {
+      try {
+        const basliklar = { ...Object.fromEntries(istekBasliklari.entries()), ...ekBasliklar };
+        if (referer && !basliklar.Referer && !basliklar.referer) basliklar.Referer = referer;
+        const n = await masaustu.netFetch(hamUrl, {
+          method: (opts && opts.method) || 'GET',
+          headers: basliklar,
+          body: opts && typeof opts.body === 'string' ? opts.body : undefined,
+          timeoutMs: 12000,
+        });
+        if (n && n.status > 0 && n.status < 400 && !looksLikeChallenge(n.text || '') && !/^\s*access denied\s*$/i.test(n.text || '')) {
+          return new Response(n.text || '', {
+            status: n.status,
+            headers: { 'content-type': n.contentType || 'text/html; charset=utf-8' },
+          });
+        }
+      } catch (_) { /* ghost yoluna düş */ }
+    }
     const metin = await cevap.clone().text().catch(() => '');
-    if (!looksLikeChallenge(metin)) return cevap;
+    const masaustuEngel = masaustuKurtarabilir && (
+      cevap.status === 404
+      || /^\s*(access denied|404 not found)\s*$/i.test(metin)
+      || metin.trim().length < 200
+    );
+    if (!looksLikeChallenge(metin) && !masaustuEngel) return cevap;
     let origin = '';
     try { origin = new URL(hamUrl).origin; } catch (_) { return cevap; }
     if (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true) {
@@ -351,7 +382,7 @@ async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasl
         const { resolvePageInNativeWebView, looksBlocked: desktopLooksBlocked } =
           await import('../services/platform/androidWebViewResolver.js');
         const resolved = await resolvePageInNativeWebView(hamUrl, {
-          timeoutMs: 18000,
+          timeoutMs: 24000,
           media: false,
           referer: referer || `${origin}/`
         });
@@ -364,6 +395,14 @@ async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasl
             return cookie.name && domain && (host === domain || host.endsWith(`.${domain}`));
           })
           .map((cookie) => `${cookie.name}=${cookie.value}`);
+        // Cerez yoksa ve ghost pencere HTML'i zaten aldiysa Node proxy'ye
+        // gereksiz tur atmadan dogrudan don; cerez varsa proxy uzerinden dene.
+        if (!cookies.length && resolved.html) {
+          return new Response(resolved.html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
         const forwardedHeaders = {
           ...Object.fromEntries(istekBasliklari.entries()),
           ...ekBasliklar
@@ -381,12 +420,42 @@ async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasl
           method: opts.method || 'GET'
         });
         if (retry.ok) return retry;
+        if (resolved.html) {
+          return new Response(resolved.html, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
         console.warn(`[ProviderBridge] Desktop challenge retry returned HTTP ${retry.status}: ${new URL(hamUrl).origin}`);
         return cevap;
       } catch (error) {
         console.warn('[ProviderBridge] Desktop challenge retry failed:', error);
         return cevap;
       }
+    }
+    if (isNativeCapacitor() && String((opts && opts.method) || 'GET').toUpperCase() === 'GET') {
+      try {
+        const { resolvePageInNativeWebView, looksBlocked: androidLooksBlocked } =
+          await import('../services/platform/androidWebViewResolver.js');
+        const wvHeaders = { ...Object.fromEntries(istekBasliklari.entries()), ...ekBasliklar };
+        const resolved = await resolvePageInNativeWebView(hamUrl, {
+          timeoutMs: 22000,
+          media: false,
+          referer: referer || `${origin}/`,
+          headers: Object.keys(wvHeaders).length ? wvHeaders : undefined
+        });
+        if (resolved && !androidLooksBlocked(resolved) && (resolved.html || resolved.text)) {
+          const trimmed = String(resolved.text || '').trim();
+          let isValidJson = false;
+          if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+            try { JSON.parse(trimmed); isValidJson = true; } catch (_) {}
+          }
+          return new Response(isValidJson ? trimmed : (resolved.html || resolved.text), {
+            status: 200,
+            headers: { 'content-type': isValidJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8' },
+          });
+        }
+      } catch (_) { /* session cookie yoluna düş */ }
     }
     const kurabiyeler = await ensureChallengeCookies(origin, { timeoutMs: 20000 });
     if (!kurabiyeler) return cevap;
@@ -522,14 +591,11 @@ async function kopruFetchIc(girdi, secenek = {}) {
   }
   if (kurabiye) ekBasliklar.Cookie = kurabiye;
 
-  const tekIstek = (adres, siny) => cfGerekirseDüzelt(
-    tabii(kopruAdresi(adres, referer, ekBasliklar), {
-      ...opts,
-      headers: istekBasliklari,
-      ...(siny ? { signal: siny } : {}),
-    }),
-    { hamUrl: adres, opts, istekBasliklari, ekBasliklar, referer, fetchImpl: tabii }
-  );
+  const tekIstek = (adres, siny) => tabii(kopruAdresi(adres, referer, ekBasliklar), {
+    ...opts,
+    headers: istekBasliklari,
+    ...(siny ? { signal: siny } : {}),
+  });
 
   /* ── KATMAN ZİNCİRİ ────────────────────────────────────────────────────
      Her katman kendi zaman aşımıyla denenir; yanıt `ok` değilse (ağ hatası,
@@ -595,8 +661,16 @@ async function kopruFetchIc(girdi, secenek = {}) {
   };
 
   const k1 = await katmanDene('yerel/rota köprüsü', birincilKatman);
+  const masaustu404 = typeof window !== 'undefined'
+    && window.CinePulseDesktop?.isDesktop === true
+    && k1.cevap?.status === 404;
+  if (k1.cevap && (CF_KODLARI.has(k1.cevap.status) || masaustu404)) {
+    k1.cevap = await cfGerekirseDüzelt(Promise.resolve(k1.cevap), {
+      hamUrl, opts, istekBasliklari, ekBasliklar, referer, fetchImpl: tabii,
+    });
+  }
   if (k1.cevap) sonYanit = k1.cevap;
-  if (k1.durdu) { kopruBasarisi(); return k1.cevap; }
+  if (k1.durdu || (k1.cevap && basariliYanitMi(k1.cevap))) { kopruBasarisi(); return k1.cevap; }
   if (k1.iptal) { kopruHatasi(); return bosKopruYaniti(); }
 
   /* 2) Doğrudan fetch — yalnız düz tarayıcıda (cihaz/masaüstü köprüsü yetkili).
@@ -658,7 +732,7 @@ function kopruHatasi() {
   ardisikKopruHatasi = 0;
   // Ağ yokken her hatada tazeleme denemesi yapma: gerektigindeYenile cooldown'lu.
   if (typeof window === 'undefined') return;
-  try { gerektigindeYenile(); } catch (_) { /* sessiz: tarama devam eder */ }
+  try { gerektigindeYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (_) { /* sessiz: tarama devam eder */ }
 }
 
 /* ── kayıt erişimi (test kancası) ─────────────────────────────────────── */
@@ -733,6 +807,7 @@ const CANLI_ANAHTAR = 'cp_sag_canli_v1';
 const CANLILAR = new Set();
 
 function canlıKaydet(kod) {
+  if (TEK_KAYNAK_MODU && kod !== TEK_KAYNAK_MODU) return;
   if (CANLILAR.has(kod)) return;
   CANLILAR.add(kod);
   durumAyarla(kod, 'canli');
@@ -752,6 +827,7 @@ function siciliOku() {
     if (!Array.isArray(liste)) return;
     for (const kod of liste) {
       if (typeof kod === 'string' && KAYIT.has(kod)) {
+        if (TEK_KAYNAK_MODU && kod !== TEK_KAYNAK_MODU) continue;
         CANLILAR.add(kod);
         durumAyarla(kod, 'canli');
       }
@@ -1067,6 +1143,19 @@ export function gercekKaynakEtiketi(oge, varsayilanKategori = '') {
   return [kalite, dil].filter(Boolean).join(' • ') || kaliteOku(ham);
 }
 
+export function ciftDilTespit(oge) {
+  if (!oge || typeof oge !== 'object') return false;
+  if (oge.isDual === true) return true;
+  if (oge.trSes === true && oge.trAltyazi === true) return true;
+  if (oge.trSes === true && Array.isArray(oge.diller) && oge.diller.length > 0) {
+    const yabanciVar = oge.diller.some(
+      (d) => d && !/^(?:tr|tur|türk|turk|dublaj)/i.test(String(d).trim())
+    );
+    if (yabanciVar) return true;
+  }
+  return /\bdual\b|trdual|çift\s*ses|cift\s*ses|dublaj\s*\+\s*altyaz/i.test(String(oge.title || ''));
+}
+
 export function normalizeEt(oge, kayit) {
   const url = oge?.url || oge?.streamUrl || '';
   // Göreli ya da zaten köprüden geçmiş adresler normalleştirilmez: yeniden
@@ -1081,23 +1170,29 @@ export function normalizeEt(oge, kayit) {
      listeye alır: "listede görünen her kaynak açılır" garantisi buradan geçer. */
   if (gomuluSayfaMi(oge, url)) {
     const gB = oge.headers && typeof oge.headers === 'object' ? oge.headers : {};
+    const dogrulamaOynatici = oge.requiresVerification === true;
     return {
       id: `${kayit?.onek || 'sp_'}${urlOzu(url)}`,
-      displayName: `${kayit?.kodAdi || 'Kaynak'} · Gömülü hat`,
+      displayName: `${kayit?.kodAdi || 'Kaynak'} · ${dogrulamaOynatici ? (oge.quality || '1080p') : 'Gömülü hat'}`,
       title: oge.title ? String(oge.title).slice(0, 60) : (kayit?.kodAdi || 'Gömülü hat'),
       streamUrl: url,
       url,
       embedSayfa: url,
       gomulu: true,
       isIframe: true,
+      ...(dogrulamaOynatici ? { requiresVerification: true, isSayfa: true, isPageEmbed: true } : {}),
       type: 'embed',
       format: 'embed',
       isM3u8: false,
-      quality: 'auto',
+      quality: dogrulamaOynatici && oge.quality ? kaliteOku(oge.quality) : 'auto',
       headers: gB,
       diller: Array.isArray(oge.diller) ? oge.diller : [],
-      dogrulandi: false,
-      dogrulanamadi: true,
+      ...(typeof oge.trSes === 'boolean' ? { trSes: oge.trSes } : {}),
+      ...(ciftDilTespit(oge) ? { isDual: true } : {}),
+      ...(oge.trAltyazi === true ? { trAltyazi: true } : {}),
+      ...(oge.dilDurumu ? { dilDurumu: String(oge.dilDurumu) } : {}),
+      dogrulandi: dogrulamaOynatici,
+      dogrulanamadi: !dogrulamaOynatici,
       kaynakAdi: kayit?.kodAdi || '',
     };
   }
@@ -1176,7 +1271,9 @@ export function normalizeEt(oge, kayit) {
     // kalıyor (ve "dublaj en üstte" sıralaması çalışmıyordu). Kanıt varsa geçer;
     // yoksa alan eklenmez (uydurma etiket yok).
     ...(Array.isArray(oge.diller) && oge.diller.length ? { diller: oge.diller.slice(0, 12) } : {}),
-    ...(oge.trSes === true ? { trSes: true, isDual: true } : {}),
+    ...(oge.oncedenDogrulandi === true ? { oncedenDogrulandi: true, dogrulandi: true } : {}),
+    ...(typeof oge.trSes === 'boolean' ? { trSes: oge.trSes } : {}),
+    ...(ciftDilTespit(oge) ? { isDual: true } : {}),
     ...(oge.trAltyazi === true ? { trAltyazi: true } : {}),
     ...(oge.dilDurumu ? { dilDurumu: String(oge.dilDurumu) } : {}),
     ...(oge.altyaziUrl ? { altyaziUrl: String(oge.altyaziUrl) } : {}),
@@ -1422,7 +1519,9 @@ export async function kaynakTara({
   const turKucuk = String(tur || '').toLowerCase();
   const hedefler = (turKucuk === 'anime' || turKucuk === 'animeseries')
     ? [...hedefler0].sort((a, b) => (a[1]?.turler?.includes('anime') ? 0 : 1) - (b[1]?.turler?.includes('anime') ? 0 : 1))
-    : hedefler0;
+    : (turKucuk === 'cizgifilm' || turKucuk === 'cartoon' || turKucuk === 'animation' || turKucuk === 'kids')
+      ? [...hedefler0].sort((a, b) => (a[1]?.turler?.includes('cizgifilm') ? 0 : 1) - (b[1]?.turler?.includes('cizgifilm') ? 0 : 1))
+      : hedefler0;
   const sonuc = new Map();
   const izlener = [];
   if (!hedefler.length || !tmdbId) {

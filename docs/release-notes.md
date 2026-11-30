@@ -1,3 +1,12 @@
+## CinePulse v2.5.0 — Aura Arayüzü & Kaynak Doğrulama Sürümü
+
+### 🚀 2.5.0 Değişiklikleri
+- **Aura arayüzü:** Yeni kabuk tasarımı, yenilenmiş modallar, oynatıcı ve kanal görünümü.
+- **Kaynak doğrulama:** Gösterilen her kaynağın gerçekten açıldığı doğrulanır; çalışan çekirdekler canlı olarak yeniden test edildi, ölü olanlar elendi.
+- **Android:** Uygulama içi sistem izinleri penceresi (bildirim + uygulama içi APK kurulumu), yerel doğrulama oynatıcısı.
+- **Masaüstü:** Windows EXE, Linux DEB ve Flatpak aynı sürümden üretilir.
+- **Web sitesi:** Vitrin sadeleştirildi, giriş doğrudan vitrine yönlendirilir.
+- **İmza:** Android APK, mevcut kalıcı anahtarla imzalanır; mevcut kurulumların üstüne güncellenir (versionCode 250).
 ## CinePulse v2.0.1 — Alpha & Quick Update Release
 
 CinePulse 2.0.1; v2.0.0 majör mimarisini temel alan, izlenme durumu senkronizasyonunu düzelten ve mevcut kullanıcılara anında güncelleme sağlayan Alpha sürümüdür.

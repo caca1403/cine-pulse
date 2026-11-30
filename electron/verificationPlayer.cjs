@@ -10,13 +10,76 @@ function pixelPlayerUrl(value) {
   } catch (_) { return null; }
 }
 
+function pixelDirectStreamUrl(value) {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.hostname !== 'pixeldrain.com' || parsed.port || parsed.username || parsed.password) return null;
+    const m = parsed.pathname.match(/^\/(?:u|e|l)\/([A-Za-z0-9_-]{6,20})$/);
+    if (!m) return null;
+    return {
+      streamUrl: `https://pixeldrain.com/api/file/${m[1]}`,
+      format: 'mp4',
+      headers: { Referer: 'https://pixeldrain.com/' },
+    };
+  } catch (_) { return null; }
+}
+
+function isDirectMediaUrl(value) {
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    if (/reCAPTCHADATA|recaptcha|google\.com|gstatic\.com|cloudflare\.com|doubleclick|googlesyndication|videosample/i.test(u.href)) return false;
+    if (/\.(m3u8|mp4|m4v)(\?|$)/i.test(u.pathname)) return true;
+    if (/pixeldrain\.com\/api\/file\//i.test(u.href)) return true;
+    return false;
+  } catch (_) { return false; }
+}
+
+function extractDirectFromHtml(html, embedUrl) {
+  const temiz = String(html || '').replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
+  let ref = 'https://sezonlukdizi.cc/';
+  try { ref = `${new URL(embedUrl).origin}/`; } catch (_) {}
+
+  if (/sibnet\.ru/i.test(embedUrl)) {
+    const sib = temiz.match(/player\.src\(\[\{\s*src:\s*["']([^"']+)["']/i)?.[1];
+    if (sib) {
+      const tam = sib.startsWith('http') ? sib : `https://video.sibnet.ru${sib}`;
+      return { streamUrl: tam, format: 'mp4', headers: { Referer: 'https://video.sibnet.ru/' } };
+    }
+  }
+  if (/ok\.ru|odnoklassniki/i.test(embedUrl)) {
+    const optsRaw = html.match(/data-options=["']([^"']+)["']/i)?.[1];
+    if (optsRaw) {
+      try {
+        const decoded = optsRaw.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'");
+        const opts = JSON.parse(decoded);
+        const meta = typeof opts?.flashvars?.metadata === 'string'
+          ? JSON.parse(opts.flashvars.metadata)
+          : opts?.flashvars?.metadata;
+        const hls = meta?.hlsManifestUrl || meta?.hlsMasterPlaylistUrl || '';
+        if (hls && /^https?:\/\//i.test(hls)) {
+          return { streamUrl: hls, format: 'm3u8', headers: { Referer: 'https://ok.ru/' } };
+        }
+        const vid = (meta?.videos || []).find(v => v?.url && /^https?:\/\//i.test(v.url));
+        if (vid) return { streamUrl: vid.url, format: 'mp4', headers: { Referer: 'https://ok.ru/' } };
+      } catch (_) {}
+    }
+  }
+  const m3u8 = temiz.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i)?.[0];
+  if (m3u8 && isDirectMediaUrl(m3u8)) return { streamUrl: m3u8, format: 'm3u8', headers: { Referer: ref } };
+  const mp4 = temiz.match(/https?:\/\/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?/i)?.[0];
+  if (mp4 && isDirectMediaUrl(mp4)) return { streamUrl: mp4, format: 'mp4', headers: { Referer: ref } };
+  return null;
+}
+
 function registerVerificationPlayer({ ipcMain, WebContentsView, webFrameMain, getWindow, scheduler = { setInterval, clearInterval } }) {
   let current = null;
   const close = () => {
     if (!current) return;
-    const { window, view, timer } = current;
+    const { window, view, timer, cleanupNet } = current;
     current = null;
     scheduler.clearInterval(timer);
+    try { if (typeof cleanupNet === 'function') cleanupNet(); } catch (_) {}
     try { window.contentView.removeChildView(view); } catch (_) {}
     try { view.webContents.close(); } catch (_) {}
   };
@@ -43,45 +106,71 @@ function registerVerificationPlayer({ ipcMain, WebContentsView, webFrameMain, ge
       additionalArguments: [`--cinepulse-player-css=${Buffer.from(PLAYER_ONLY_CSS).toString('base64')}`]
     } });
     const contents = view.webContents;
-    // Load the HTTPS page visibly using this Chromium view's default identity.
-    // Keep its session separate from background resolver request overrides.
     view.setVisible(true);
+    const state = { window, view, requestId, checking: false, timer: null, handedOff: false, resolvedUrl: '', cleanupNet: null };
+    current = state;
+
+    const handoffDirectStream = ({ streamUrl, format, headers, embedUrl }) => {
+      if (current !== state || state.handedOff || !streamUrl) return;
+      state.handedOff = true;
+      const fmt = format || (/\.mp4(\?|$)|pixeldrain\.com\/api\/file\//i.test(streamUrl) ? 'mp4' : 'm3u8');
+      window.webContents.send('cinepulse:verification-player-resolved', {
+        requestId,
+        url: embedUrl || streamUrl,
+        streamUrl,
+        format: fmt,
+        headers: headers || {},
+      });
+      // Immediately close the verification view — playback happens in CinePulse's own player (0 iframe).
+      close();
+    };
+
+    // Observe direct media requests (.m3u8 / .mp4) triggered after the user completes verification.
+    const ses = contents.session;
+    if (ses?.webRequest?.onBeforeSendHeaders) {
+      const onBeforeSendHeaders = (details, callback) => {
+        try {
+          if (current === state && !state.handedOff && details.webContentsId === contents.id && isDirectMediaUrl(details.url)) {
+            const reqHeaders = details.requestHeaders || {};
+            const ref = reqHeaders.Referer || reqHeaders.referer || (state.resolvedUrl ? `${new URL(state.resolvedUrl).origin}/` : 'https://sezonlukdizi.cc/');
+            const ua = reqHeaders['User-Agent'] || reqHeaders['user-agent'] || contents.getUserAgent();
+            handoffDirectStream({
+              streamUrl: details.url,
+              embedUrl: state.resolvedUrl || details.url,
+              headers: { Referer: ref, 'User-Agent': ua, Accept: '*/*' },
+            });
+          }
+        } catch (_) {}
+        callback({ requestHeaders: details.requestHeaders });
+      };
+      ses.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, onBeforeSendHeaders);
+      state.cleanupNet = () => {
+        try { ses.webRequest.onBeforeSendHeaders(null); } catch (_) {}
+      };
+    }
+
     const logBlockedDestination = (kind, destination) => {
       try {
         const parsed = new URL(destination);
-        // Avoid logging query strings that may contain session credentials.
         console.info('[Luna navigation]', kind, parsed.origin + parsed.pathname);
       } catch (_) { console.info('[Luna navigation]', kind, 'invalid URL'); }
     };
-    const routePixelPlayer = destination => {
-      const playerUrl = pixelPlayerUrl(destination);
-      if (!playerUrl) return false;
-      // User-triggered player navigation stays in the existing browser session.
-      // Replace only the player's content; retain the provider's source toolbar.
-      contents.executeJavaScript(`(() => {
-        const embed = document.querySelector('#embed');
-        if (!embed) return false;
-        const iframe = document.createElement('iframe');
-        iframe.src = ${JSON.stringify(playerUrl)};
-        iframe.allow = 'autoplay; fullscreen; picture-in-picture; encrypted-media';
-        iframe.allowFullscreen = true;
-        iframe.style.cssText = 'width:100%;height:100%;border:0';
-        const gate = embed.previousElementSibling;
-        if (gate?.matches('div[style*="position: absolute"]')) gate.remove();
-        embed.replaceChildren(iframe);
-        embed.style.setProperty('display', 'block', 'important');
+    const handlePixelOrBlocked = destination => {
+      const px = pixelDirectStreamUrl(destination);
+      if (px) {
+        handoffDirectStream({ ...px, embedUrl: destination });
         return true;
-      })()`).catch(error => console.warn('[Luna player] Navigation:', error.message));
-      return true;
+      }
+      return false;
     };
-    contents.setWindowOpenHandler(({ url }) => {
-      if (!routePixelPlayer(url)) logBlockedDestination('popup blocked', url);
+    contents.setWindowOpenHandler(({ url: dest }) => {
+      if (!handlePixelOrBlocked(dest)) logBlockedDestination('popup blocked', dest);
       return { action: 'deny' };
     });
-    contents.on('will-navigate', (event, destination) => {
+    contents.on('will-navigate', (navEvent, destination) => {
       if (!isEpisodeFrame(destination)) {
-        event.preventDefault();
-        if (!routePixelPlayer(destination)) logBlockedDestination('top-level navigation blocked', destination);
+        navEvent.preventDefault();
+        if (!handlePixelOrBlocked(destination)) logBlockedDestination('top-level navigation blocked', destination);
       }
     });
     installPlayerFrameLayout(contents, webFrameMain, { includeMainFrame: true, onLayout: () => {
@@ -92,28 +181,44 @@ function registerVerificationPlayer({ ipcMain, WebContentsView, webFrameMain, ge
     });
     view.setBounds(initialBounds);
     window.contentView.addChildView(view);
-    const state = { window, view, requestId, checking: false, timer: null };
-    current = state;
     state.timer = scheduler.setInterval(async () => {
-      if (current !== state || state.checking || contents.isDestroyed()) return;
+      if (current !== state || state.checking || state.handedOff || contents.isDestroyed()) return;
       state.checking = true;
       try {
-        const url = await contents.executeJavaScript(`document.querySelector('#embed iframe')?.src || ''`);
-        if (current !== state || !url) return;
-        const parsed = new URL(url);
+        const iframeSrc = await contents.executeJavaScript(`document.querySelector('#embed iframe')?.src || ''`);
+        if (current !== state || !iframeSrc) return;
+        const px = pixelDirectStreamUrl(iframeSrc);
+        if (px) {
+          handoffDirectStream({ ...px, embedUrl: iframeSrc });
+          return;
+        }
+        const parsed = new URL(iframeSrc);
         if (parsed.protocol !== 'https:' || parsed.hostname === 'sezonlukdizi.cc' || parsed.hostname.endsWith('.cloudflare.com')) return;
-        if (/filemoon|bysejikuar|bysezoxexe/i.test(parsed.hostname)) return;
-        // The site's successful verification callback replaces its challenge
-        // iframe with this player. No challenge token is read or fabricated.
-        if (state.resolvedUrl === parsed.href) return;
-        state.resolvedUrl = parsed.href;
-        window.webContents.send('cinepulse:verification-player-resolved', { requestId, url: parsed.href });
-        // Keep the real browser session and the site's language/source menu
-        // mounted while playback continues. Close only on source/modal exit.
+        if (state.resolvedUrl !== parsed.href) {
+          state.resolvedUrl = parsed.href;
+          // Also fetch the resolved embed page in the same session to extract .m3u8/.mp4 immediately
+          // without requiring an extra click inside the third-party player.
+          if (ses && typeof ses.fetch === 'function') {
+            ses.fetch(parsed.href, { headers: { Referer: 'https://sezonlukdizi.cc/', 'User-Agent': contents.getUserAgent() } })
+              .then(r => r.ok ? r.text() : '')
+              .then(html => {
+                if (current !== state || state.handedOff || !html) return;
+                const found = extractDirectFromHtml(html, parsed.href);
+                if (found?.streamUrl) {
+                  handoffDirectStream({
+                    ...found,
+                    embedUrl: parsed.href,
+                    headers: { ...(found.headers || {}), 'User-Agent': contents.getUserAgent(), Accept: '*/*' },
+                  });
+                }
+              })
+              .catch(() => {});
+          }
+        }
       } catch (_) {
         // Page/frame may be navigating; observe again after it finishes.
       } finally { state.checking = false; }
-    }, 750);
+    }, 500);
     contents.loadURL(url).catch(error => console.warn('[Luna verification] Page load:', error.message));
     return { ok: true };
   });
@@ -126,4 +231,4 @@ function registerVerificationPlayer({ ipcMain, WebContentsView, webFrameMain, ge
   return { close };
 }
 
-module.exports = { registerVerificationPlayer, pixelPlayerUrl };
+module.exports = { registerVerificationPlayer, pixelPlayerUrl, pixelDirectStreamUrl };

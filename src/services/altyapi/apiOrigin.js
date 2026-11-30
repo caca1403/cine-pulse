@@ -46,10 +46,24 @@ export function apiUrl(path = '') {
   return isCapacitorOrStatic ? `${PUBLIC_API_ORIGIN}${path}` : path;
 }
 
-export function mediaPlaybackProxyUrl(streamUrl, referer, origin = '') {
-  const query = `url=${encodeURIComponent(streamUrl)}&ref=${encodeURIComponent(referer)}`;
-  const originQuery = origin ? `&origin=${encodeURIComponent(origin)}` : '';
-  return apiUrl(`/api/hls_proxy?${query}${originQuery}`);
+export function mediaPlaybackProxyUrl(streamUrl, referer, origin = '', extraHeaders = null) {
+  const params = [`url=${encodeURIComponent(streamUrl)}`, `ref=${encodeURIComponent(referer)}`];
+  if (origin) params.push(`origin=${encodeURIComponent(origin)}`);
+  if (extraHeaders && typeof extraHeaders === 'object') {
+    const forbidden = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+    const clean = {};
+    let ua = '';
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      if (!k || typeof v !== 'string' || !v) continue;
+      const lower = k.toLowerCase();
+      if (forbidden.has(lower)) continue;
+      if (lower === 'user-agent') ua = v;
+      clean[k] = v;
+    }
+    if (ua) params.push(`ua=${encodeURIComponent(ua)}`);
+    if (Object.keys(clean).length) params.push(`headers=${encodeURIComponent(JSON.stringify(clean))}`);
+  }
+  return apiUrl(`/api/hls_proxy?${params.join('&')}`);
 }
 
 export function mkvRelayUrl(path = '') {

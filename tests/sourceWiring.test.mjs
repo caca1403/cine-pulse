@@ -66,8 +66,8 @@ for (const p of GONE) ok(!fs.existsSync(path.join(ROOT, p)), `${p} yok`);
 // src/providers/ içinde yalnız izin verilen üç öğe olmalı
 const izinsiz = [];
 if (fs.existsSync(path.join(ROOT, 'src/providers'))) {
-  const IZIN = new Set(['kayit.js', 'vekil.js', 'alanlar.js', 'cekirdekler', 'README.md',
-    'ortakCekirdek.js', 'kodCozler.js']); // birinci taraf çekirdeklerin ortak yardımcıları (2026-10-18)
+  const IZIN = new Set(['kayit.js', 'vekil.js', 'alanlar.js', 'cekirdekler', 'arsiv', 'README.md',
+    'ortakCekirdek.js', 'kodCozler.js']); // birinci taraf çekirdeklerin ortak yardımcıları (2026-10-18); arsiv: 2026-11-22 taşıması
   for (const e of fs.readdirSync(path.join(ROOT, 'src/providers'), { withFileTypes: true })) {
     if (!IZIN.has(e.name)) izinsiz.push(e.name);
   }

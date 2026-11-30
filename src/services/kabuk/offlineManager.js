@@ -48,12 +48,58 @@ function getRecord(key) {
   }));
 }
 
+function hasDesktopOfflineStore() {
+  return typeof window !== 'undefined'
+    && typeof window.CinePulseDesktop?.offlinePut === 'function'
+    && typeof window.CinePulseDesktop?.offlineGet === 'function'
+    && typeof window.CinePulseDesktop?.offlineDelete === 'function';
+}
+
+function canUseCacheStorage() {
+  return typeof window !== 'undefined' && 'caches' in window && /^https?:/i.test(window.location?.protocol || '');
+}
+
 function cacheRequest(key, index) {
   return new Request(new URL(`/__cinepulse_offline__/${encodeURIComponent(key)}/${index}`, location.origin));
 }
 
 function posterCacheRequest(key) {
   return new Request(new URL(`/__cinepulse_offline_posters__/${encodeURIComponent(key)}`, location.origin));
+}
+
+async function storeOfflineBlob({ cache = null, legacyRequest = null, key, name, blob, contentType = 'application/octet-stream' }) {
+  if (hasDesktopOfflineStore()) {
+    const ab = await blob.arrayBuffer();
+    const res = await window.CinePulseDesktop.offlinePut({
+      key,
+      name,
+      data: new Uint8Array(ab),
+      contentType
+    });
+    if (!res?.ok) throw new Error(res?.error || 'Dosya diske yazılamadı.');
+    return blob.size;
+  }
+  const targetCache = cache || (canUseCacheStorage() ? await caches.open(CACHE_NAME) : null);
+  if (!targetCache || !legacyRequest) throw new Error('Çevrimdışı depolama alanı açılamadı.');
+  await targetCache.put(legacyRequest, new Response(blob, {
+    headers: {
+      'Content-Type': contentType || 'application/octet-stream',
+      'Content-Length': String(blob.size)
+    }
+  }));
+  return blob.size;
+}
+
+async function readOfflineBlob({ cache = null, legacyRequest = null, key, name, mimeType = 'application/octet-stream' }) {
+  if (hasDesktopOfflineStore()) {
+    const res = await window.CinePulseDesktop.offlineGet({ key, name });
+    if (!res?.ok || !res.data) return null;
+    return new Blob([res.data], { type: mimeType });
+  }
+  const targetCache = cache || (canUseCacheStorage() ? await caches.open(CACHE_NAME) : null);
+  if (!targetCache || !legacyRequest) return null;
+  const matched = await targetCache.match(legacyRequest);
+  return matched ? await matched.blob() : null;
 }
 
 function resolveOfflinePosterUrl(poster) {
@@ -67,9 +113,17 @@ async function cachePosterImage(cacheKey, poster) {
   if (!cacheKey || !poster || poster.startsWith('data:')) return false;
   if (pendingOfflinePosterJobs.has(cacheKey)) return pendingOfflinePosterJobs.get(cacheKey);
   const job = (async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const request = posterCacheRequest(cacheKey);
-    if (await cache.match(request)) return true;
+    if (hasDesktopOfflineStore()) {
+      const existing = await window.CinePulseDesktop.offlineGet({ key: '_posters', name: `${cacheKey}.img` }).catch(() => null);
+      if (existing?.ok && existing.data) return true;
+    } else if (canUseCacheStorage()) {
+      const cache = await caches.open(CACHE_NAME);
+      const request = posterCacheRequest(cacheKey);
+      if (await cache.match(request)) return true;
+    } else {
+      return false;
+    }
+
     const imageUrl = resolveOfflinePosterUrl(poster);
     if (!imageUrl) return false;
     const attempts = [imageUrl];
@@ -81,8 +135,21 @@ async function cachePosterImage(cacheKey, poster) {
         const response = await fetchWithTimeout(url, { cache: 'no-store' }, 12000);
         const type = response.headers.get('content-type') || '';
         if (!response.ok || !type.startsWith('image/')) continue;
-        await cache.put(request, response.clone());
-        return true;
+        if (hasDesktopOfflineStore()) {
+          const blob = await response.blob();
+          const ab = await blob.arrayBuffer();
+          const put = await window.CinePulseDesktop.offlinePut({
+            key: '_posters',
+            name: `${cacheKey}.img`,
+            data: new Uint8Array(ab),
+            contentType: type
+          });
+          if (put?.ok) return true;
+        } else {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(posterCacheRequest(cacheKey), response.clone());
+          return true;
+        }
       } catch (_) {}
     }
     return false;
@@ -96,6 +163,18 @@ export async function getOfflinePosterUrl(cacheKey, poster = '') {
   const activeUrl = activeOfflinePosterUrls.get(cacheKey);
   if (activeUrl) return activeUrl;
   try {
+    if (hasDesktopOfflineStore()) {
+      let res = await window.CinePulseDesktop.offlineGet({ key: '_posters', name: `${cacheKey}.img` });
+      if ((!res?.ok || !res.data) && poster && navigator.onLine !== false) {
+        await cachePosterImage(cacheKey, poster);
+        res = await window.CinePulseDesktop.offlineGet({ key: '_posters', name: `${cacheKey}.img` });
+      }
+      if (!res?.ok || !res.data) return '';
+      const url = URL.createObjectURL(new Blob([res.data], { type: 'image/jpeg' }));
+      activeOfflinePosterUrls.set(cacheKey, url);
+      return url;
+    }
+    if (!canUseCacheStorage()) return '';
     const cache = await caches.open(CACHE_NAME);
     let response = await cache.match(posterCacheRequest(cacheKey));
     if (!response && poster && navigator.onLine !== false) {
@@ -122,11 +201,25 @@ export function extractTargetAndRef(urlStr) {
       // URLSearchParams already percent-decodes values. Decoding again corrupts
       // signed CDN URLs that contain encoded query parameters.
       target: target || null,
-      ref: ref || null
+      ref: ref || null,
+      ua: u.searchParams.get('ua') || null,
+      origin: u.searchParams.get('origin') || null,
+      headers: u.searchParams.get('headers') || null,
+      token: u.searchParams.get('__cp_token') || null,
     };
   } catch (_) {
     return { target: null, ref: null };
   }
+}
+
+function buildProxyUrl(targetUrl, { ref = null, ua = null, origin = null, headers = null } = {}, download = false) {
+  const parts = [`url=${encodeURIComponent(targetUrl)}`];
+  if (ref) parts.push(`ref=${encodeURIComponent(ref)}`);
+  if (ua) parts.push(`ua=${encodeURIComponent(ua)}`);
+  if (origin) parts.push(`origin=${encodeURIComponent(origin)}`);
+  if (headers) parts.push(`headers=${encodeURIComponent(headers)}`);
+  if (download) parts.push('download=1');
+  return apiUrl(`/api/hls_proxy?${parts.join('&')}`);
 }
 
 // Android WebView's StorageManager/StatFs bridge reports real device storage.
@@ -137,6 +230,12 @@ export async function getDeviceStorageInfo() {
     if (nativeInfo) {
       const parsed = JSON.parse(nativeInfo);
       if (Number.isFinite(parsed.total) && Number.isFinite(parsed.free)) return parsed;
+    }
+  } catch (_) {}
+  try {
+    const deskInfo = await window.CinePulseDesktop?.getDiskStorageInfo?.();
+    if (deskInfo && Number.isFinite(deskInfo.total) && Number.isFinite(deskInfo.free) && deskInfo.total > 0) {
+      return deskInfo;
     }
   } catch (_) {}
   try {
@@ -153,10 +252,10 @@ export function resolvePlaylistUrl(uri, baseUrl) {
   if (cleanUri.startsWith('/api/hls_proxy?')) return apiUrl(cleanUri);
   if (/^https?:\/\//i.test(cleanUri) && cleanUri.includes('/api/hls_proxy?')) return cleanUri;
   try {
-    const { target, ref } = extractTargetAndRef(baseUrl);
-    const resolvedUpstream = new URL(cleanUri, target || baseUrl).href;
+    const parsed = extractTargetAndRef(baseUrl);
+    const resolvedUpstream = new URL(cleanUri, parsed.target || baseUrl).href;
     if (resolvedUpstream.includes('/api/hls_proxy?')) return resolvedUpstream;
-    return apiUrl(`/api/hls_proxy?url=${encodeURIComponent(resolvedUpstream)}${ref ? `&ref=${encodeURIComponent(ref)}` : ''}`);
+    return buildProxyUrl(resolvedUpstream, parsed);
   } catch (_) {
     return cleanUri;
   }
@@ -166,10 +265,10 @@ function getOfflineFetchUrl(streamUrl) {
   if (streamUrl.startsWith('/api/')) return apiUrl(streamUrl);
   if (!/^https?:\/\//i.test(streamUrl)) return streamUrl;
   if (streamUrl.includes('/api/hls_proxy?')) return streamUrl;
-  const { target, ref } = extractTargetAndRef(streamUrl);
-  const targetUrl = target || streamUrl;
+  const parsed = extractTargetAndRef(streamUrl);
+  const targetUrl = parsed.target || streamUrl;
   const isHls = /\.m3u8(?:[?#]|$)/i.test(targetUrl);
-  return apiUrl(`/api/hls_proxy?url=${encodeURIComponent(targetUrl)}${ref ? `&ref=${encodeURIComponent(ref)}` : ''}${isHls ? '' : '&download=1'}`);
+  return buildProxyUrl(targetUrl, parsed, !isHls);
 }
 
 /**
@@ -207,15 +306,15 @@ export function triggerNativeDeviceDownload(streamUrl, filename = 'video.mp4') {
 async function saveHlsResource(cache, key, index, url, onProgress, progress, signal = null) {
   if (signal?.aborted) throw new Error('İndirme iptal edildi');
   let response = null;
-  const { target, ref } = extractTargetAndRef(url);
+  const parsedProxy = extractTargetAndRef(url);
   const attempts = [];
 
   // Go through CinePulse's same-origin API relay so provider CORS restrictions
   // cannot send users out of the app or prevent saving segments offline.
   const fullUrl = url.startsWith('/api/') ? apiUrl(url) : url;
   attempts.push(fullUrl);
-  if (target && /^https?:\/\//i.test(target)) {
-    attempts.push(apiUrl(`/api/hls_proxy?url=${encodeURIComponent(target)}${ref ? `&ref=${encodeURIComponent(ref)}` : ''}`));
+  if (parsedProxy.target && /^https?:\/\//i.test(parsedProxy.target)) {
+    attempts.push(buildProxyUrl(parsedProxy.target, parsedProxy));
   } else if (!url.includes('/api/hls_proxy')) {
     attempts.push(getOfflineFetchUrl(url));
   }
@@ -239,9 +338,14 @@ async function saveHlsResource(cache, key, index, url, onProgress, progress, sig
     throw new Error(`Bölüm parçası indirilemedi (HTTP ${response?.status || lastError?.message || 'ağ hatası'})`);
   }
   const blob = await response.blob();
-  await cache.put(cacheRequest(key, index), new Response(blob, {
-    headers: { 'Content-Type': response.headers.get('content-type') || 'application/octet-stream' }
-  }));
+  await storeOfflineBlob({
+    cache,
+    legacyRequest: hasDesktopOfflineStore() ? null : cacheRequest(key, index),
+    key,
+    name: `res_${index}.bin`,
+    blob,
+    contentType: response.headers.get('content-type') || 'application/octet-stream'
+  });
   progress.loaded += blob.size;
   progress.done += 1;
   onProgress({ percent: 0, loaded: progress.loaded, total: 0, done: progress.done, count: progress.count, status: `${progress.done}/${progress.count} parça alındı` });
@@ -415,14 +519,21 @@ export async function getDownloadedPlaybackUrl(tmdbId, season = null, episode = 
   try {
     const key = getItemKey(tmdbId, season, episode);
     const record = await getRecord(key);
-    if (!record || !('caches' in window)) return null;
-    const cache = await caches.open(CACHE_NAME);
+    const desktopStore = hasDesktopOfflineStore();
+    if (!record || (!desktopStore && !canUseCacheStorage())) return null;
+    const cache = desktopStore ? null : await caches.open(CACHE_NAME);
     if (record.mediaKind === 'hls') {
       let manifest = record.playlistTemplate || '';
       for (const index of record.resourceKeys || []) {
-        const response = await cache.match(cacheRequest(key, index));
-        if (!response) throw new Error('İndirilen bölüm dosyası eksik.');
-        const url = URL.createObjectURL(await response.blob());
+        const blob = await readOfflineBlob({
+          cache,
+          legacyRequest: desktopStore ? null : cacheRequest(key, index),
+          key,
+          name: `res_${index}.bin`,
+          mimeType: 'application/octet-stream'
+        });
+        if (!blob) throw new Error('İndirilen bölüm dosyası eksik.');
+        const url = URL.createObjectURL(blob);
         activeOfflineObjectUrls.push(url);
         manifest = manifest.replaceAll(`__CP_OFFLINE_RESOURCE_${index}__`, url);
       }
@@ -430,9 +541,15 @@ export async function getDownloadedPlaybackUrl(tmdbId, season = null, episode = 
       activeOfflineObjectUrls.push(url);
       return url;
     }
-    const response = await cache.match(`/offline/${key}`);
-    if (response) {
-      const url = URL.createObjectURL(await response.blob());
+    const blob = await readOfflineBlob({
+      cache,
+      legacyRequest: desktopStore ? null : `/offline/${key}`,
+      key,
+      name: 'media.bin',
+      mimeType: record.mimeType || 'video/mp4'
+    });
+    if (blob) {
+      const url = URL.createObjectURL(blob);
       activeOfflineObjectUrls.push(url);
       return url;
     }
@@ -454,7 +571,8 @@ export function releaseDownloadedPlaybackUrls() {
 export async function startOfflineDownload(mediaData, onProgress = () => {}, signal = null) {
   const { tmdbId, type, title, seriesTitle = '', poster, backdrop, season, episode, streamUrl } = mediaData;
   if (!streamUrl) throw new Error('İndirilecek medya bağlantısı bulunamadı.');
-  if (!('caches' in window)) throw new Error('Bu cihaz çevrimdışı depolamayı desteklemiyor.');
+  const desktopStore = hasDesktopOfflineStore();
+  if (!desktopStore && !canUseCacheStorage()) throw new Error('Bu cihaz çevrimdışı depolamayı desteklemiyor.');
 
   if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
     try { await navigator.storage.persist(); } catch (_) {}
@@ -482,7 +600,7 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     if (isHls) {
       const firstText = await response.text();
       if (!firstText.includes('#EXTM3U')) throw new Error('Kaynak HLS bölüm akışı döndürmedi.');
-      const cache = await caches.open(CACHE_NAME);
+      const cache = desktopStore ? null : await caches.open(CACHE_NAME);
       const bundle = await downloadHlsBundle(cache, key, response, firstText, onProgress, signal);
       if (posterCacheKey) {
         onProgress({ percent: 99, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Afiş çevrimdışı kullanıma kaydediliyor…' });
@@ -551,16 +669,15 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     if (signal?.aborted) throw new Error('İndirme iptal edildi');
     onProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'İndirme tamamlandı, cihaz depolamasına yazılıyor…' });
 
-    // Save to CacheStorage for fast zero-memory playback
-    if ('caches' in window) {
-      const cache = await caches.open(CACHE_NAME);
-      await cache.put(cacheUrl, new Response(blob, {
-        headers: {
-          'Content-Type': blob.type || 'video/mp4',
-          'Content-Length': String(blob.size)
-        }
-      }));
-    }
+    const cache = desktopStore ? null : await caches.open(CACHE_NAME);
+    await storeOfflineBlob({
+      cache,
+      legacyRequest: desktopStore ? null : cacheUrl,
+      key,
+      name: 'media.bin',
+      blob,
+      contentType: blob.type || 'video/mp4'
+    });
     onProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'Video kaydedildi, İndirilenler listesi güncelleniyor…' });
     if (posterCacheKey) {
       onProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'Afiş çevrimdışı kullanıma kaydediliyor…' });
@@ -600,10 +717,14 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
   } catch (err) {
     console.error('Offline download failed:', err);
     try {
-      const cache = await caches.open(CACHE_NAME);
-      await cache.delete(cacheUrl);
-      const prefix = new URL(`/__cinepulse_offline__/${encodeURIComponent(key)}/`, location.origin).href;
-      await Promise.all((await cache.keys()).filter(request => request.url.startsWith(prefix)).map(request => cache.delete(request)));
+      if (desktopStore) {
+        await window.CinePulseDesktop.offlineDelete({ key });
+      } else if (canUseCacheStorage()) {
+        const cache = await caches.open(CACHE_NAME);
+        await cache.delete(cacheUrl);
+        const prefix = new URL(`/__cinepulse_offline__/${encodeURIComponent(key)}/`, location.origin).href;
+        await Promise.all((await cache.keys()).filter(request => request.url.startsWith(prefix)).map(request => cache.delete(request)));
+      }
     } catch (_) {}
     throw err;
   }
@@ -627,8 +748,19 @@ export async function deleteOfflineMedia(tmdbId, season = null, episode = null) 
       req.onerror = () => reject(req.error);
     });
 
-    // 2. Delete from CacheStorage
-    if ('caches' in window) {
+    // 2. Delete media blobs
+    if (hasDesktopOfflineStore()) {
+      await window.CinePulseDesktop.offlineDelete({ key });
+      if (existing?.posterCacheKey) {
+        const remaining = await getDownloadedMediaList();
+        if (!remaining.some(item => item.posterCacheKey === existing.posterCacheKey)) {
+          await window.CinePulseDesktop.offlineDelete({ key: '_posters', name: `${existing.posterCacheKey}.img` }).catch(() => {});
+          const posterUrl = activeOfflinePosterUrls.get(existing.posterCacheKey);
+          if (posterUrl) URL.revokeObjectURL(posterUrl);
+          activeOfflinePosterUrls.delete(existing.posterCacheKey);
+        }
+      }
+    } else if (canUseCacheStorage()) {
       const cache = await caches.open(CACHE_NAME);
       await cache.delete(`/offline/${key}`);
       for (const index of existing?.resourceKeys || []) await cache.delete(cacheRequest(key, index));

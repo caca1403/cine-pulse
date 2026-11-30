@@ -9,7 +9,7 @@ import {
   GENRE_MAP_TV,
   GENRE_MAP_MOVIE
 } from '../services/icerik/tmdbApi.js';
-import { renderMediaCard, attachMediaCardEvents } from '../components/MediaCard.js';
+import { renderMediaCard, attachMediaCardEvents } from '../components/ui/MediaCard.js';
 
 const discoverCache = {
   currentType: 'tv',

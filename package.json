@@ -1,7 +1,7 @@
 {
   "name": "cinepulse-studio",
   "private": true,
-  "version": "2.0.8",
+  "version": "2.5.0",
   "description": "CinePulse Studio - yerli ve global kaynakli hibrit medya merkezi",
   "author": {
     "name": "CinePulse Studio",
@@ -29,7 +29,7 @@
     "pack:linux": "npm run build && electron-builder --linux deb flatpak -c.electronDist=node_modules/electron/dist",
     "pack:win": "npm run build && electron-builder --win nsis",
     "pack:extension": "cd extension && zip -r ../public/cinepulse-web-bridge.zip ./* && cd ..",
-    "cap:sync": "cap sync android && node scripts/clean-android-apk.mjs",
+    "cap:sync": "npm run routes:sync && npm run build && cap sync android && node scripts/clean-android-apk.mjs",
     "pack:all": "node node_modules/vite/bin/vite.js build && node node_modules/electron-builder/cli.js --win nsis --linux deb AppImage",
     "test": "node --test tests/*.test.mjs tests/*.test.js tests/*.test.cjs",
     "test:live": "node --test tests/liveClient.test.mjs tests/liveHealth.test.mjs tests/livePipeline.test.mjs tests/live-playback.test.mjs tests/canlitv-provider.test.mjs"
@@ -39,6 +39,7 @@
     "@capacitor/app": "^8.1.1",
     "@capacitor/core": "^8.5.2",
     "@capacitor/status-bar": "^8.0.3",
+    "@cloudflare/puppeteer": "^2.0.1",
     "@vercel/analytics": "^2.0.1",
     "bittorrent-tracker": "9.19.0",
     "buffer": "^6.0.3",
@@ -163,12 +164,18 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "CinePulse",
+      "uninstallDisplayName": "CinePulse Studio",
+      "installerIcon": "public/favicon.ico",
+      "uninstallerIcon": "public/favicon.ico",
+      "deleteAppDataOnUninstall": false,
       "runAfterFinish": true
     }
   },
-  "versionCode": 208
+  "versionCode": 250
 }

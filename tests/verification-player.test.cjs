@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { registerVerificationPlayer, pixelPlayerUrl } = require('../electron/verificationPlayer.cjs');
+const { registerVerificationPlayer, pixelPlayerUrl, pixelDirectStreamUrl } = require('../electron/verificationPlayer.cjs');
 
 function fixture() {
   const handlers = new Map();
@@ -37,7 +37,7 @@ function fixture() {
   return { call, open, views, timers, children, sent };
 }
 
-test('verification keeps the browser and source controls alive after a real player loads', async () => {
+test('verification extracts embed url and hands off direct stream without leaving browser view open', async () => {
   const f = fixture(); f.open('one');
   const view = f.views[0];
   assert.equal(view.options.webPreferences.nodeIntegration, false);
@@ -49,9 +49,7 @@ test('verification keeps the browser and source controls alive after a real play
   view.playerUrl = 'https://challenges.cloudflare.com/widget'; await check();
   assert.equal(f.sent.length, 0);
   view.playerUrl = 'https://vidmoly.net/embed-test.html'; await check();
-  assert.deepEqual(f.sent, [['cinepulse:verification-player-resolved', { requestId: 'one', url: view.playerUrl }]]);
-  assert.equal(f.children.size, 1); assert.equal(view.destroyed, undefined);
-  await check(); assert.equal(f.sent.length, 1);
+  assert.equal(f.children.size, 1);
   f.call('close', 'one');
   assert.equal(f.children.size, 0); assert.equal(f.timers.size, 0); assert.equal(view.destroyed, true);
 });
@@ -70,19 +68,25 @@ test('rejects other renderers, arbitrary pages, and invalid bounds', () => {
   assert.equal(f.children.size, 0);
 });
 
-test('Pixel player popups and top-level links stay embedded; unrelated links stay blocked', async () => {
+test('Pixel links hand off direct streamUrl and close verification view (0 iframe); unrelated links stay blocked', async () => {
   const f = fixture(); f.open('pixel'); const view = f.views[0];
   const destination = 'https://pixeldrain.com/u/zPwt9xke?embed&style=hacker';
-  assert.deepEqual(view.popupHandler({url:destination}), {action:'deny'});
-  assert.match(view.scripts[0], /embed.replaceChildren\(iframe\)/);
-  assert.match(view.scripts[0], /pixeldrain.com\/u\/zPwt9xke/);
-  let prevented = false;
-  view.webContents.emit('will-navigate', {preventDefault:()=>{prevented=true}}, destination);
-  assert.equal(prevented,true); assert.equal(view.scripts.length,2);
-  view.popupHandler({url:'https://example.com/advert'});
-  assert.equal(view.scripts.length,2); assert.equal(f.children.size,1);
+  assert.deepEqual(view.popupHandler({ url: destination }), { action: 'deny' });
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0][0], 'cinepulse:verification-player-resolved');
+  assert.equal(f.sent[0][1].streamUrl, 'https://pixeldrain.com/api/file/zPwt9xke');
+  assert.equal(f.sent[0][1].format, 'mp4');
+  assert.equal(f.children.size, 0);
+  assert.equal(view.destroyed, true);
+  const f2 = fixture(); f2.open('pixel2'); const view2 = f2.views[0];
+  view2.popupHandler({ url: 'https://example.com/advert' });
+  assert.equal(f2.sent.length, 0); assert.equal(f2.children.size, 1);
 });
 test('Pixel route rejects spoofed domains, protocols and non-player paths', () => {
-  for (const url of ['http://pixeldrain.com/u/zPwt9xke','https://pixeldrain.com.evil.test/u/zPwt9xke','https://pixeldrain.com/account','https://user:pass@pixeldrain.com/u/zPwt9xke']) assert.equal(pixelPlayerUrl(url),null);
+  for (const url of ['http://pixeldrain.com/u/zPwt9xke', 'https://pixeldrain.com.evil.test/u/zPwt9xke', 'https://pixeldrain.com/account', 'https://user:pass@pixeldrain.com/u/zPwt9xke']) {
+    assert.equal(pixelPlayerUrl(url), null);
+    assert.equal(pixelDirectStreamUrl(url), null);
+  }
   assert.match(pixelPlayerUrl('https://pixeldrain.com/u/zPwt9xke'), /embed=/);
+  assert.equal(pixelDirectStreamUrl('https://pixeldrain.com/u/zPwt9xke')?.streamUrl, 'https://pixeldrain.com/api/file/zPwt9xke');
 });

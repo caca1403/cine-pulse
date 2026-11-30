@@ -31,7 +31,7 @@ import path from 'node:path';
 const KOK = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const oku = (...p) => fs.readFileSync(path.join(KOK, ...p), 'utf8');
 
-const KAYNAK = oku('src/components/PlayerModal.js');
+const KAYNAK = oku('src/components/player/PlayerModal.js');
 const CSS = oku('src/styles/main.css');
 
 /* ---------------------------------------------------------------- SAF EŞLEME FONKSİYONUNUN İZOLASYONU ---------------------------------- */

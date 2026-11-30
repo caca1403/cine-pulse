@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPlayerScope } from '../src/components/playerLifecycle.js';
+import { createPlayerScope } from '../src/components/player/playerLifecycle.js';
 
 test('repeated playback replacement releases listeners and pending work', async () => {
   const target = new EventTarget();

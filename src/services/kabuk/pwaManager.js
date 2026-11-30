@@ -2,7 +2,7 @@
    CinePulse PWA Install Manager & Service Worker Controller
    ========================================================================== */
 
-import { showToast } from '../../components/Toast.js';
+import { showToast } from '../../components/ui/Toast.js';
 
 let deferredPrompt = null;
 let isInstalled = false;

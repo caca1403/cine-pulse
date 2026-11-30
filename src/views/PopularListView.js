@@ -5,8 +5,9 @@ import { renderIcons } from '../services/kabuk/icons.js';
    ========================================================================== */
 
 import { fetchPopularSeries, fetchPopularMovies, fetchPopularAnime, fetchPopularDocumentaries, fetchKidsPopularSeries, fetchKidsPopularMovies, fetchKidsDocumentaries, fetchKidsAnime, fetchCartoonSeries } from '../services/icerik/tmdbApi.js';
-import { renderMediaCard, attachMediaCardEvents } from '../components/MediaCard.js';
+import { renderMediaCard, attachMediaCardEvents } from '../components/ui/MediaCard.js';
 import { isKidProfileActive } from '../services/altyapi/storage.js';
+import { readBrowseSnapshot, writeBrowseSnapshot } from '../services/kabuk/browseSnapshot.js';
 
 // In-memory cache per category — resets on each fresh view render
 const popularListCache = {};
@@ -50,6 +51,23 @@ export async function renderPopularListView(type = 'tv') {
   }
 
   const cache = getCache(type);
+  const snap = readBrowseSnapshot(cacheKey);
+  const hasSnapshot = Boolean(snap?.items?.length);
+  if (hasSnapshot) {
+    for (const item of snap.items) {
+      if (item && item.id && !cache.seenIds.has(item.id)) {
+        cache.seenIds.add(item.id);
+        cache.allItems.push(item);
+      }
+    }
+  }
+
+  const skeletonHtml = Array.from({ length: 12 }, () =>
+    '<div class="cp-sk-card"><div class="cp-sk-poster cp-shimmer"></div><div class="cp-sk-line cp-shimmer"></div><div class="cp-sk-line short cp-shimmer"></div></div>'
+  ).join('');
+  const initialGridHtml = hasSnapshot
+    ? cache.allItems.map(item => renderMediaCard(item)).join('')
+    : skeletonHtml;
 
   const titleMap = isKid ? {
     tv: ['Türkiye’de Popüler Çizgi ve Gençlik Dizileri', 'monitor-play'],
@@ -82,10 +100,7 @@ export async function renderPopularListView(type = 'tv') {
         </div>
 
         <div class="media-grid" id="popular-media-grid">
-          <div class="popular-loading-placeholder" style="grid-column: 1/-1; padding: 3rem 2rem; text-align: center; color: var(--text-muted);">
-            <div class="spin-loader" style="width: 36px; height: 36px; border: 3px solid rgba(223, 255, 118,0.2); border-top-color: #dfff76; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 1.25rem;"></div>
-            <p style="font-size: 1.05rem;">Popüler içerikler hazırlanıyor...</p>
-          </div>
+          ${initialGridHtml}
         </div>
 
         <div id="popular-sentinel" style="min-height: 90px; display: flex; flex-direction: column; align-items: center; justify-content: center; margin: 2rem 0 5rem; color: var(--text-muted);"></div>
@@ -103,6 +118,7 @@ export async function renderPopularListView(type = 'tv') {
       if (!grid) return;
 
       attachMediaCardEvents(grid);
+      if (hasSnapshot) renderIcons();
       let isFetching = false;
       const fetcher = getFetcher(type);
 
@@ -136,12 +152,11 @@ export async function renderPopularListView(type = 'tv') {
         cache.allItems.push(...unique);
 
         const newHTML = unique.map(item => renderMediaCard(item)).join('');
-        const placeholder = grid.querySelector('.popular-loading-placeholder');
-        if (placeholder) {
-          grid.innerHTML = newHTML;
-        } else {
-          grid.insertAdjacentHTML('beforeend', newHTML);
+        const skeletons = grid.querySelectorAll('.cp-sk-card, .popular-loading-placeholder');
+        if (skeletons.length > 0) {
+          skeletons.forEach(el => el.remove());
         }
+        grid.insertAdjacentHTML('beforeend', newHTML);
         attachMediaCardEvents(grid);
         renderIcons();
       };
@@ -184,6 +199,8 @@ export async function renderPopularListView(type = 'tv') {
           // Only mark exhausted if TMDB returned zero results across ALL pages
           if (allItems.length === 0) {
             cache.isExhausted = true;
+          } else if (startPage === 1 && cache.allItems.length > 0) {
+            writeBrowseSnapshot(cacheKey, cache.allItems.slice(0, 40));
           }
 
           updateSentinel();

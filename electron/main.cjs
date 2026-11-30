@@ -44,7 +44,7 @@ const SOFTWARE_GL_FLAG = (() => {
   try { return process.argv.includes('--cinepulse-software-gl'); } catch (_) { return false; }
 })();
 if (SOFTWARE_GL_FLAG) {
-  try { app.disableHardwareAcceleration(); } catch (_) {}
+  try { app.disableHardwareAcceleration(); } catch (_) { }
 }
 let gpuCrashCount = 0;
 try {
@@ -59,9 +59,13 @@ try {
         app.relaunch({ args: process.argv.slice(1).concat(['--cinepulse-software-gl']) });
         app.quit();
       }
-    } catch (_) {}
+    } catch (_) { }
   });
-} catch (_) {}
+} catch (_) { }
+
+if (process.env.CP_DEBUG_PORT) {
+  try { app.commandLine.appendSwitch('remote-debugging-port', String(process.env.CP_DEBUG_PORT)); } catch (_) {}
+}
 
 // Tek ornek: ikinci tiklamada mevcut pencere one gelir (native davranis).
 const gotLock = app.requestSingleInstanceLock();
@@ -139,7 +143,7 @@ function logSidecar(msg) {
       sidecarLogPath(),
       `[${new Date().toISOString()}] ${msg}\n`
     );
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function mediaDirPath() {
@@ -150,14 +154,14 @@ function mediaDirPath() {
   let target = null;
   try {
     target = path.join(app.getPath('userData'), 'media_storage');
-  } catch (_) {}
+  } catch (_) { }
   if (!target) {
     const base = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
     target = path.join(base, 'CinePulse', 'media_storage');
   }
   try {
     fs.mkdirSync(target, { recursive: true });
-  } catch (_) {}
+  } catch (_) { }
   return target;
 }
 
@@ -176,10 +180,10 @@ function migrateLegacyMedia(target) {
       try {
         if (fs.existsSync(to)) continue;
         fs.cpSync(from, to, { recursive: true, force: false });
-      } catch (_) {}
+      } catch (_) { }
     }
     logSidecar(`legacy media migrated -> ${target}`);
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function startSidecar() {
@@ -191,7 +195,7 @@ function startSidecar() {
     const dir = path.dirname(sidecarLogPath());
     fs.mkdirSync(dir, { recursive: true });
     if (sidecarLogFd) {
-      try { fs.closeSync(sidecarLogFd); } catch (_) {}
+      try { fs.closeSync(sidecarLogFd); } catch (_) { }
     }
     sidecarLogFd = fs.openSync(sidecarLogPath(), 'a');
   } catch (_) {
@@ -278,11 +282,11 @@ function resolvePythonBin() {
   try {
     const gomulu = path.join(appRoot(), 'python-embed', process.platform === 'win32' ? 'python.exe' : 'python3');
     if (fs.existsSync(gomulu)) return gomulu;
-  } catch (_) {}
+  } catch (_) { }
   try {
     const saved = store && store.get('pythonBin', null);
     if (saved) return saved;
-  } catch (_) {}
+  } catch (_) { }
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
@@ -302,8 +306,8 @@ function runBin(cmd, args, { timeout = 15000, shell = false } = {}) {
       finish({ ok: false, out: '', err: `Timed out after ${timeout}ms` });
       if (process.platform === 'win32' && child?.pid) {
         const killer = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        killer.on('error', () => { try { child.kill(); } catch (_) {} });
-      } else { try { child?.kill('SIGKILL'); } catch (_) {} }
+        killer.on('error', () => { try { child.kill(); } catch (_) { } });
+      } else { try { child?.kill('SIGKILL'); } catch (_) { } }
     }, timeout);
     try {
       child = execFile(cmd, args, { timeout, windowsHide: true, shell }, (err, stdout, stderr) => {
@@ -318,10 +322,10 @@ function runBin(cmd, args, { timeout = 15000, shell = false } = {}) {
 function rememberPythonBin(bin) {
   try {
     if (store && bin) store.set('pythonBin', bin);
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (bin) process.env.PYTHON_BIN = bin;
-  } catch (_) {}
+  } catch (_) { }
 }
 
 async function probePython() {
@@ -332,11 +336,11 @@ async function probePython() {
   try {
     const gomulu = path.join(appRoot(), 'python-embed', process.platform === 'win32' ? 'python.exe' : 'python3');
     if (fs.existsSync(gomulu)) cands.push({ cmd: gomulu, args: ['--version'], gomulu: true });
-  } catch (_) {}
+  } catch (_) { }
   try {
     const saved = store && store.get('pythonBin', null);
     if (saved) cands.push({ cmd: saved, args: ['--version'] });
-  } catch (_) {}
+  } catch (_) { }
   if (process.platform === 'win32') {
     cands.push({ cmd: 'python', args: ['--version'] });
     cands.push({ cmd: 'py', args: ['-3', '--version'] });
@@ -353,7 +357,7 @@ async function probePython() {
     const r = await runBin(c.cmd, c.args, { timeout: 8000 });
     if (r.ok && /python\s+3/i.test(r.out)) {
       const bin = c.cmd === 'py' ? 'py' : c.cmd;
-      try { rememberPythonBin(bin); } catch (_) {}
+      try { rememberPythonBin(bin); } catch (_) { }
       return { ok: true, bin, version: r.out.split('\n')[0].trim() };
     }
   }
@@ -378,39 +382,80 @@ async function checkRequirements() {
   return { python: py, crypto, ffmpeg: ff };
 }
 
-function downloadFile(url, dest, timeout = 300000, expectedSha256 = '') {
+function downloadFile(url, dest, timeout = 300000, expectedSha256 = '', onProgress = null, extraHeaders = null) {
   return new Promise((resolve) => {
     try {
+      const parsed = new URL(url);
+      const client = parsed.protocol === 'http:' ? http : https;
       const out = fs.createWriteStream(dest);
-      const req = https.get(url, { headers: { 'User-Agent': 'CinePulse-Setup' }, timeout }, (res) => {
+      let finished = false;
+      const done = (resObj) => {
+        if (finished) return;
+        finished = true;
+        resolve(resObj);
+      };
+      const headers = { 'User-Agent': 'CinePulse-Setup', ...(extraHeaders || {}) };
+      if (parsed.hostname === '127.0.0.1' && sidecarAuthToken && !headers['X-Cp-Gateway-Token']) {
+        headers['X-Cp-Gateway-Token'] = sidecarAuthToken;
+      }
+      const req = client.get(url, { headers, timeout }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           out.close();
-          try { fs.unlinkSync(dest); } catch (_) {}
-          downloadFile(res.headers.location, dest, timeout, expectedSha256).then(resolve);
+          try { fs.unlinkSync(dest); } catch (_) { }
+          const nextUrl = new URL(res.headers.location, url).toString();
+          downloadFile(nextUrl, dest, timeout, expectedSha256, onProgress, extraHeaders).then(done);
           return;
         }
         if (res.statusCode !== 200) {
           out.close();
-          resolve({ ok: false, err: `HTTP ${res.statusCode}` });
+          try { fs.unlinkSync(dest); } catch (_) { }
+          done({ ok: false, err: `HTTP ${res.statusCode}` });
           return;
+        }
+        const totalBytes = Number(res.headers['content-length'] || 0);
+        let downloadedBytes = 0;
+        let lastProgressAt = 0;
+        if (typeof onProgress === 'function') {
+          res.on('data', (chunk) => {
+            downloadedBytes += chunk.length;
+            const now = Date.now();
+            if (now - lastProgressAt >= 200 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+              lastProgressAt = now;
+              const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+              try { onProgress({ downloadedBytes, totalBytes, percent }); } catch (_) { }
+            }
+          });
         }
         res.pipe(out);
         out.on('finish', () => {
           // Güvenlik: kurulmadan önce indirilen dosyanın bütünlüğü,
           // manifestteki sha256 ile karşılaştırılır. Uyuşmazsa dosya silinir.
-          if (!expectedSha256) return resolve({ ok: true });
+          if (!expectedSha256) return done({ ok: true, sizeBytes: downloadedBytes });
           try {
             const digest = crypto.createHash('sha256').update(fs.readFileSync(dest)).digest('hex');
-            if (digest === String(expectedSha256).toLowerCase()) return resolve({ ok: true });
-            try { fs.unlinkSync(dest); } catch (_) {}
-            resolve({ ok: false, err: 'hash-mismatch' });
+            if (digest === String(expectedSha256).toLowerCase()) return done({ ok: true, sizeBytes: downloadedBytes });
+            try { fs.unlinkSync(dest); } catch (_) { }
+            done({ ok: false, err: 'hash-mismatch' });
           } catch (e) {
-            resolve({ ok: false, err: String((e && e.message) || e) });
+            done({ ok: false, err: String((e && e.message) || e) });
           }
         });
+        out.on('error', (e) => {
+          try { fs.unlinkSync(dest); } catch (_) { }
+          done({ ok: false, err: String((e && e.message) || e) });
+        });
       });
-      req.on('error', (e) => resolve({ ok: false, err: String((e && e.message) || e) }));
-      req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve({ ok: false, err: 'timeout' }); });
+      req.on('error', (e) => {
+        try { out.close(); } catch (_) { }
+        try { fs.unlinkSync(dest); } catch (_) { }
+        done({ ok: false, err: String((e && e.message) || e) });
+      });
+      req.on('timeout', () => {
+        try { req.destroy(); } catch (_) { }
+        try { out.close(); } catch (_) { }
+        try { fs.unlinkSync(dest); } catch (_) { }
+        done({ ok: false, err: 'timeout' });
+      });
     } catch (e) {
       resolve({ ok: false, err: String((e && e.message) || e) });
     }
@@ -428,7 +473,7 @@ function linuxPkgManager() {
     try {
       const p = require('child_process').execFileSync('which', [bin], { timeout: 4000 }).toString().trim();
       if (p) return { bin: p, args };
-    } catch (_) {}
+    } catch (_) { }
   }
   return null;
 }
@@ -525,7 +570,7 @@ if (api && api.setupAction) { setTimeout(function () { api.setupAction('install'
 function setupSend(msg) {
   try {
     if (setupWin && !setupWin.isDestroyed()) setupWin.webContents.send('cinepulse:setup-progress', msg);
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function setupItemsFromReq(req) {
@@ -579,7 +624,7 @@ async function installPythonWindows() {
     }
     setupSend({ type: 'log', line: '[python] sessiz kurulum çalışıyor…' });
     await runBin(dest, ['/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_pip=1'], { timeout: 600000 });
-    try { fs.unlinkSync(dest); } catch (_) {}
+    try { fs.unlinkSync(dest); } catch (_) { }
   } catch (e) {
     setupSend({ type: 'log', html: '<span class="err">[python]</span> ' + String((e && e.message) || e) });
     return false;
@@ -652,7 +697,7 @@ async function installFfmpegBestEffort() {
       const r = await runBin('pkexec', [pm.bin, ...pm.args, 'ffmpeg'], { timeout: 600000 });
       return r.ok;
     }
-  } catch (_) {}
+  } catch (_) { }
   return false;
 }
 
@@ -721,7 +766,7 @@ async function runSetupInstall() {
 function finishSetup(ok) {
   try {
     if (setupWin && !setupWin.isDestroyed()) setupWin.close();
-  } catch (_) {}
+  } catch (_) { }
   setupWin = null;
   if (setupResolve) {
     const r = setupResolve;
@@ -751,7 +796,7 @@ function openSetupWindow() {
     setupWin.once('ready-to-show', () => {
       try {
         if (!setupWin.isDestroyed()) setupWin.show();
-      } catch (_) {}
+      } catch (_) { }
     });
     setupWin.on('closed', () => {
       setupWin = null;
@@ -765,10 +810,28 @@ function openSetupWindow() {
   });
 }
 
-/* ---- Gizli WebView: Cloudflare challenge + cookie cozucu ---- */
-function ensureGhost() {
-  if (ghostWin && !ghostWin.isDestroyed()) return ghostWin;
-  ghostWin = new BrowserWindow({
+/* ---- Gizli WebView: origin basina kalici Cloudflare + cookie cozucu ----
+   Tek pencere .nl <-> .mobi arasinda ping-pong yapinca her filmde 15-20 sn
+   kaybediyordu; origin basina ayri gizli pencere (en fazla 4) sayesinde
+   Rapidrame (.nl) ve Closeload (.mobi) paralel ve ~1-2 sn'de cozulur. */
+const ghostWins = new Map(); // origin -> BrowserWindow
+const ghostIds = new Set();
+let ghostFilterInstalled = false;
+
+function ensureGhost(originKey = 'default') {
+  const key = String(originKey || 'default');
+  const existing = ghostWins.get(key);
+  if (existing && !existing.isDestroyed()) {
+    ghostWin = existing;
+    return existing;
+  }
+  while (ghostWins.size >= 12) {
+    const oldestKey = ghostWins.keys().next().value;
+    const oldest = ghostWins.get(oldestKey);
+    ghostWins.delete(oldestKey);
+    try { if (oldest && !oldest.isDestroyed()) { ghostIds.delete(oldest.webContents.id); oldest.destroy(); } } catch (_) {}
+  }
+  const win = new BrowserWindow({
     show: false,
     width: 1280,
     height: 800,
@@ -779,64 +842,275 @@ function ensureGhost() {
       javascript: true
     }
   });
-  ghostWin.webContents.setUserAgent(REAL_UA);
-  // Medya yukunu engelle: sadece HTML + challenge JS'i calissin.
-  ghostWin.webContents.session.webRequest.onBeforeRequest((details, cb) => {
-    if (details.webContentsId !== ghostWin.webContents.id) return cb({});
-    const u = (details.url || '').toLowerCase();
-    if (/\.(mp4|m3u8|mpd|ts|webm|vtt)(\?|$)/.test(u) || details.resourceType === 'media') {
-      return cb({ cancel: true });
-    }
-    cb({});
+  win.webContents.setUserAgent(REAL_UA);
+  const wcId = win.webContents.id;
+  ghostIds.add(wcId);
+  win.on('closed', () => {
+    ghostIds.delete(wcId);
+    if (ghostWins.get(key) === win) ghostWins.delete(key);
   });
-  return ghostWin;
+  if (!ghostFilterInstalled) {
+    ghostFilterInstalled = true;
+    // Medya, YouTube iframe'i ve analitik yukunu engelle (CF challenge subFrame kullandigi icin genel subFrame engellenmez!).
+    win.webContents.session.webRequest.onBeforeRequest((details, cb) => {
+      if (!ghostIds.has(details.webContentsId)) return cb({});
+      const u = (details.url || '').toLowerCase();
+      if (['media', 'image', 'stylesheet', 'font'].includes(details.resourceType)
+        || /\.(mp4|m3u8|mpd|ts|webm|vtt|png|jpe?g|gif|webp|svg|woff2?|css)(\?|$)/.test(u)
+        || /youtube\.com|youtu\.be|vimeo\.com|googletagmanager\.com|google-analytics\.com|wargamings\.net|yandex\.ru|doubleclick\.net|histats\.com/.test(u)) {
+        return cb({ cancel: true });
+      }
+      cb({});
+    });
+  }
+  ghostWins.set(key, win);
+  ghostWin = win;
+  return win;
+}
+
+function destroyAllGhosts() {
+  for (const [, w] of ghostWins) {
+    try { if (w && !w.isDestroyed()) w.destroy(); } catch (_) {}
+  }
+  ghostWins.clear();
+  ghostIds.clear();
+  ghostWin = null;
 }
 
 function isChallengeHtml(title, html) {
   const t = (title || '').toLowerCase();
   const h = (html || '').toLowerCase().slice(0, 4000);
+  if (t.includes('attention required')) return false;
   return (
     t.includes('just a moment') ||
-    t.includes('cloudflare') ||
+    t.includes('bir dakika') ||
     h.includes('cf-challenge') ||
-    (h.includes('challenge-platform') && !h.includes('cf_clearance')) ||
+    (h.includes('challenge-platform') && (t.includes('just a moment') || h.includes('cf-chl'))) ||
     h.includes('verifying you are human')
   );
 }
 
-async function ghostResolve(targetUrl, { timeout = 30000, waitAfterLoad = 2500, referer = '' } = {}) {
-  const win = ensureGhost();
+async function ghostResolve(targetUrl, { timeout = 30000, waitAfterLoad = 400, referer = '' } = {}) {
+  let originKey = 'default';
+  try { originKey = new URL(targetUrl).origin; } catch (_) {}
+  const win = ensureGhost(originKey);
+  const alive = () => Boolean(win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed());
+  const emptyResult = () => ({ ok: false, url: targetUrl, html: '', cookies: [] });
+  // executeJavaScript asla sonsuza kadar asili kalmasin (aksinde resolver kuyrugu kilitlenir).
+  const jsCalistir = (kod, ms = 4000) => {
+    if (!alive()) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => finish(null), ms);
+      try {
+        win.webContents.executeJavaScript(kod, true).then(finish, () => finish(null));
+      } catch (_) {
+        finish(null);
+      }
+    });
+  };
+  const domBekle = (ms) => new Promise((resolve) => {
+    if (!alive()) return resolve();
+    let done = false;
+    let timer = null;
+    const bitir = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try {
+        if (win && !win.isDestroyed()) {
+          win.removeListener('closed', bitir);
+          if (win.webContents && !win.webContents.isDestroyed()) {
+            win.webContents.removeListener('dom-ready', bitir);
+            win.webContents.removeListener('did-fail-load', bitir);
+          }
+        }
+      } catch (_) {}
+      resolve();
+    };
+    win.once('closed', bitir);
+    win.webContents.once('dom-ready', bitir);
+    win.webContents.once('did-fail-load', bitir);
+    timer = setTimeout(bitir, ms);
+  });
+  const sayfaIciAl = async (adres) => {
+    try {
+      const isXhrEndpoint = /\/(?:search|ajax)\/|\/video\/(?!embed)/i.test(adres);
+      const r = await jsCalistir(
+        `(async () => {
+          try {
+            const c = new AbortController();
+            const z = setTimeout(() => c.abort(), 7000);
+            const hdrs = ${isXhrEndpoint ? `{ 'X-Requested-With': 'XMLHttpRequest' }` : `{ 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }`};
+            const r = await fetch(${JSON.stringify(adres)}, {
+              credentials: 'include',
+              headers: hdrs,
+              signal: c.signal
+            });
+            clearTimeout(z);
+            const t = await r.text();
+            return { ok: r.ok, status: r.status, text: t };
+          } catch (e) { return { ok: false, status: 0, text: '' }; }
+        })()`,
+        9000
+      );
+      if (r?.ok && r.text && !isChallengeHtml('', r.text) && !/^\s*access denied\s*$/i.test(r.text)) {
+        return r.text;
+      }
+    } catch (_) { }
+    return '';
+  };
+
+  // 1) Hizli yol (olcum 2026-11-23: ~150-500 ms): hedefin origin'ine gir + ayni-origin
+  //    sayfa ici fetch at (hem /rplayer/ hem /video/embed/ boylece 200 + 37KB doner).
+  //    NOT: filmmakinesi.to ana site sayfalari (/film/, /dizi/, /arama/) fetch()
+  //    (Sec-Fetch-Dest: empty) gordugunde sahte/honeypot embed basiyor; o yuzden
+  //    filmmakinesi.to ana domain'i dogrudan 2. yoldan (loadURL document) yuklenir.
+  try {
+    const tgtUrlObj = new URL(targetUrl);
+    const tgtOrigin = tgtUrlObj.origin;
+    const anaFmSayfasi = /^(?:www\.)?filmmakinesi\.to$/i.test(tgtUrlObj.hostname);
+    if (!alive()) return emptyResult();
+    let curOrigin = 'null';
+    try { curOrigin = new URL(win.webContents.getURL() || 'about:blank').origin; } catch (_) { }
+    if (tgtOrigin !== 'null' && !anaFmSayfasi) {
+      if (curOrigin !== tgtOrigin) {
+        const hazir = domBekle(Math.min(timeout, 6000));
+        if (!alive()) return emptyResult();
+        win.webContents.loadURL(`${tgtOrigin}/`, { userAgent: REAL_UA }).catch(() => { });
+        await hazir;
+        if (!alive()) return emptyResult();
+        // Origin CF challenge verdiyse gecmesini bekle.
+        const chBitis = Date.now() + Math.min(timeout, 10000);
+        while (Date.now() < chBitis && alive()) {
+          const st = await jsCalistir(
+            `({ t: document.title || '', h: document.documentElement ? document.documentElement.outerHTML.slice(0, 4000) : '' })`,
+            2500
+          );
+          if (st && !isChallengeHtml(st.t, st.h)) break;
+          await new Promise((r) => setTimeout(r, 600));
+        }
+      }
+      if (!alive()) return emptyResult();
+      let hizli = await sayfaIciAl(targetUrl);
+      if (hizli) {
+        // Closeload (.mobi/video/embed/): gercek m3u8'i async POST /kn/ ile
+        // window.knAdres'e yazar (statik HTML'deki i76a 90 sn'lik videosamplemp4 tuzagi).
+        // Ayni origin'de (tgtOrigin) belgeyi yazip gercek Chromium'da git() -> /kn/ calistir.
+        let knAdres = '';
+        let knT = [];
+        if (/window\.knKapi\s*=\s*1/i.test(hizli)) {
+          try {
+            await jsCalistir(
+              `(() => { window.knAdres = undefined; window.knT = []; document.open(); document.write(${JSON.stringify(hizli)}); document.close(); return true; })()`,
+              3000
+            );
+            const knBitis = Date.now() + 3500;
+            while (Date.now() < knBitis && alive()) {
+              const kn = await jsCalistir(
+                `({ adres: typeof window.knAdres === 'string' ? window.knAdres : '', t: Array.isArray(window.knT) ? window.knT : [] })`,
+                1500
+              );
+              if (kn?.adres && /^https?:\/\//i.test(kn.adres)) {
+                knAdres = kn.adres;
+                knT = kn.t || [];
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 120));
+            }
+            // Closeload betiklerinin arka planda zamanlayici/XHR birakip ghostWin'i
+            // kilitlemesini onlemek icin sayfayi temizle.
+            await jsCalistir(`(() => { try { window.stop(); document.open(); document.write('<!doctype html><html><body></body></html>'); document.close(); } catch (_) {} return true; })()`, 1500);
+          } catch (_) { }
+          if (knAdres) {
+            hizli = `<meta name="cp-kn-adres" content="${knAdres.replace(/"/g, '&quot;')}">\n${hizli}`;
+          }
+        }
+        if (!alive()) return emptyResult();
+        const cookieRows = await win.webContents.session.cookies.get({ url: targetUrl }).catch(() => []);
+        return {
+          ok: true,
+          url: targetUrl,
+          html: hizli,
+          ...(knAdres ? { knAdres, knT } : {}),
+          cookies: cookieRows.map((c) => ({ name: c.name, value: c.value, domain: c.domain })),
+        };
+      }
+    }
+  } catch (_) { }
+
+  if (!alive()) return emptyResult();
+  // 2) Yedek yol: tam sayfa yukle + challenge bekle.
   const loadOptions = { userAgent: REAL_UA };
   try {
     const refererUrl = new URL(String(referer || ''));
     if (refererUrl.protocol === 'http:' || refererUrl.protocol === 'https:') {
       loadOptions.extraHeaders = `Referer: ${refererUrl.href}\r\n`;
     }
-  } catch (_) {}
-  await win.webContents.loadURL(targetUrl, loadOptions);
+  } catch (_) { }
+  const domHazir = domBekle(Math.min(timeout, 4500));
+  if (!alive()) return emptyResult();
+  win.webContents.loadURL(targetUrl, loadOptions).catch(() => { });
+  await domHazir;
+  if (!alive()) return emptyResult();
   const deadline = Date.now() + timeout;
   let html = '';
+  let ilk = true;
   // Challenge cozumu icin bekle: sayfa basligi normallesene kadar yokla.
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 1500));
-    try {
-      const state = await win.webContents.executeJavaScript(
-        `({ t: document.title || '', h: document.documentElement ? document.documentElement.outerHTML.slice(0, 6000) : '' })`,
-        true
-      );
-      html = state.h || '';
-      if (!isChallengeHtml(state.t, html)) break;
-    } catch (_) {
-      break;
+  while (Date.now() < deadline && alive()) {
+    if (!ilk) await new Promise((r) => setTimeout(r, 700));
+    ilk = false;
+    const state = await jsCalistir(
+      `({ t: document.title || '', h: document.documentElement ? document.documentElement.outerHTML.slice(0, 6000) : '' })`,
+      2500
+    );
+    if (!state) continue;
+    html = state.h || '';
+    if (!isChallengeHtml(state.t, html)) break;
+  }
+  if (!alive()) return emptyResult();
+  await new Promise((r) => setTimeout(r, Math.min(waitAfterLoad, 200)));
+  if (!alive()) return emptyResult();
+  // Closeload (.mobi/video/embed/) gercek m3u8 adresini async POST /kn/ ile
+  // window.knAdres'e yazar (statik HTML'deki i76a 90 sn'lik videosamplemp4 tuzagi).
+  let knAdres = '';
+  let knT = [];
+  if (/\/video\/embed\//i.test(targetUrl)) {
+    const knBitis = Math.min(deadline, Date.now() + 5000);
+    while (Date.now() < knBitis && alive()) {
+      try {
+        const kn = await win.webContents.executeJavaScript(
+          `({ kapi: !!window.knKapi, adres: typeof window.knAdres === 'string' ? window.knAdres : '', t: Array.isArray(window.knT) ? window.knT : [] })`,
+          true
+        );
+        if (kn?.adres && /^https?:\/\//i.test(kn.adres)) {
+          knAdres = kn.adres;
+          knT = kn.t || [];
+          break;
+        }
+        if (!kn?.kapi) break;
+      } catch (_) { break; }
+      await new Promise((r) => setTimeout(r, 250));
     }
   }
-  await new Promise((r) => setTimeout(r, waitAfterLoad));
+  if (!alive()) return emptyResult();
   try {
     html = await win.webContents.executeJavaScript(
       `document.documentElement ? document.documentElement.outerHTML : ''`,
       true
     );
-  } catch (_) {}
+  } catch (_) { }
+  if (knAdres && html) {
+    const meta = `<meta name="cp-kn-adres" content="${knAdres.replace(/"/g, '&quot;')}">`;
+    html = `${meta}\n${html}`;
+  }
+  if (!alive()) return emptyResult();
   const finalUrl = win.webContents.getURL();
   const cookieUrls = new Set([targetUrl, finalUrl].filter(Boolean));
   const cookieRows = await Promise.all([...cookieUrls].map((url) =>
@@ -853,14 +1127,80 @@ async function ghostResolve(targetUrl, { timeout = 30000, waitAfterLoad = 2500, 
     ok: true,
     url: finalUrl,
     html: html || '',
+    ...(knAdres ? { knAdres, knT } : {}),
     cookies: cookies.map((c) => ({ name: c.name, value: c.value, domain: c.domain }))
   };
 }
 
+/* ---- Chromium ag yigini ile fetch (Node proxy'nin CF 403'u icin) ----
+   Olcum 2026-11-23: hdfc /video/<id>/ Node proxy'den 403, Chromium'dan 200 (138 ms).
+   Chromium Referer/Cookie/Origin basliklarini elle kabul etmez (ERR_BLOCKED_BY_CLIENT);
+   X-CP-* olarak gonderilir, onBeforeSendHeaders gercek basliga cevirir. */
+let netOturumu = null;
+function netSession() {
+  if (netOturumu) return netOturumu;
+  const { session } = require('electron');
+  netOturumu = session.fromPartition('persist:cinepulse');
+  netOturumu.webRequest.onBeforeSendHeaders((details, cb) => {
+    const h = details.requestHeaders || {};
+    for (const [ozel, gercek] of [['X-CP-Referer', 'Referer'], ['X-CP-Cookie', 'Cookie'], ['X-CP-Origin', 'Origin']]) {
+      if (h[ozel]) {
+        h[gercek] = gercek === 'Cookie' && h.Cookie ? `${h.Cookie}; ${h[ozel]}` : h[ozel];
+        delete h[ozel];
+      }
+    }
+    cb({ requestHeaders: h });
+  });
+  return netOturumu;
+}
+
+ipcMain.handle('cinepulse:net-fetch', async (_e, url, opts = {}) => {
+  try {
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: 'bad-url' };
+    const headers = { 'User-Agent': REAL_UA };
+    for (const [k, v] of Object.entries(opts.headers || {})) {
+      const kucuk = k.toLowerCase();
+      if (kucuk === 'referer') headers['X-CP-Referer'] = String(v);
+      else if (kucuk === 'cookie') headers['X-CP-Cookie'] = String(v);
+      else if (kucuk === 'origin') headers['X-CP-Origin'] = String(v);
+      else if (!['host', 'content-length', 'connection'].includes(kucuk)) headers[k] = String(v);
+    }
+    const ctrl = new AbortController();
+    const zaman = setTimeout(() => ctrl.abort(), Math.max(3000, Math.min(20000, opts.timeoutMs || 12000)));
+    try {
+      const r = await netSession().fetch(url, {
+        method: opts.method || 'GET',
+        headers,
+        body: typeof opts.body === 'string' ? opts.body : undefined,
+        signal: ctrl.signal,
+      });
+      const text = await r.text();
+      return { ok: r.ok, status: r.status, url: r.url, contentType: r.headers.get('content-type') || '', text };
+    } finally { clearTimeout(zaman); }
+  } catch (err) {
+    return { ok: false, status: 0, error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
 ipcMain.handle('cinepulse:ghost-resolve', async (_e, url, opts) => {
   try {
     if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: 'bad-url' };
-    return await ghostResolve(url, opts || {});
+    const limitMs = Math.max(8000, Math.min(45000, Number(opts?.timeout) || 22000)) + 3000;
+    let zamanlayici = null;
+    try {
+      return await Promise.race([
+        ghostResolve(url, opts || {}),
+        new Promise((resolve) => {
+          zamanlayici = setTimeout(() => {
+            try { if (ghostWin && !ghostWin.isDestroyed()) ghostWin.destroy(); } catch (_) { }
+            ghostWin = null;
+            resolve({ ok: false, error: 'ghost-timeout' });
+          }, limitMs);
+        }),
+      ]);
+    } finally {
+      if (zamanlayici) clearTimeout(zamanlayici);
+    }
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 200) };
   }
@@ -928,19 +1268,19 @@ let desktopUpdateBusy = false;
 function hariciOynaticiBul() {
   const adaylar = process.platform === 'win32'
     ? [
-        { ad: 'mpv', yol: 'C:\\Program Files\\mpv\\mpv.exe' },
-        { ad: 'mpv', yol: 'C:\\Program Files (x86)\\mpv\\mpv.exe' },
-        { ad: 'vlc', yol: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe' },
-        { ad: 'vlc', yol: 'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe' }
-      ]
+      { ad: 'mpv', yol: 'C:\\Program Files\\mpv\\mpv.exe' },
+      { ad: 'mpv', yol: 'C:\\Program Files (x86)\\mpv\\mpv.exe' },
+      { ad: 'vlc', yol: 'C:\\Program Files\\VideoLAN\\VLC\\vlc.exe' },
+      { ad: 'vlc', yol: 'C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe' }
+    ]
     : [
-        { ad: 'mpv', yol: '/usr/bin/mpv' },
-        { ad: 'mpv', yol: '/usr/local/bin/mpv' },
-        { ad: 'vlc', yol: '/usr/bin/vlc' },
-        { ad: 'vlc', yol: '/snap/bin/vlc' }
-      ];
+      { ad: 'mpv', yol: '/usr/bin/mpv' },
+      { ad: 'mpv', yol: '/usr/local/bin/mpv' },
+      { ad: 'vlc', yol: '/usr/bin/vlc' },
+      { ad: 'vlc', yol: '/snap/bin/vlc' }
+    ];
   for (const a of adaylar) {
-    try { if (fs.existsSync(a.yol)) return a; } catch (_) {}
+    try { if (fs.existsSync(a.yol)) return a; } catch (_) { }
   }
   // PATH'te de olabilir (win32'de spawn ad ile çalışır).
   return { ad: 'mpv', yol: 'mpv', pathli: true };
@@ -996,7 +1336,7 @@ function localVersionCode() {
     const pkg = JSON.parse(fs.readFileSync(path.join(appRoot(), 'package.json'), 'utf-8'));
     const c = Number(pkg.versionCode || 0);
     if (c > 0) return c;
-  } catch (_) {}
+  } catch (_) { }
   const m = /(\d+)\.(\d+)\.(\d+)/.exec(app.getVersion() || '');
   if (m) return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
   return 0;
@@ -1025,10 +1365,10 @@ async function openTerminalWithCommand(cmd) {
     if (!found.ok) continue;
     try {
       const child = spawn(t.bin, t.args(cmd), { detached: true, stdio: 'ignore' });
-      child.on('error', () => {});
+      child.on('error', () => { });
       child.unref();
       return true;
-    } catch (_) {}
+    } catch (_) { }
   }
   return false;
 }
@@ -1042,7 +1382,7 @@ function debInstallCommand(dest) {
 function scheduleDebInstallAfterQuit(dest) {
   const sh = `sleep 3; ${debInstallCommand(dest)}; read -n1 -s -r -p $'\\nKurulum bitti. Enter... '`;
   const spawned = spawn('sh', ['-c', sh], { detached: true, stdio: 'ignore' });
-  spawned.on('error', () => {});
+  spawned.on('error', () => { });
   spawned.unref();
 }
 
@@ -1061,7 +1401,7 @@ async function installDebPackage(dest, installedVersion = '') {
       }).then(async (r) => {
         if (r && r.response === 0 && await openTerminalWithCommand(debInstallCommand(dest))) {
           isQuitting = true;
-          try { if (sidecarProc) sidecarProc.kill(); } catch (_) {}
+          try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
           app.quit();
         }
       });
@@ -1091,7 +1431,7 @@ async function installDebPackage(dest, installedVersion = '') {
       }
       if (restartNow) {
         isQuitting = true;
-        try { if (sidecarProc) sidecarProc.kill(); } catch (_) {}
+        try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
         app.relaunch();
         app.quit();
       }
@@ -1113,7 +1453,7 @@ async function installDebPackage(dest, installedVersion = '') {
       });
     }
     isQuitting = true;
-    try { if (sidecarProc) sidecarProc.kill(); } catch (_) {}
+    try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
     app.quit();
     return { ok: true, state: 'installing' };
   }
@@ -1210,7 +1550,7 @@ async function checkDesktopUpdate({ manual = false } = {}) {
     if (choice !== 0) return { ok: true, state: 'postponed' };
     const fname = platformUrl.split('/').pop().split('?')[0] || (process.platform === 'win32' ? 'CinePulse-Setup.exe' : 'CinePulse-update.bin');
     const dest = path.join(os.tmpdir(), fname);
-    try { fs.unlinkSync(dest); } catch (_) {}
+    try { fs.unlinkSync(dest); } catch (_) { }
     const dl = await downloadFile(platformUrl, dest, 900000, expectedSha);
     if (!dl.ok) {
       if (mainWin && !mainWin.isDestroyed()) {
@@ -1229,18 +1569,18 @@ async function checkDesktopUpdate({ manual = false } = {}) {
       try {
         const child = spawn(dest, [], { detached: true, stdio: 'ignore', windowsHide: false });
         child.unref();
-      } catch (_) {}
+      } catch (_) { }
       isQuitting = true;
-      try { if (sidecarProc) sidecarProc.kill(); } catch (_) {}
+      try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
       app.quit();
       return { ok: true, state: 'installing' };
     }
     if (process.env.APPIMAGE) {
-      try { fs.chmodSync(dest, 0o755); } catch (_) {}
+      try { fs.chmodSync(dest, 0o755); } catch (_) { }
       if (mainWin && !mainWin.isDestroyed()) {
         dialog.showMessageBox(mainWin, { type: 'info', title: 'İndirildi', message: `Yeni AppImage indirildi:\n${dest}\n\nEskisinin yerine koyup yeniden başlat.` });
       }
-      try { if (process.platform === 'linux') spawn('xdg-open', [path.dirname(dest)], { detached: true, stdio: 'ignore' }).unref(); } catch (_) {}
+      try { if (process.platform === 'linux') spawn('xdg-open', [path.dirname(dest)], { detached: true, stdio: 'ignore' }).unref(); } catch (_) { }
       return { ok: true, state: 'downloaded' };
     }
     // DEB kurulumu.
@@ -1266,10 +1606,240 @@ ipcMain.handle('cinepulse:check-desktop-update', async (_e, manual) => {
   }
 });
 
+function emitUpdateProgress(payload) {
+  try {
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('cinepulse:update-progress', payload);
+    }
+  } catch (_) { }
+}
+
+ipcMain.handle('cinepulse:fetch-update-manifest', async () => {
+  try {
+    const manifest = await fetchRemoteManifest();
+    const local = localVersionCode();
+    const installed = { version: app.getVersion(), versionCode: local };
+    if (!manifest || !Number(manifest.versionCode)) {
+      return { ok: false, error: 'Sürüm sunucusundan yanıt alınamadı.', installed, platform: process.platform };
+    }
+    const remote = Number(manifest.versionCode);
+    const platformUrl = process.platform === 'win32'
+      ? (manifest.windowsSetupUrl || '')
+      : (process.env.APPIMAGE ? (manifest.linuxAppImageUrl || '') : (manifest.linuxDebUrl || ''));
+    const shaField = process.platform === 'win32'
+      ? 'windowsSetupSha256'
+      : (process.env.APPIMAGE ? 'linuxAppImageSha256' : 'linuxDebSha256');
+    const expectedSha = String(manifest[shaField] || '').toLowerCase();
+    return {
+      ok: true,
+      manifest,
+      installed,
+      platform: process.platform,
+      isAppImage: Boolean(process.env.APPIMAGE),
+      platformUrl,
+      expectedSha,
+      updateAvailable: remote > local
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      error: String((e && e.message) || e),
+      installed: { version: app.getVersion(), versionCode: localVersionCode() },
+      platform: process.platform
+    };
+  }
+});
+
+ipcMain.handle('cinepulse:download-and-install-update', async (_e, { url, expectedSha = '', version = '' } = {}) => {
+  if (desktopUpdateBusy) return { ok: false, error: 'Güncelleme zaten devam ediyor.' };
+  const targetUrl = String(url || '').trim();
+  if (!targetUrl.startsWith(DESKTOP_RELEASES_BASE)) {
+    return { ok: false, error: 'Güncelleme adresi resmi CinePulse deposuna ait değil.' };
+  }
+  const sha = String(expectedSha || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    return { ok: false, error: 'Kurulum dosyasının SHA-256 doğrulama özeti eksik.' };
+  }
+  desktopUpdateBusy = true;
+  try {
+    const fname = targetUrl.split('/').pop().split('?')[0] || (process.platform === 'win32' ? 'CinePulse-Setup.exe' : 'CinePulse-update.bin');
+    const dest = path.join(os.tmpdir(), fname);
+    try { fs.unlinkSync(dest); } catch (_) { }
+    emitUpdateProgress({ status: 'downloading', percent: 0, downloadedBytes: 0, totalBytes: 0, message: 'Kurulum paketi indiriliyor...' });
+    const dl = await downloadFile(targetUrl, dest, 900000, sha, (p) => {
+      emitUpdateProgress({
+        status: 'downloading',
+        percent: p.percent,
+        downloadedBytes: p.downloadedBytes,
+        totalBytes: p.totalBytes,
+        message: p.totalBytes > 0 ? `%${p.percent} indiriliyor...` : 'İndiriliyor...'
+      });
+    });
+    if (!dl.ok) {
+      const msg = dl.err === 'hash-mismatch'
+        ? 'İndirilen kurulum dosyasının SHA-256 doğrulaması uyuşmadı.'
+        : `Kurulum paketi indirilemedi (${dl.err || 'ağ hatası'}).`;
+      emitUpdateProgress({ status: 'error', percent: 0, downloadedBytes: 0, totalBytes: 0, message: msg });
+      return { ok: false, error: msg };
+    }
+    emitUpdateProgress({ status: 'ready', percent: 100, downloadedBytes: dl.sizeBytes || 0, totalBytes: dl.sizeBytes || 0, message: 'Kurulum başlatılıyor...' });
+    if (process.platform === 'win32') {
+      const child = spawn(dest, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.unref();
+      isQuitting = true;
+      try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
+      setTimeout(() => app.quit(), 450);
+      return { ok: true, state: 'installing', filePath: dest };
+    }
+    if (process.env.APPIMAGE) {
+      try { fs.chmodSync(dest, 0o755); } catch (_) { }
+      try { if (process.platform === 'linux') spawn('xdg-open', [path.dirname(dest)], { detached: true, stdio: 'ignore' }).unref(); } catch (_) { }
+      return { ok: true, state: 'downloaded', filePath: dest };
+    }
+    const inst = await installDebPackage(dest, version);
+    return { ...inst, filePath: dest };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    emitUpdateProgress({ status: 'error', percent: 0, downloadedBytes: 0, totalBytes: 0, message: msg });
+    return { ok: false, error: msg };
+  } finally {
+    desktopUpdateBusy = false;
+  }
+});
+
+/* ---- PC Masaüstü Çevrimdışı Disk Depolaması (mediaDirPath/offline) ---- */
+function safeOfflineSegment(val) {
+  return String(val || 'item').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'item';
+}
+
+function offlineDirPath(key) {
+  const dir = path.join(mediaDirPath(), 'offline', safeOfflineSegment(key));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+ipcMain.handle('cinepulse:offline-put', async (_e, { key, name, data }) => {
+  try {
+    const dir = offlineDirPath(key);
+    const file = path.join(dir, safeOfflineSegment(name));
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    await fs.promises.writeFile(file, buf);
+    return { ok: true, size: buf.length };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+ipcMain.handle('cinepulse:offline-get', async (_e, { key, name }) => {
+  try {
+    const file = path.join(offlineDirPath(key), safeOfflineSegment(name));
+    if (!fs.existsSync(file)) return { ok: false };
+    const buf = await fs.promises.readFile(file);
+    return { ok: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+ipcMain.handle('cinepulse:offline-delete', async (_e, { key, name } = {}) => {
+  try {
+    const dir = path.join(mediaDirPath(), 'offline', safeOfflineSegment(key));
+    if (name) {
+      const file = path.join(dir, safeOfflineSegment(name));
+      await fs.promises.rm(file, { force: true });
+    } else {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+ipcMain.handle('cinepulse:get-disk-storage', async () => {
+  try {
+    const target = mediaDirPath();
+    const st = typeof fs.statfsSync === 'function' ? fs.statfsSync(target) : null;
+    if (st && st.bsize && st.blocks) {
+      return {
+        total: Number(st.blocks) * Number(st.bsize),
+        free: Number(st.bavail) * Number(st.bsize)
+      };
+    }
+  } catch (_) { }
+  return { total: 0, free: 0 };
+});
+
+ipcMain.handle('cinepulse:open-offline-folder', async () => {
+  try {
+    const rootDir = path.join(mediaDirPath(), 'offline');
+    fs.mkdirSync(rootDir, { recursive: true });
+    const err = await shell.openPath(rootDir);
+    return { ok: !err, path: rootDir, error: err || '' };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+function isHlsTargetUrl(rawUrl) {
+  try {
+    const s = String(rawUrl || '');
+    if (/\.m3u8(?:[?#]|$)/i.test(s)) return true;
+    const u = new URL(s);
+    const inner = u.searchParams.get('url');
+    if (inner && /\.m3u8(?:[?#]|$)/i.test(inner)) return true;
+  } catch (_) { }
+  return false;
+}
+
+ipcMain.handle('cinepulse:save-direct-download', async (_e, { url, filename = 'CinePulse_Video.mp4' } = {}) => {
+  try {
+    const targetUrl = String(url || '').trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      return { ok: false, error: 'Geçersiz indirme bağlantısı.' };
+    }
+    if (isHlsTargetUrl(targetUrl)) {
+      return {
+        ok: false,
+        error: 'Bu yayın HLS (.m3u8) parçalı akıştır. Tek MP4 yerine "Uygulama İçi İndir" ile bilgisayara kaydedebilirsiniz.'
+      };
+    }
+    const downloadsDir = app.getPath('downloads');
+    fs.mkdirSync(downloadsDir, { recursive: true });
+    const cleanName = String(filename || 'CinePulse_Video.mp4').replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').slice(0, 140) || 'CinePulse_Video.mp4';
+    const parsedName = path.parse(cleanName);
+    let dest = path.join(downloadsDir, cleanName);
+    let counter = 1;
+    while (fs.existsSync(dest) && counter < 100) {
+      dest = path.join(downloadsDir, `${parsedName.name} (${counter})${parsedName.ext || '.mp4'}`);
+      counter += 1;
+    }
+    const res = await downloadFile(targetUrl, dest, 1800000, '', (p) => {
+      try {
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.webContents.send('cinepulse:direct-download-progress', { ...p, filePath: dest });
+        }
+      } catch (_) { }
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Dosya indirilemedi (${res.err || 'ağ hatası'}).` };
+    }
+    try { shell.showItemInFolder(dest); } catch (_) { }
+    return { ok: true, filePath: dest, sizeBytes: res.sizeBytes || 0 };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
 function scheduleDesktopUpdateCheck() {
-  setTimeout(() => {
+  setTimeout(async () => {
     if (isQuitting) return;
-    checkDesktopUpdate({ manual: false }).catch(() => {});
+    try {
+      const res = await checkDesktopUpdate({ manual: false });
+      if (res && res.state === 'available' && mainWin && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('cinepulse:desktop-update-available', res);
+      }
+    } catch (_) { }
   }, 20000);
 }
 
@@ -1279,7 +1849,7 @@ ipcMain.handle('cinepulse:restart-sidecar', async () => {
       sidecarProc.kill();
       sidecarProc = null;
     }
-  } catch (_) {}
+  } catch (_) { }
   startSidecar();
   const up = await waitForSidecar(15);
   return { ok: up };
@@ -1298,7 +1868,7 @@ ipcMain.handle('cinepulse:setup-action', async (_e, action) => {
       finishSetup(false);
       return { ok: true };
     }
-  } catch (_) {}
+  } catch (_) { }
   return { ok: false };
 });
 
@@ -1351,9 +1921,20 @@ function createMainWindow() {
       if (!mainWin || mainWin.isDestroyed() || !store) return;
       const b = mainWin.getBounds();
       store.set('window', { ...b, maximized: mainWin.isMaximized() });
-    } catch (_) {}
+    } catch (_) { }
   };
   mainWin.on('close', persistWindow);
+  mainWin.on('closed', () => {
+    mainWin = null;
+    if (process.platform !== 'darwin') {
+      isQuitting = true;
+      try { verificationPlayer.close(); } catch (_) { }
+      try { destroyAllGhosts(); } catch (_) { }
+      try { if (splashWin && !splashWin.isDestroyed()) splashWin.destroy(); } catch (_) { }
+      try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
+      app.quit();
+    }
+  });
 
   const devUrl = process.env.ELEC_START_URL || '';
   if (devUrl) {
@@ -1371,7 +1952,7 @@ function createMainWindow() {
   mainWin.once('ready-to-show', () => {
     try {
       if (splashWin && !splashWin.isDestroyed()) splashWin.close();
-    } catch (_) {}
+    } catch (_) { }
     splashWin = null;
     mainWin.show();
   });
@@ -1386,7 +1967,7 @@ function createMainWindow() {
       );
       try {
         mainWin.reload();
-      } catch (_) {}
+      } catch (_) { }
     }
   });
   mainWin.on('closed', () => {
@@ -1408,20 +1989,20 @@ app.whenReady().then(async () => {
       const decision = await openSetupWindow();
       if (decision !== 'ready') skippedSetup = true;
     }
-  } catch (_) {}
+  } catch (_) { }
   if (!(await sidecarAlive())) startSidecar();
   let up = await waitForSidecar();
   if (!up) {
     // Otomatik onarim: zombie temizle + bir kez daha dene, kullaniciya sorma.
     logSidecar('sidecar ilk denemede ayaga kalkmadi, otomatik temizlik deneniyor');
-    try { if (sidecarProc) { sidecarProc.kill(); sidecarProc = null; } } catch (_) {}
+    try { if (sidecarProc) { sidecarProc.kill(); sidecarProc = null; } } catch (_) { }
     startSidecar();
     up = await waitForSidecar(20);
   }
   if (!up) {
     try {
       if (splashWin && !splashWin.isDestroyed()) splashWin.close();
-    } catch (_) {}
+    } catch (_) { }
     splashWin = null;
     dialog.showErrorBox(
       'CinePulse Servis Baslatilamadi',
@@ -1441,7 +2022,7 @@ app.whenReady().then(async () => {
   scheduleDesktopUpdateCheck();
   // #13/#15 şema kaydı: magnet (P2P) ve cinepulse (derin bağlantı).
   // Yalnız tek-örnek kilidi bizdeyse kaydediyoruz — aksi halde yarış olur.
-  try { if (gotLock) { app.setAsDefaultProtocolClient('magnet'); app.setAsDefaultProtocolClient('cinepulse'); } } catch (_) {}
+  try { if (gotLock) { app.setAsDefaultProtocolClient('magnet'); app.setAsDefaultProtocolClient('cinepulse'); } } catch (_) { }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
@@ -1459,9 +2040,9 @@ app.on('second-instance', (_e, argv) => {
     if (hedef && mainWin && !mainWin.isDestroyed()) {
       const kanca = String(hedef).startsWith('magnet:') ? '__cpMagnetGeldi' : '__cpDerinBaglanti';
       const kacak = String(hedef).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-      mainWin.webContents.executeJavaScript(`window.${kanca} && window.${kanca}('${kacak}')`).catch(() => {});
+      mainWin.webContents.executeJavaScript(`window.${kanca} && window.${kanca}('${kacak}')`).catch(() => { });
     }
-  } catch (_) {}
+  } catch (_) { }
 });
 
 app.on('window-all-closed', () => {
@@ -1473,11 +2054,11 @@ app.on('before-quit', () => {
   verificationPlayer.close();
   try {
     if (ghostWin && !ghostWin.isDestroyed()) ghostWin.destroy();
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (sidecarProc) sidecarProc.kill();
-  } catch (_) {}
+  } catch (_) { }
   try {
     if (sidecarLogFd) fs.closeSync(sidecarLogFd);
-  } catch (_) {}
+  } catch (_) { }
 });

@@ -70,4 +70,12 @@ export async function initAndroidPlatform() {
   } catch (err) {
     console.warn('[Platform] App updater başlatılamadı:', err);
   }
+
+  // 5. Android Sistem İzinleri (Arka plan / Pil / Bildirim / APK Kurulum)
+  setTimeout(async () => {
+    try {
+      const { maybeShowAndroidPermissionsOnStartup } = await import('../../components/modals/AndroidPermissionsModal.js');
+      maybeShowAndroidPermissionsOnStartup();
+    } catch (_) {}
+  }, 1800);
 }

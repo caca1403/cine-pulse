@@ -851,45 +851,86 @@ final class NativePlayerView {
         });
     }
 
-    /** Tam ekran perde kurar: backdrop + karartma + dönen logo + başlık. */
+    /** Tam ekran perde kurar: backdrop + karartma + Aura karşılama + başlık. */
     private void perdeKur() {
         if (activity == null || perdeOverlay != null) return;
         ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+        float d = activity.getResources().getDisplayMetrics().density;
         android.widget.FrameLayout ov = new android.widget.FrameLayout(activity);
-        ov.setBackgroundColor(0x00000000);
+        ov.setBackgroundColor(0xFF05070C);
 
         android.widget.ImageView iv = new android.widget.ImageView(activity);
         iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        iv.setAlpha(0.28f);
         ov.addView(iv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         perdeResim = iv;
 
-        // Karartma: video frame gelene kadar görüntüsünü örtmesin (native perde).
+        // Koyu sinema perdesi: backdrop üstünde metin her zaman okunaklı kalır.
         View perdeKarart = new View(activity);
-        perdeKarart.setBackgroundColor(0x00000000);
+        perdeKarart.setBackgroundColor(0xB805070C);
         ov.addView(perdeKarart, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // ORTA: dönen yüklenme logosu (Stremio gibi), altında içerik adı.
+        // ORTA: CinePulse "İyi seyirler diler" karşılama + ince lime çizgi + içerik adı.
         android.widget.LinearLayout orta = new android.widget.LinearLayout(activity);
         orta.setOrientation(android.widget.LinearLayout.VERTICAL);
         orta.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        android.widget.ProgressBar spinner = new android.widget.ProgressBar(activity);
-        spinner.setIndeterminate(true);
-        int boyut = (int) (64 * activity.getResources().getDisplayMetrics().density);
-        orta.addView(spinner, new android.widget.LinearLayout.LayoutParams(boyut, boyut));
+        int padH = (int) (24 * d);
+        orta.setPadding(padH, (int) (24 * d), padH, (int) (24 * d));
+
+        android.widget.TextView marka = new android.widget.TextView(activity);
+        android.text.SpannableString brandSpan = new android.text.SpannableString("CinePulse");
+        brandSpan.setSpan(new android.text.style.ForegroundColorSpan(0xFFF8FAFC), 0, 4, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        brandSpan.setSpan(new android.text.style.ForegroundColorSpan(0xFFDFFF76), 4, 9, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        marka.setText(brandSpan);
+        marka.setTextSize(30);
+        marka.setTypeface(null, android.graphics.Typeface.BOLD);
+        marka.setLetterSpacing(-0.03f);
+        marka.setGravity(android.view.Gravity.CENTER);
+        orta.addView(marka);
+
+        View limeLine = new View(activity);
+        limeLine.setBackgroundColor(0xFFDFFF76);
+        android.widget.LinearLayout.LayoutParams lineLp = new android.widget.LinearLayout.LayoutParams(
+                (int) (56 * d), Math.max(2, (int) (2 * d)));
+        lineLp.topMargin = (int) (10 * d);
+        lineLp.bottomMargin = (int) (10 * d);
+        orta.addView(limeLine, lineLp);
+
+        android.widget.TextView dilek = new android.widget.TextView(activity);
+        dilek.setText("İYİ SEYİRLER DİLER");
+        dilek.setTextColor(0xFFDBE3EE);
+        dilek.setTextSize(13);
+        dilek.setTypeface(null, android.graphics.Typeface.BOLD);
+        dilek.setLetterSpacing(0.14f);
+        dilek.setGravity(android.view.Gravity.CENTER);
+        orta.addView(dilek);
+
         if (perdeBaslik != null && !perdeBaslik.isEmpty()) {
             android.widget.TextView ad = new android.widget.TextView(activity);
             ad.setText(perdeBaslik);
-            ad.setTextColor(0xFFFFFFFF);
-            ad.setTextSize(15);
+            ad.setTextColor(0xFF94A3B8);
+            ad.setTextSize(13);
             ad.setGravity(android.view.Gravity.CENTER);
-            ad.setMaxLines(2);
+            ad.setSingleLine(true);
             ad.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            int yan = (int) (48 * activity.getResources().getDisplayMetrics().density);
-            ad.setPadding(yan, (int) (18 * activity.getResources().getDisplayMetrics().density), yan, 0);
-            orta.addView(ad);
+            ad.setMaxWidth((int) (320 * d));
+            android.widget.LinearLayout.LayoutParams adLp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            adLp.topMargin = (int) (10 * d);
+            orta.addView(ad, adLp);
         }
+
+        android.widget.ProgressBar bar = new android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xFFDFFF76));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x1FFFFFFF));
+        android.widget.LinearLayout.LayoutParams barLp = new android.widget.LinearLayout.LayoutParams(
+                (int) (120 * d), (int) (4 * d));
+        barLp.topMargin = (int) (14 * d);
+        orta.addView(bar, barLp);
+
         FrameLayout.LayoutParams ortaLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ortaLp.gravity = android.view.Gravity.CENTER;
@@ -934,6 +975,7 @@ final class NativePlayerView {
         }
         perdeOverlay = null;
         perdeResim = null;
+        try { jsCalistir("window.dispatchEvent(new CustomEvent('cp:native-hazir'))"); } catch (Exception ignored) {}
     }
 
     /** Cihaz geri tuşu oynatıcıyı kapatmalı. */
@@ -977,10 +1019,51 @@ final class NativePlayerView {
             // HİÇBİR çıkış yolu (hata yolunda bile) yönü geri almayı atlamaz:
             // oynatıcı kapandıktan sonra detay sayfası yatayda sıkışıyordu (2026-10-27).
             dokuView = null;
+            chromeUst = null;
+            chromeAlt = null;
+            ortaKapsayici = null;
+            baslikMetni = null;
+            aktifKaynakRozet = null;
+            saatMetni = null;
+            geriDugmesi = null;
+            pillDublaj = null;
+            pillAltyazi = null;
+            epNavGrup = null;
+            epPrevBtn = null;
+            epListBtn = null;
+            epNextBtn = null;
+            bolumSheetRefresher = null;
+            kilitBtn = null;
+            kilitAcPill = null;
+            kaynaklarSayacBadge = null;
+            ortadaOynat = null;
+            skipSol = null;
+            skipSag = null;
+            skipEtiket = null;
+            seekHat = null;
+            saatSol = null;
+            saatSag = null;
+            jestAlani = null;
+            ekranKilitliMi = false;
+            chromeAcikMi = true;
+            surukleMi = false;
             tamEkranMi = false;
             sonSinirlar = null;
             yuzeyArkada = false;
             if (yonelimiGeriAl) {
+                sonKaynaklar.clear();
+                sonDublajAdet = 0;
+                sonAltyaziAdet = 0;
+                sonAktifKaynak = "";
+                sonAktifKalite = "";
+                sonAktifIndex = 0;
+                sonDizi = false;
+                sonOncekiVar = false;
+                sonMevcutIzlendi = false;
+                sonIzlenenBolumler.clear();
+                sonBolumAdlari.clear();
+                sonBolumSureleri.clear();
+                sonSonrakiVar = false;
                 yonelimiGeriAl();
                 tamEkrandanCik();
             }
@@ -1020,11 +1103,25 @@ final class NativePlayerView {
     // 250ms-500ms poll TEK (tickerGorevi); sheet açıkken auto-hide durur;
     // sheet açıkken yan seek alanları devre dışı (jest sheet'li iken dokunmaz).
     private static final int LIME = 0xFFDFFF76;
-    private android.widget.FrameLayout chromeUst;   // üst scrim + ← + başlık + saat
-    private android.widget.FrameLayout chromeAlt;   // alt scrim + scrubber + segmentler
+    private static final int KOYU_ZEMIN = 0xFF0A0E16;
+    private static final int KOYU_PILL = 0xCC121722;
+    private static final int DOCK_ZEMIN = 0xD90D111A;
+    private static final int YAZI_ACIK = 0xFFE2E8F0;
+    private android.widget.FrameLayout chromeUst;   // üst scrim + ← + başlık + kategori + bölüm + kilit + saat
+    private android.widget.FrameLayout chromeAlt;   // alt scrim + scrubber + floating pill dock
+    private android.widget.LinearLayout ortaKapsayici;
     private android.widget.TextView baslikMetni;
+    private android.widget.TextView aktifKaynakRozet;
     private android.widget.TextView saatMetni;
-    private android.widget.TextView geriDugmesi;
+    private android.widget.ImageView geriDugmesi;
+    private android.widget.TextView pillDublaj, pillAltyazi;
+    private android.widget.LinearLayout epNavGrup;
+    private android.widget.ImageView epPrevBtn, epNextBtn, kilitBtn;
+    private android.widget.LinearLayout epListBtn;
+    private android.widget.TextView epListLabel;
+    private Runnable bolumSheetRefresher = null;
+    private android.widget.LinearLayout kilitAcPill;
+    private android.widget.TextView kaynaklarSayacBadge;
     private android.widget.ImageView ortadaOynat;
     private android.widget.TextView skipSol, skipSag;
     private android.widget.TextView skipEtiket;
@@ -1033,10 +1130,191 @@ final class NativePlayerView {
     private View jestAlani;
     private boolean chromeAcikMi = true;
     private boolean surukleMi = false;
+    private boolean ekranKilitliMi = false;
     private final android.os.Handler kromIsci = new android.os.Handler(android.os.Looper.getMainLooper());
     private Runnable gizleGorevi, tickerGorevi, saatGorevi;
     private android.app.Dialog aktifSheet;
     private String chromeBaslik = "";
+
+    private static final class KaynakOge {
+        final int index;
+        final String kategori;
+        final String ad;
+        final String kalite;
+        final boolean aktif;
+        KaynakOge(int index, String kategori, String ad, String kalite, boolean aktif) {
+            this.index = index;
+            this.kategori = kategori;
+            this.ad = ad;
+            this.kalite = kalite;
+            this.aktif = aktif;
+        }
+    }
+
+    private String sonKategori = "dubbed";
+    private int sonDublajAdet = 0;
+    private int sonAltyaziAdet = 0;
+    private String sonAktifKaynak = "";
+    private String sonAktifKalite = "";
+    private int sonAktifIndex = 0;
+    private boolean sonDizi = false;
+    private int sonSezon = 1;
+    private int sonBolum = 1;
+    private boolean sonOncekiVar = false;
+    private boolean sonSonrakiVar = false;
+    private boolean sonMevcutIzlendi = false;
+    private final java.util.List<int[]> sonSezonlar = new java.util.ArrayList<>();
+    private final java.util.List<KaynakOge> sonKaynaklar = new java.util.ArrayList<>();
+    private final java.util.Set<String> sonIzlenenBolumler = new java.util.HashSet<>();
+    private final java.util.Map<String, String> sonBolumAdlari = new java.util.HashMap<>();
+    private final java.util.Map<String, Integer> sonBolumSureleri = new java.util.HashMap<>();
+
+    public void kaynakDurumuGuncelle(final String json) {
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                kaynakDurumuIsle(json);
+                kaynakDurumuUygula();
+            }
+        });
+    }
+
+    private void kaynakDurumuIsle(String json) {
+        if (json == null || json.trim().isEmpty()) return;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(json);
+            String kat = obj.optString("kategori", "dubbed");
+            sonKategori = "subtitled".equals(kat) ? "subtitled" : "dubbed";
+            sonDublajAdet = Math.max(0, obj.optInt("dublajAdet", 0));
+            sonAltyaziAdet = Math.max(0, obj.optInt("altyaziAdet", 0));
+            sonAktifKaynak = obj.optString("aktifKaynak", "");
+            sonAktifKalite = obj.optString("aktifKalite", "");
+            sonAktifIndex = obj.optInt("aktifIndex", 0);
+            sonDizi = obj.optBoolean("dizi", false);
+            sonSezon = Math.max(1, obj.optInt("sezon", 1));
+            sonBolum = Math.max(1, obj.optInt("bolum", 1));
+            sonOncekiVar = obj.optBoolean("oncekiVar", false);
+            sonSonrakiVar = obj.optBoolean("sonrakiVar", false);
+            sonMevcutIzlendi = obj.optBoolean("mevcutIzlendi", false);
+            sonIzlenenBolumler.clear();
+            org.json.JSONArray izArr = obj.optJSONArray("izlenenBolumler");
+            if (izArr != null) {
+                for (int i = 0; i < izArr.length(); i++) {
+                    String k = izArr.optString(i, "");
+                    if (!k.isEmpty()) sonIzlenenBolumler.add(k);
+                }
+            }
+            if (sonMevcutIzlendi) {
+                sonIzlenenBolumler.add(sonSezon + "_" + sonBolum);
+            }
+            org.json.JSONObject detayObj = obj.optJSONObject("bolumDetay");
+            if (detayObj != null) {
+                java.util.Iterator<String> keys = detayObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    org.json.JSONObject info = detayObj.optJSONObject(k);
+                    if (info == null) continue;
+                    String ad = info.optString("ad", "").trim();
+                    int sure = info.optInt("sure", 0);
+                    if (!ad.isEmpty()) sonBolumAdlari.put(k, ad);
+                    if (sure > 0) sonBolumSureleri.put(k, sure);
+                }
+            }
+            sonSezonlar.clear();
+            org.json.JSONArray sezArr = obj.optJSONArray("sezonlar");
+            if (sezArr != null) {
+                for (int i = 0; i < sezArr.length(); i++) {
+                    org.json.JSONObject sObj = sezArr.optJSONObject(i);
+                    if (sObj == null) continue;
+                    int sNo = sObj.optInt("sezon", 0);
+                    int bSay = Math.max(1, sObj.optInt("bolumSayisi", 12));
+                    if (sNo > 0) sonSezonlar.add(new int[]{sNo, bSay});
+                }
+            }
+            sonKaynaklar.clear();
+            org.json.JSONArray arr = obj.optJSONArray("kaynaklar");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    org.json.JSONObject item = arr.optJSONObject(i);
+                    if (item == null) continue;
+                    int idx = item.optInt("index", i);
+                    String itemKat = "subtitled".equals(item.optString("kategori", "")) ? "subtitled" : "dubbed";
+                    String ad = item.optString("ad", "");
+                    String kalite = item.optString("kalite", "");
+                    boolean aktif = item.optBoolean("aktif", false);
+                    if (!ad.isEmpty()) {
+                        sonKaynaklar.add(new KaynakOge(idx, itemKat, ad, kalite, aktif));
+                    }
+                }
+            }
+            if (sonAktifKalite.isEmpty()) {
+                for (KaynakOge k : sonKaynaklar) {
+                    if (k.aktif && k.kalite != null && !k.kalite.isEmpty()) {
+                        sonAktifKalite = k.kalite;
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void pillDurumUygula(android.widget.TextView pill, boolean secili) {
+        if (pill == null) return;
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(secili ? LIME : KOYU_PILL);
+        arka.setCornerRadius(dp(15));
+        pill.setBackground(arka);
+        pill.setTextColor(secili ? KOYU_ZEMIN : YAZI_ACIK);
+        pill.setTypeface(secili ? android.graphics.Typeface.DEFAULT_BOLD : yazi(0f));
+    }
+
+    private void kaynakDurumuUygula() {
+        if (pillDublaj != null) {
+            pillDublaj.setText("Dublaj " + sonDublajAdet);
+            pillDurumUygula(pillDublaj, "dubbed".equals(sonKategori));
+        }
+        if (pillAltyazi != null) {
+            pillAltyazi.setText("Altyazılı " + sonAltyaziAdet);
+            pillDurumUygula(pillAltyazi, "subtitled".equals(sonKategori));
+        }
+        if (aktifKaynakRozet != null) {
+            if (sonAktifKaynak != null && !sonAktifKaynak.isEmpty()) {
+                String metin = (sonAktifKalite != null && !sonAktifKalite.isEmpty())
+                        ? (sonAktifKaynak + " · " + sonAktifKalite)
+                        : sonAktifKaynak;
+                aktifKaynakRozet.setText(metin);
+                aktifKaynakRozet.setVisibility(View.VISIBLE);
+            } else {
+                aktifKaynakRozet.setVisibility(View.GONE);
+            }
+        }
+        if (kaynaklarSayacBadge != null) {
+            int toplam = sonKaynaklar.isEmpty() ? (sonDublajAdet + sonAltyaziAdet) : sonKaynaklar.size();
+            if (toplam > 0) {
+                kaynaklarSayacBadge.setText(String.valueOf(toplam));
+                kaynaklarSayacBadge.setVisibility(View.VISIBLE);
+            } else {
+                kaynaklarSayacBadge.setVisibility(View.GONE);
+            }
+        }
+        if (epNavGrup != null) {
+            epNavGrup.setVisibility(sonDizi ? View.VISIBLE : View.GONE);
+        }
+        if (epListBtn != null && epListLabel != null) {
+            epListLabel.setText("S" + sonSezon + " \u00B7 B" + sonBolum);
+        }
+        if (epPrevBtn != null) {
+            epPrevBtn.setEnabled(sonOncekiVar);
+            epPrevBtn.setAlpha(sonOncekiVar ? 1f : 0.35f);
+        }
+        if (epNextBtn != null) {
+            epNextBtn.setEnabled(sonSonrakiVar);
+            epNextBtn.setAlpha(sonSonrakiVar ? 1f : 0.35f);
+        }
+        if (bolumSheetRefresher != null) {
+            try { bolumSheetRefresher.run(); } catch (Exception ignored) {}
+        }
+    }
 
     private int dp(float v) { return Math.round(v * activity.getResources().getDisplayMetrics().density); }
 
@@ -1062,20 +1340,25 @@ final class NativePlayerView {
                 : String.format(java.util.Locale.ROOT, "%d:%02d", dk, sn);
     }
 
-    /** Oynatıcı yüzeyinin üstüne premium kontrol katmanını kurar. */
+    /** Oynatıcı yüzeyinin üstüne premium sinema kontrol katmanını kurar (0 blur). */
     private void kurChrome(String baslik) {
         chromeBaslik = baslik == null ? "" : baslik;
+        ekranKilitliMi = false;
 
         // 1) Jest alanı: tek dokunma → krom aç/kapat; çift dokunma → yan ±10 sn.
         jestAlani = new View(activity);
         final android.view.GestureDetector jest = new android.view.GestureDetector(
                 activity, new android.view.GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onSingleTapConfirmed(android.view.MotionEvent e) {
+                if (ekranKilitliMi) {
+                    kilitAcPillVurgula();
+                    return true;
+                }
                 if (chromeAcikMi) chromeGizle(); else chromeGoster();
                 return true;
             }
             @Override public boolean onDoubleTap(android.view.MotionEvent e) {
-                if (aktifSheet != null) return true; // sheet açıkken yanlış sarım yok
+                if (ekranKilitliMi || aktifSheet != null) return true; // kilitli veya sheet açıkken yanlış sarım yok
                 boolean sol = jestAlani != null && e.getX() < jestAlani.getWidth() / 2f;
                 atla(sol ? -10 : 10);
                 skipGoster(sol);
@@ -1084,54 +1367,170 @@ final class NativePlayerView {
             }
         });
         // OLAYLARI TÜKETMELİ: false dönerse DOWN hiçbir child'ı vurmaz ve
-        // GestureDetector MOVE/UP göremez → tek dokunuş asla doğrulanamaz
-        // (krom gizliyken dokunmayla açılmama hatasının kökü — 2026-10-28).
+        // GestureDetector MOVE/UP göremez → tek dokunuş asla doğrulanamaz.
         jestAlani.setOnTouchListener((v, ev) -> { jest.onTouchEvent(ev); return true; });
         playerView.addView(jestAlani, new FrameLayout.LayoutParams(-1, -1));
 
-        // 2) ÜST SCRIM: koyu degrade + satır (← · başlık · saat).
+        // 2) ÜST BAR: koyu degrade + sol (← + başlık + lime kaynak rozeti) + orta (Dublaj/Altyazılı) + sağ (bölüm + kilit + saat).
         chromeUst = new android.widget.FrameLayout(activity);
         View scrimUst = new View(activity);
         scrimUst.setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xE0000000, 0x80000000, 0x00000000}));
+                new int[]{0xE60A0E16, 0x8C0A0E16, 0x000A0E16}));
         chromeUst.addView(scrimUst, new FrameLayout.LayoutParams(-1, -1));
+
         android.widget.LinearLayout ustSatir = new android.widget.LinearLayout(activity);
         ustSatir.setOrientation(android.widget.LinearLayout.HORIZONTAL);
         ustSatir.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        ustSatir.setPadding(dp(18), dp(14), dp(22), dp(10));
+        ustSatir.setPadding(dp(14), dp(12), dp(14), dp(14));
         FrameLayout.LayoutParams ustSatirLp = new FrameLayout.LayoutParams(-1, -2);
         ustSatirLp.gravity = android.view.Gravity.TOP;
-        geriDugmesi = new android.widget.TextView(activity);
-        geriDugmesi.setText("←");
-        geriDugmesi.setTextSize(21);
-        geriDugmesi.setTextColor(0xFFFFFFFF);
-        geriDugmesi.setGravity(android.view.Gravity.CENTER);
-        int geriCep = dp(40);
-        android.graphics.drawable.GradientDrawable geriArka = new android.graphics.drawable.GradientDrawable();
-        geriArka.setColor(0x40FFFFFF); // sisli daire (Netflix geri düğmesi)
-        geriArka.setCornerRadius(dp(20));
-        geriDugmesi.setBackground(geriArka);
-        geriDugmesi.setOnClickListener(v -> close());
-        ustSatir.addView(geriDugmesi, new android.widget.LinearLayout.LayoutParams(geriCep, geriCep));
+
+        geriDugmesi = ustVektorYuvarlakDugme("chevron-left", 0xFFFFFFFF, dp(36), () -> close());
+        ustSatir.addView(geriDugmesi, new android.widget.LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        android.widget.LinearLayout baslikKolon = new android.widget.LinearLayout(activity);
+        baslikKolon.setOrientation(android.widget.LinearLayout.VERTICAL);
+        baslikKolon.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.LinearLayout.LayoutParams baslikKolonLp = new android.widget.LinearLayout.LayoutParams(
+                0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        baslikKolonLp.leftMargin = dp(10);
+        baslikKolonLp.rightMargin = dp(8);
+
         baslikMetni = new android.widget.TextView(activity);
         baslikMetni.setText(chromeBaslik);
         baslikMetni.setTextColor(0xFFFFFFFF);
-        baslikMetni.setTextSize(16);
+        baslikMetni.setTextSize(15);
         baslikMetni.setTypeface(yazi(1f));
         baslikMetni.setSingleLine(true);
         baslikMetni.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        baslikMetni.setPadding(dp(16), 0, dp(12), 0);
-        android.widget.LinearLayout.LayoutParams baslikLp = new android.widget.LinearLayout.LayoutParams(
-                0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        ustSatir.addView(baslikMetni, baslikLp);
+        baslikKolon.addView(baslikMetni, new android.widget.LinearLayout.LayoutParams(-1, -2));
+
+        aktifKaynakRozet = new android.widget.TextView(activity);
+        aktifKaynakRozet.setTextColor(LIME);
+        aktifKaynakRozet.setTextSize(10.5f);
+        aktifKaynakRozet.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        aktifKaynakRozet.setSingleLine(true);
+        aktifKaynakRozet.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        aktifKaynakRozet.setPadding(dp(8), dp(2), dp(8), dp(2));
+        android.graphics.drawable.GradientDrawable rozetArka = new android.graphics.drawable.GradientDrawable();
+        rozetArka.setColor(0x24DFFF76);
+        rozetArka.setCornerRadius(dp(10));
+        rozetArka.setStroke(dp(1), 0x4DDFFF76);
+        aktifKaynakRozet.setBackground(rozetArka);
+        aktifKaynakRozet.setVisibility(View.GONE);
+        android.widget.LinearLayout.LayoutParams rozetLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        rozetLp.topMargin = dp(3);
+        baslikKolon.addView(aktifKaynakRozet, rozetLp);
+        ustSatir.addView(baslikKolon, baslikKolonLp);
+
+        // Orta: Dublaj / Altyazılı segmented pill toggle
+        android.widget.LinearLayout kategoriKapsayici = new android.widget.LinearLayout(activity);
+        kategoriKapsayici.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        kategoriKapsayici.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        kategoriKapsayici.setPadding(dp(3), dp(3), dp(3), dp(3));
+        android.graphics.drawable.GradientDrawable katArka = new android.graphics.drawable.GradientDrawable();
+        katArka.setColor(KOYU_PILL);
+        katArka.setCornerRadius(dp(18));
+        katArka.setStroke(dp(1), 0x26FFFFFF);
+        kategoriKapsayici.setBackground(katArka);
+        android.widget.LinearLayout.LayoutParams katLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        katLp.rightMargin = dp(8);
+
+        pillDublaj = new android.widget.TextView(activity);
+        pillDublaj.setText("Dublaj 0");
+        pillDublaj.setTextSize(11.5f);
+        pillDublaj.setSingleLine(true);
+        pillDublaj.setGravity(android.view.Gravity.CENTER);
+        pillDublaj.setPadding(dp(10), dp(5), dp(10), dp(5));
+        pillDublaj.setOnClickListener(v -> {
+            chromeGoster();
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-kategori', { detail: 'dubbed' }))");
+        });
+        kategoriKapsayici.addView(pillDublaj);
+
+        pillAltyazi = new android.widget.TextView(activity);
+        pillAltyazi.setText("Altyazılı 0");
+        pillAltyazi.setTextSize(11.5f);
+        pillAltyazi.setSingleLine(true);
+        pillAltyazi.setGravity(android.view.Gravity.CENTER);
+        pillAltyazi.setPadding(dp(10), dp(5), dp(10), dp(5));
+        android.widget.LinearLayout.LayoutParams pillSubLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        pillSubLp.leftMargin = dp(3);
+        pillAltyazi.setOnClickListener(v -> {
+            chromeGoster();
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-kategori', { detail: 'subtitled' }))");
+        });
+        kategoriKapsayici.addView(pillAltyazi, pillSubLp);
+        ustSatir.addView(kategoriKapsayici, katLp);
+
+        // Sağ: Temiz 3'lü Bölüm Geçiş Pill Grubu ([ |< ] [ ≡▸ S1 · B1 ] [ >| ]) + Ekran Kilidi + Saat
+        epNavGrup = new android.widget.LinearLayout(activity);
+        epNavGrup.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        epNavGrup.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.LinearLayout.LayoutParams epNavLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        epNavLp.rightMargin = dp(8);
+        epNavGrup.setVisibility(View.GONE);
+
+        epPrevBtn = ustVektorKapsulDugme("skip-back", 0xFFFFFFFF, dp(38), dp(34), () -> {
+            chromeGoster();
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum', { detail: -1 }))");
+        });
+        epNavGrup.addView(epPrevBtn, new android.widget.LinearLayout.LayoutParams(dp(38), dp(34)));
+
+        epListBtn = new android.widget.LinearLayout(activity);
+        epListBtn.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        epListBtn.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        epListBtn.setPadding(dp(12), 0, dp(12), 0);
+        android.graphics.drawable.GradientDrawable epListArka = new android.graphics.drawable.GradientDrawable();
+        epListArka.setColor(0xBF181C24);
+        epListArka.setCornerRadius(dp(17));
+        epListArka.setStroke(dp(1), 0x2EFFFFFF);
+        epListBtn.setBackground(epListArka);
+        android.widget.ImageView epListIcon = new android.widget.ImageView(activity);
+        epListIcon.setImageDrawable(ikonCizim("list", 0xFFDFFF76));
+        android.widget.LinearLayout.LayoutParams epIconLp = new android.widget.LinearLayout.LayoutParams(dp(14), dp(14));
+        epIconLp.rightMargin = dp(6);
+        epListBtn.addView(epListIcon, epIconLp);
+        epListLabel = new android.widget.TextView(activity);
+        epListLabel.setText("S1 \u00B7 B1");
+        epListLabel.setTextSize(12.5f);
+        epListLabel.setTextColor(0xFFFFFFFF);
+        epListLabel.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        epListLabel.setSingleLine(true);
+        epListBtn.addView(epListLabel);
+        epListBtn.setOnClickListener(v -> {
+            chromeGoster();
+            acBolumlerSheet();
+        });
+        android.widget.LinearLayout.LayoutParams epListLp = new android.widget.LinearLayout.LayoutParams(-2, dp(34));
+        epListLp.leftMargin = dp(6);
+        epListLp.rightMargin = dp(6);
+        epNavGrup.addView(epListBtn, epListLp);
+
+        epNextBtn = ustVektorKapsulDugme("skip-forward", 0xFFFFFFFF, dp(38), dp(34), () -> {
+            chromeGoster();
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum', { detail: 1 }))");
+        });
+        epNavGrup.addView(epNextBtn, new android.widget.LinearLayout.LayoutParams(dp(38), dp(34)));
+
+        ustSatir.addView(epNavGrup, epNavLp);
+
+        kilitBtn = ustVektorYuvarlakDugme("lock", 0xFFFFFFFF, dp(34), () -> ekranKilitle(true));
+        android.widget.LinearLayout.LayoutParams kilitLp = new android.widget.LinearLayout.LayoutParams(dp(34), dp(34));
+        kilitLp.rightMargin = dp(8);
+        ustSatir.addView(kilitBtn, kilitLp);
+
         saatMetni = new android.widget.TextView(activity);
-        saatMetni.setTextColor(0xCCFFFFFF);
-        saatMetni.setTextSize(13);
-        saatMetni.setTypeface(android.graphics.Typeface.SANS_SERIF);
+        saatMetni.setTextColor(0xCCE2E8F0);
+        saatMetni.setTextSize(12.5f);
+        saatMetni.setTypeface(yazi(1f));
+        saatMetni.setSingleLine(true);
+        saatMetni.setFontFeatureSettings("tnum");
         ustSatir.addView(saatMetni);
+
         chromeUst.addView(ustSatir, ustSatirLp);
-        playerView.addView(chromeUst, new FrameLayout.LayoutParams(-1, dp(104), android.view.Gravity.TOP));
+        playerView.addView(chromeUst, new FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP));
         guncleSaat();
         saatGorevi = new Runnable() {
             @Override public void run() {
@@ -1141,16 +1540,16 @@ final class NativePlayerView {
         };
         kromIsci.postDelayed(saatGorevi, 30_000);
 
-        // 3) ALT SCRIM: degrade + scrubber satırı + segment satırı.
+        // 3) ALT BAR: koyu degrade + lime seekbar + tabular zamanlar + floating pill dock.
         chromeAlt = new android.widget.FrameLayout(activity);
         View scrimAlt = new View(activity);
         scrimAlt.setBackground(new android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0xF0000000, 0x99000000, 0x00000000}));
+                new int[]{0xF20A0E16, 0x990A0E16, 0x000A0E16}));
         chromeAlt.addView(scrimAlt, new FrameLayout.LayoutParams(-1, -1));
         android.widget.LinearLayout altKol = new android.widget.LinearLayout(activity);
         altKol.setOrientation(android.widget.LinearLayout.VERTICAL);
-        altKol.setPadding(dp(20), dp(10), dp(20), dp(14));
+        altKol.setPadding(dp(18), dp(10), dp(18), dp(12));
         altKol.setGravity(android.view.Gravity.BOTTOM);
 
         android.widget.LinearLayout scrubSatir = new android.widget.LinearLayout(activity);
@@ -1160,75 +1559,92 @@ final class NativePlayerView {
         saatSol.setText("0:00");
         saatSol.setTextColor(0xFFFFFFFF);
         saatSol.setTextSize(12);
+        saatSol.setTypeface(yazi(1f));
+        saatSol.setFontFeatureSettings("tnum");
         scrubSatir.addView(saatSol);
         seekHat = new SeekHat();
         android.widget.LinearLayout.LayoutParams seekLp = new android.widget.LinearLayout.LayoutParams(
                 0, dp(30), 1f);
-        seekLp.leftMargin = dp(14);
-        seekLp.rightMargin = dp(14);
+        seekLp.leftMargin = dp(12);
+        seekLp.rightMargin = dp(12);
         scrubSatir.addView(seekHat, seekLp);
         saatSag = new android.widget.TextView(activity);
         saatSag.setText("0:00");
-        saatSag.setTextColor(0xB3FFFFFF);
+        saatSag.setTextColor(0xCC94A3B8);
         saatSag.setTextSize(12);
+        saatSag.setTypeface(yazi(1f));
+        saatSag.setFontFeatureSettings("tnum");
         scrubSatir.addView(saatSag);
         altKol.addView(scrubSatir);
 
-        android.widget.LinearLayout segmentler = new android.widget.LinearLayout(activity);
-        segmentler.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        segmentler.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        segmentler.setPadding(0, dp(10), 0, 0);
-        segmentler.addView(segmentDugme(androidx.media3.ui.R.drawable.exo_ic_subtitle_on,
+        android.widget.HorizontalScrollView dockScroll = new android.widget.HorizontalScrollView(activity);
+        dockScroll.setHorizontalScrollBarEnabled(false);
+        dockScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        android.widget.LinearLayout.LayoutParams dockScrollLp = new android.widget.LinearLayout.LayoutParams(
+                -2, -2);
+        dockScrollLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        dockScrollLp.topMargin = dp(8);
+
+        android.widget.LinearLayout dockKapsayici = new android.widget.LinearLayout(activity);
+        dockKapsayici.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        dockKapsayici.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        dockKapsayici.setPadding(dp(6), dp(5), dp(6), dp(5));
+        android.graphics.drawable.GradientDrawable dockArka = new android.graphics.drawable.GradientDrawable();
+        dockArka.setColor(DOCK_ZEMIN);
+        dockArka.setCornerRadius(dp(24));
+        dockArka.setStroke(dp(1), 0x26FFFFFF);
+        dockKapsayici.setBackground(dockArka);
+
+        dockKapsayici.addView(kaynaklarDockDugme());
+        dockKapsayici.addView(dockDugme(androidx.media3.ui.R.drawable.exo_ic_subtitle_on,
                 "Altyazı", true, () -> sheetAltyazi()));
-        segmentler.addView(segmentDugme(androidx.media3.ui.R.drawable.exo_ic_audiotrack,
+        dockKapsayici.addView(dockDugme(androidx.media3.ui.R.drawable.exo_ic_audiotrack,
                 "Ses", true, () -> sheetSes()));
-        segmentler.addView(segmentDugme(androidx.media3.ui.R.drawable.exo_ic_speed,
+        dockKapsayici.addView(dockDugme(androidx.media3.ui.R.drawable.exo_ic_speed,
                 "Hız", true, () -> sheetHiz()));
-        segmentler.addView(segmentDugme(androidx.media3.ui.R.drawable.exo_icon_fullscreen_enter,
+        dockKapsayici.addView(dockDugme(androidx.media3.ui.R.drawable.exo_icon_fullscreen_enter,
                 "En-boy", true, () -> sheetOran()));
-        segmentler.addView(segmentDugme(androidx.media3.ui.R.drawable.exo_ic_subtitle_off,
-                "Görünüm", true, () -> sheetGorunum()));
-        // İndirme: madde 3'ün servisine bağlanacak — şimdilik gri/pasif (plan m7/4).
-        segmentler.addView(segmentDugme(android.R.drawable.stat_sys_download,
-                "İndir", false, () -> sheetIndir()));
-        altKol.addView(segmentler);
+
+        dockScroll.addView(dockKapsayici);
+        altKol.addView(dockScroll, dockScrollLp);
 
         FrameLayout.LayoutParams altKolLp = new FrameLayout.LayoutParams(-1, -2);
         altKolLp.gravity = android.view.Gravity.BOTTOM;
         chromeAlt.addView(altKol, altKolLp);
         playerView.addView(chromeAlt, new FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM));
 
-        // 4) ORTA OYNAT/DURAKLAT — chrome ile gelir, 5.5 sn sonra kendiliğinden gider.
+        // 4) ORTA KONTROLLER: ortalanmış yatay LinearLayout (36dp aralık — küçük telefonlarda sıkışmaz).
+        ortaKapsayici = new android.widget.LinearLayout(activity);
+        ortaKapsayici.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        ortaKapsayici.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+        skipSol = yuvarlakAtlaDugmesi("↺\n10", android.view.Gravity.CENTER, -10);
+        ortaKapsayici.addView(skipSol, new android.widget.LinearLayout.LayoutParams(dp(56), dp(56)));
+
         ortadaOynat = new android.widget.ImageView(activity);
         ortadaOynat.setImageResource(androidx.media3.ui.R.drawable.exo_icon_play);
         ortadaOynat.setColorFilter(0xFFFFFFFF, android.graphics.PorterDuff.Mode.SRC_ATOP);
         ortadaOynat.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
-        ortadaOynat.setPadding(dp(17), dp(17), dp(17), dp(17));
+        ortadaOynat.setPadding(dp(18), dp(18), dp(18), dp(18));
         android.graphics.drawable.GradientDrawable oynatArka = new android.graphics.drawable.GradientDrawable();
-        oynatArka.setColor(0x66000000);
-        oynatArka.setCornerRadius(dp(44));
+        oynatArka.setColor(0xB30A0E16);
+        oynatArka.setCornerRadius(dp(38));
+        oynatArka.setStroke(dp(2), LIME);
         ortadaOynat.setBackground(oynatArka);
         ortadaOynat.setOnClickListener(v -> {
             if (player == null) return;
             if (player.isPlaying()) player.setPlayWhenReady(false); else player.setPlayWhenReady(true);
             chromeGoster();
         });
-        FrameLayout.LayoutParams ortaLp = new FrameLayout.LayoutParams(dp(88), dp(88), android.view.Gravity.CENTER);
-        playerView.addView(ortadaOynat, ortaLp);
+        android.widget.LinearLayout.LayoutParams ortaBtnLp = new android.widget.LinearLayout.LayoutParams(dp(76), dp(76));
+        ortaBtnLp.leftMargin = dp(36);
+        ortaBtnLp.rightMargin = dp(36);
+        ortaKapsayici.addView(ortadaOynat, ortaBtnLp);
 
-        // 4b) GÖRÜNÜR ±10 SN DÜĞMELERİ — oynat'ın iki yanında (kullanıcı
-        // 2026-10-28: "ileri/geri sarma playerda hala yok"; çift dokunma alanı
-        // keşfedilebilir değildi, artık basılabilir düğme de var).
-        skipSol = yuvarlakAtlaDugmesi("↺\n10", android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.START, -10);
-        skipSag = yuvarlakAtlaDugmesi("10\n↻", android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.END, 10);
-        FrameLayout.LayoutParams skipSolLp = new FrameLayout.LayoutParams(dp(60), dp(60),
-                android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.START);
-        skipSolLp.leftMargin = dp(132);
-        playerView.addView(skipSol, skipSolLp);
-        FrameLayout.LayoutParams skipSagLp = new FrameLayout.LayoutParams(dp(60), dp(60),
-                android.view.Gravity.CENTER_VERTICAL | android.view.Gravity.END);
-        skipSagLp.rightMargin = dp(132);
-        playerView.addView(skipSag, skipSagLp);
+        skipSag = yuvarlakAtlaDugmesi("10\n↻", android.view.Gravity.CENTER, 10);
+        ortaKapsayici.addView(skipSag, new android.widget.LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        playerView.addView(ortaKapsayici, new FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER));
 
         // 5) ±10 sn geri bildirimi (yarım daire etiketi).
         skipEtiket = new android.widget.TextView(activity);
@@ -1237,8 +1653,9 @@ final class NativePlayerView {
         skipEtiket.setTypeface(yazi(1f));
         skipEtiket.setPadding(dp(14), dp(8), dp(14), dp(8));
         android.graphics.drawable.GradientDrawable skipArka = new android.graphics.drawable.GradientDrawable();
-        skipArka.setColor(0xB3000000);
+        skipArka.setColor(0xCC0A0E16);
         skipArka.setCornerRadius(dp(24));
+        skipArka.setStroke(dp(1), 0x33FFFFFF);
         skipEtiket.setBackground(skipArka);
         skipEtiket.setVisibility(View.GONE);
         FrameLayout.LayoutParams skipLp = new FrameLayout.LayoutParams(-2, -2,
@@ -1246,12 +1663,43 @@ final class NativePlayerView {
         skipLp.leftMargin = dp(48);
         playerView.addView(skipEtiket, skipLp);
 
+        // 6) EKRAN KİLİDİ AÇMA PİLL'İ (sağ üstte, yalnız kilitliyken görünür).
+        kilitAcPill = new android.widget.LinearLayout(activity);
+        kilitAcPill.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        kilitAcPill.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        kilitAcPill.setPadding(dp(12), dp(7), dp(14), dp(7));
+        android.graphics.drawable.GradientDrawable kilitAcArka = new android.graphics.drawable.GradientDrawable();
+        kilitAcArka.setColor(0xD90A0E16);
+        kilitAcArka.setCornerRadius(dp(18));
+        kilitAcArka.setStroke(dp(1), 0x59DFFF76);
+        kilitAcPill.setBackground(kilitAcArka);
+        android.widget.ImageView kilitAcIkon = new android.widget.ImageView(activity);
+        kilitAcIkon.setImageDrawable(ikonCizim("unlock", LIME));
+        android.widget.LinearLayout.LayoutParams kilitAcIkonLp = new android.widget.LinearLayout.LayoutParams(dp(14), dp(14));
+        kilitAcIkonLp.rightMargin = dp(6);
+        kilitAcPill.addView(kilitAcIkon, kilitAcIkonLp);
+        android.widget.TextView kilitAcMetin = new android.widget.TextView(activity);
+        kilitAcMetin.setText("Kilidi Aç");
+        kilitAcMetin.setTextColor(LIME);
+        kilitAcMetin.setTextSize(12);
+        kilitAcMetin.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        kilitAcPill.addView(kilitAcMetin);
+        kilitAcPill.setVisibility(View.GONE);
+        kilitAcPill.setOnClickListener(v -> ekranKilitle(false));
+        FrameLayout.LayoutParams kilitAcLp = new FrameLayout.LayoutParams(-2, -2,
+                android.view.Gravity.TOP | android.view.Gravity.END);
+        kilitAcLp.topMargin = dp(14);
+        kilitAcLp.rightMargin = dp(16);
+        playerView.addView(kilitAcPill, kilitAcLp);
+
         chromeAcikMi = true;
         chromeUst.setAlpha(1f);
         chromeAlt.setAlpha(1f);
+        ortaKapsayici.setAlpha(1f);
+        kaynakDurumuUygula();
         zamanlayiciyiKur();
 
-        // 6) TEK poll (500ms): konum/tampon/durum — segment başına poll YOK.
+        // 7) TEK poll (500ms): konum/tampon/durum — segment başına poll YOK.
         tickerGorevi = new Runnable() {
             @Override public void run() {
                 try {
@@ -1280,8 +1728,8 @@ final class NativePlayerView {
                     if (ortadaOynat != null) ortadaOynat.setImageResource(player.isPlaying()
                             ? androidx.media3.ui.R.drawable.exo_icon_pause
                             : androidx.media3.ui.R.drawable.exo_icon_play);
-                    // Duraklayınca kontroller kendiliğinden gelsin (Netflix).
-                    if (!player.isPlaying() && !chromeAcikMi) chromeGoster();
+                    // Duraklayınca kontroller kendiliğinden gelsin (kilitli değilse).
+                    if (!player.isPlaying() && !chromeAcikMi && !ekranKilitliMi) chromeGoster();
                 } catch (Exception ignored) {
                 } finally {
                     kromIsci.postDelayed(this, 500);
@@ -1289,6 +1737,605 @@ final class NativePlayerView {
             }
         };
         kromIsci.postDelayed(tickerGorevi, 300);
+    }
+
+    private android.widget.TextView ustKapsulDugme(String metin, float textSizeSp, int genislikPx, int yukseklikPx, int hPadPx, Runnable is) {
+        android.widget.TextView dugme = new android.widget.TextView(activity);
+        dugme.setText(metin);
+        dugme.setTextSize(textSizeSp);
+        dugme.setTextColor(0xFFFFFFFF);
+        dugme.setSingleLine(true);
+        dugme.setGravity(android.view.Gravity.CENTER);
+        if (hPadPx > 0) dugme.setPadding(hPadPx, 0, hPadPx, 0);
+        if (genislikPx > 0) dugme.setMinWidth(genislikPx);
+        dugme.setMinHeight(yukseklikPx);
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(0xBF282C34);
+        arka.setCornerRadius(yukseklikPx / 2f);
+        arka.setStroke(dp(1), 0x42FFFFFF);
+        dugme.setBackground(arka);
+        dugme.setOnClickListener(v -> { if (is != null) is.run(); });
+        return dugme;
+    }
+
+    private void acBolumlerSheet() {
+        if (activity == null || activity.isFinishing()) return;
+        if (aktifSheet != null) { try { aktifSheet.dismiss(); } catch (Exception ignored) {} }
+        kromIsci.removeCallbacks(gizleGorevi);
+
+        final java.util.List<int[]> liste = new java.util.ArrayList<>(sonSezonlar);
+        if (liste.isEmpty()) {
+            liste.add(new int[]{sonSezon, Math.max(sonBolum, 12)});
+        }
+        final int[] seciliSezon = {sonSezon};
+        final int[] seciliMaxB = {12};
+        for (int[] sez : liste) {
+            if (sez[0] == seciliSezon[0]) {
+                seciliMaxB[0] = Math.max(1, Math.min(sez[1], 200));
+                break;
+            }
+        }
+        final String[] aramaFiltre = {""};
+
+        final android.app.Dialog d = new android.app.Dialog(activity);
+        android.widget.LinearLayout kolon = new android.widget.LinearLayout(activity);
+        kolon.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable zemin = new android.graphics.drawable.GradientDrawable();
+        zemin.setColor(0xF70D1119);
+        zemin.setCornerRadii(new float[]{dp(22), dp(22), dp(22), dp(22), 0, 0, 0, 0});
+        kolon.setBackground(zemin);
+
+        // Sürükleme tutamağı
+        android.widget.FrameLayout tutamacCepe = new android.widget.FrameLayout(activity);
+        View tutamac = new View(activity);
+        android.graphics.drawable.GradientDrawable tArka = new android.graphics.drawable.GradientDrawable();
+        tArka.setColor(0x4DFFFFFF);
+        tArka.setCornerRadius(dp(2));
+        tutamac.setBackground(tArka);
+        FrameLayout.LayoutParams tLp = new FrameLayout.LayoutParams(dp(40), dp(4));
+        tLp.gravity = android.view.Gravity.CENTER_HORIZONTAL;
+        tLp.topMargin = dp(10);
+        tutamacCepe.addView(tutamac, tLp);
+        kolon.addView(tutamacCepe, new android.widget.LinearLayout.LayoutParams(-1, -2));
+
+        // Başlık satırı: Bölümler + S·B rozeti + Çarpı
+        android.widget.LinearLayout basSatir = new android.widget.LinearLayout(activity);
+        basSatir.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        basSatir.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        basSatir.setPadding(dp(18), dp(10), dp(14), dp(10));
+
+        android.widget.TextView bas = new android.widget.TextView(activity);
+        bas.setText("Bölümler");
+        bas.setTextColor(0xFFFFFFFF);
+        bas.setTextSize(16.5f);
+        bas.setTypeface(yazi(1f));
+        basSatir.addView(bas);
+
+        android.widget.TextView aktifRozet = new android.widget.TextView(activity);
+        aktifRozet.setText("S" + sonSezon + " · B" + sonBolum);
+        aktifRozet.setTextColor(KOYU_ZEMIN);
+        aktifRozet.setTextSize(11f);
+        aktifRozet.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        aktifRozet.setPadding(dp(8), dp(3), dp(8), dp(3));
+        android.graphics.drawable.GradientDrawable rozetBg = new android.graphics.drawable.GradientDrawable();
+        rozetBg.setColor(LIME);
+        rozetBg.setCornerRadius(dp(99));
+        aktifRozet.setBackground(rozetBg);
+        android.widget.LinearLayout.LayoutParams rozLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        rozLp.leftMargin = dp(8);
+        basSatir.addView(aktifRozet, rozLp);
+
+        View bosluk = new View(activity);
+        basSatir.addView(bosluk, new android.widget.LinearLayout.LayoutParams(0, 1, 1f));
+
+        android.widget.TextView carp = new android.widget.TextView(activity);
+        carp.setText("✕");
+        carp.setTextColor(0xCCFFFFFF);
+        carp.setTextSize(16f);
+        carp.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable carpBg = new android.graphics.drawable.GradientDrawable();
+        carpBg.setColor(0x22FFFFFF);
+        carpBg.setCornerRadius(dp(18));
+        carp.setBackground(carpBg);
+        carp.setOnClickListener(v -> { try { d.dismiss(); } catch (Exception ignored) {} });
+        basSatir.addView(carp, new android.widget.LinearLayout.LayoutParams(dp(36), dp(36)));
+        kolon.addView(basSatir);
+
+        // Hızlı kontrol barı: Önceki | Sonraki | Bu Sezonu İzlendi İşaretle
+        android.widget.LinearLayout hizliBar = new android.widget.LinearLayout(activity);
+        hizliBar.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        hizliBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        hizliBar.setPadding(dp(16), dp(2), dp(16), dp(8));
+
+        final android.widget.TextView btnOnceki = new android.widget.TextView(activity);
+        btnOnceki.setText("◀ Önceki");
+        btnOnceki.setTextSize(12f);
+        btnOnceki.setTypeface(yazi(1f));
+        btnOnceki.setGravity(android.view.Gravity.CENTER);
+        btnOnceki.setPadding(dp(10), dp(8), dp(10), dp(8));
+        btnOnceki.setTextColor(sonOncekiVar ? 0xFFF1F5F9 : 0x55FFFFFF);
+        android.graphics.drawable.GradientDrawable hBg1 = new android.graphics.drawable.GradientDrawable();
+        hBg1.setColor(0x14FFFFFF);
+        hBg1.setCornerRadius(dp(10));
+        hBg1.setStroke(dp(1), 0x20FFFFFF);
+        btnOnceki.setBackground(hBg1);
+        btnOnceki.setEnabled(sonOncekiVar);
+        btnOnceki.setOnClickListener(v -> {
+            try { d.dismiss(); } catch (Exception ignored) {}
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum', { detail: -1 }))");
+        });
+        android.widget.LinearLayout.LayoutParams hLp1 = new android.widget.LinearLayout.LayoutParams(0, -2, 1f);
+        hLp1.rightMargin = dp(6);
+        hizliBar.addView(btnOnceki, hLp1);
+
+        final android.widget.TextView btnSonraki = new android.widget.TextView(activity);
+        btnSonraki.setText("Sonraki ▶");
+        btnSonraki.setTextSize(12f);
+        btnSonraki.setTypeface(yazi(1f));
+        btnSonraki.setGravity(android.view.Gravity.CENTER);
+        btnSonraki.setPadding(dp(10), dp(8), dp(10), dp(8));
+        btnSonraki.setTextColor(sonSonrakiVar ? 0xFFF1F5F9 : 0x55FFFFFF);
+        android.graphics.drawable.GradientDrawable hBg2 = new android.graphics.drawable.GradientDrawable();
+        hBg2.setColor(0x14FFFFFF);
+        hBg2.setCornerRadius(dp(10));
+        hBg2.setStroke(dp(1), 0x20FFFFFF);
+        btnSonraki.setBackground(hBg2);
+        btnSonraki.setEnabled(sonSonrakiVar);
+        btnSonraki.setOnClickListener(v -> {
+            try { d.dismiss(); } catch (Exception ignored) {}
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum', { detail: 1 }))");
+        });
+        android.widget.LinearLayout.LayoutParams hLp2 = new android.widget.LinearLayout.LayoutParams(0, -2, 1f);
+        hLp2.rightMargin = dp(6);
+        hizliBar.addView(btnSonraki, hLp2);
+
+        final android.widget.TextView btnSezonIzlendi = new android.widget.TextView(activity);
+        btnSezonIzlendi.setText("✓ Sezon İzlendi");
+        btnSezonIzlendi.setTextSize(12f);
+        btnSezonIzlendi.setTypeface(yazi(1f));
+        btnSezonIzlendi.setGravity(android.view.Gravity.CENTER);
+        btnSezonIzlendi.setPadding(dp(10), dp(8), dp(10), dp(8));
+        android.widget.LinearLayout.LayoutParams hLp3 = new android.widget.LinearLayout.LayoutParams(0, -2, 1.15f);
+        hizliBar.addView(btnSezonIzlendi, hLp3);
+        kolon.addView(hizliBar);
+
+        // Sezon çipleri (yatay kaydırılabilir)
+        final android.widget.LinearLayout sezonPills = new android.widget.LinearLayout(activity);
+        if (liste.size() > 1) {
+            android.widget.HorizontalScrollView sezonScroll = new android.widget.HorizontalScrollView(activity);
+            sezonScroll.setHorizontalScrollBarEnabled(false);
+            sezonScroll.setPadding(dp(16), dp(2), dp(16), dp(8));
+            sezonPills.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            sezonScroll.addView(sezonPills);
+            kolon.addView(sezonScroll, new android.widget.LinearLayout.LayoutParams(-1, -2));
+        }
+
+        // Arama kutusu (bölüm sayısı > 8 olduğunda görünür)
+        final android.widget.EditText araKutu = new android.widget.EditText(activity);
+        araKutu.setHint("Bölüm no veya adı ile ara...");
+        araKutu.setHintTextColor(0xFF64748B);
+        araKutu.setTextColor(0xFFF8FAFC);
+        araKutu.setTextSize(13f);
+        araKutu.setSingleLine(true);
+        araKutu.setPadding(dp(12), dp(9), dp(12), dp(9));
+        android.graphics.drawable.GradientDrawable araBg = new android.graphics.drawable.GradientDrawable();
+        araBg.setColor(0xFF151A26);
+        araBg.setCornerRadius(dp(10));
+        araBg.setStroke(dp(1), 0x22FFFFFF);
+        araKutu.setBackground(araBg);
+        android.widget.LinearLayout.LayoutParams araLp = new android.widget.LinearLayout.LayoutParams(-1, -2);
+        araLp.leftMargin = dp(16);
+        araLp.rightMargin = dp(16);
+        araLp.bottomMargin = dp(8);
+        kolon.addView(araKutu, araLp);
+
+        View bolme = new View(activity);
+        bolme.setBackgroundColor(0x18FFFFFF);
+        kolon.addView(bolme, new android.widget.LinearLayout.LayoutParams(-1, dp(1)));
+
+        final android.widget.ScrollView kaydir = new android.widget.ScrollView(activity);
+        kaydir.setVerticalScrollBarEnabled(true);
+        final android.widget.LinearLayout kartKolon = new android.widget.LinearLayout(activity);
+        kartKolon.setOrientation(android.widget.LinearLayout.VERTICAL);
+        kartKolon.setPadding(dp(14), dp(8), dp(14), dp(16));
+        kaydir.addView(kartKolon);
+        kolon.addView(kaydir, new android.widget.LinearLayout.LayoutParams(-1, 0, 1f));
+
+        final boolean[] ilkKaydirmaYapildi = {false};
+
+        final Runnable[] ciziciRef = new Runnable[1];
+        ciziciRef[0] = () -> {
+            int maxB = 12;
+            for (int[] s : liste) {
+                if (s[0] == seciliSezon[0]) {
+                    maxB = Math.max(1, Math.min(s[1], 200));
+                    break;
+                }
+            }
+            seciliMaxB[0] = maxB;
+            araKutu.setVisibility(maxB > 8 ? View.VISIBLE : View.GONE);
+
+            boolean tumSezonIzlendi = true;
+            for (int i = 1; i <= maxB; i++) {
+                if (!sonIzlenenBolumler.contains(seciliSezon[0] + "_" + i)) {
+                    tumSezonIzlendi = false;
+                    break;
+                }
+            }
+            btnSezonIzlendi.setText(tumSezonIzlendi ? "✓ Sezon İzlendi" : "Sezonu İşaretle");
+            btnSezonIzlendi.setTextColor(tumSezonIzlendi ? 0xFF34D399 : 0xFFDFFF76);
+            android.graphics.drawable.GradientDrawable szBg = new android.graphics.drawable.GradientDrawable();
+            szBg.setColor(tumSezonIzlendi ? 0x2610B981 : 0x1CDFFF76);
+            szBg.setCornerRadius(dp(10));
+            szBg.setStroke(dp(1), tumSezonIzlendi ? 0x6610B981 : 0x45DFFF76);
+            btnSezonIzlendi.setBackground(szBg);
+
+            if (liste.size() > 1) {
+                sezonPills.removeAllViews();
+                for (final int[] sez : liste) {
+                    final int sNo = sez[0];
+                    final int sCount = Math.max(1, Math.min(sez[1], 200));
+                    boolean sAktif = (sNo == seciliSezon[0]);
+                    android.widget.TextView pill = new android.widget.TextView(activity);
+                    pill.setText(sNo + ". Sezon (" + sCount + ")");
+                    pill.setTextSize(12f);
+                    pill.setTypeface(sAktif ? android.graphics.Typeface.DEFAULT_BOLD : yazi(1f));
+                    pill.setTextColor(sAktif ? KOYU_ZEMIN : 0xFFCBD5E1);
+                    pill.setPadding(dp(13), dp(7), dp(13), dp(7));
+                    android.graphics.drawable.GradientDrawable pArka = new android.graphics.drawable.GradientDrawable();
+                    pArka.setColor(sAktif ? LIME : 0x14FFFFFF);
+                    pArka.setCornerRadius(dp(99));
+                    if (!sAktif) pArka.setStroke(dp(1), 0x20FFFFFF);
+                    pill.setBackground(pArka);
+                    android.widget.LinearLayout.LayoutParams pLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+                    pLp.rightMargin = dp(8);
+                    pill.setOnClickListener(v -> {
+                        seciliSezon[0] = sNo;
+                        aramaFiltre[0] = "";
+                        araKutu.setText("");
+                        jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-sezon-detay-iste', { detail: { sezon: " + sNo + " } }))");
+                        if (ciziciRef[0] != null) ciziciRef[0].run();
+                    });
+                    sezonPills.addView(pill, pLp);
+                }
+            }
+
+            kartKolon.removeAllViews();
+            String q = aramaFiltre[0].trim().toLowerCase(java.util.Locale.ROOT);
+            int eslesen = 0;
+            View ilkAktifKart = null;
+
+            for (int bNo = 1; bNo <= maxB; bNo++) {
+                final int hedefB = bNo;
+                final int hedefS = seciliSezon[0];
+                final String key = hedefS + "_" + hedefB;
+                final String hamAd = sonBolumAdlari.get(key);
+                final String gorunenAd = (hamAd != null && !hamAd.isEmpty()) ? hamAd : (hedefB + ". Bölüm");
+                if (!q.isEmpty()) {
+                    String numaraStr = String.valueOf(hedefB);
+                    String adLower = gorunenAd.toLowerCase(java.util.Locale.ROOT);
+                    if (!numaraStr.contains(q) && !("b" + numaraStr).contains(q) && !adLower.contains(q)) {
+                        continue;
+                    }
+                }
+                eslesen++;
+                final boolean oynuyor = (hedefS == sonSezon && hedefB == sonBolum);
+                final boolean izlendi = sonIzlenenBolumler.contains(key);
+                Integer sureDk = sonBolumSureleri.get(key);
+
+                android.widget.LinearLayout kart = new android.widget.LinearLayout(activity);
+                kart.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                kart.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                kart.setPadding(dp(12), dp(11), dp(10), dp(11));
+                android.graphics.drawable.GradientDrawable kBg = new android.graphics.drawable.GradientDrawable();
+                if (oynuyor) {
+                    kBg.setColor(0x22DFFF76);
+                    kBg.setStroke(dp(1), 0x80DFFF76);
+                } else if (izlendi) {
+                    kBg.setColor(0x1410B981);
+                    kBg.setStroke(dp(1), 0x4510B981);
+                } else {
+                    kBg.setColor(0x0EFFFFFF);
+                    kBg.setStroke(dp(1), 0x1AFFFFFF);
+                }
+                kBg.setCornerRadius(dp(14));
+                kart.setBackground(kBg);
+
+                android.widget.TextView noKutu = new android.widget.TextView(activity);
+                noKutu.setText(String.format(java.util.Locale.ROOT, "%02d", hedefB));
+                noKutu.setGravity(android.view.Gravity.CENTER);
+                noKutu.setTextSize(12.5f);
+                noKutu.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                noKutu.setTextColor(oynuyor ? KOYU_ZEMIN : (izlendi ? 0xFF34D399 : 0xFFCBD5E1));
+                android.graphics.drawable.GradientDrawable noBg = new android.graphics.drawable.GradientDrawable();
+                noBg.setColor(oynuyor ? LIME : (izlendi ? 0x2610B981 : 0x16FFFFFF));
+                noBg.setCornerRadius(dp(9));
+                noKutu.setBackground(noBg);
+                android.widget.LinearLayout.LayoutParams noLp = new android.widget.LinearLayout.LayoutParams(dp(34), dp(34));
+                noLp.rightMargin = dp(11);
+                kart.addView(noKutu, noLp);
+
+                android.widget.LinearLayout metinKolon = new android.widget.LinearLayout(activity);
+                metinKolon.setOrientation(android.widget.LinearLayout.VERTICAL);
+                android.widget.TextView adTxt = new android.widget.TextView(activity);
+                adTxt.setText(gorunenAd);
+                adTxt.setTextSize(14f);
+                adTxt.setTypeface(oynuyor ? android.graphics.Typeface.DEFAULT_BOLD : yazi(1f));
+                adTxt.setTextColor(oynuyor ? LIME : 0xFFF8FAFC);
+                adTxt.setMaxLines(1);
+                adTxt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                metinKolon.addView(adTxt);
+
+                String altYazi = "";
+                if (sureDk != null && sureDk > 0) altYazi = sureDk + " dk";
+                if (oynuyor) altYazi = altYazi.isEmpty() ? "Şu an oynatılıyor" : (altYazi + " · Şu an oynatılıyor");
+                else if (izlendi) altYazi = altYazi.isEmpty() ? "İzlendi" : (altYazi + " · İzlendi");
+                if (!altYazi.isEmpty()) {
+                    android.widget.TextView altTxt = new android.widget.TextView(activity);
+                    altTxt.setText(altYazi);
+                    altTxt.setTextSize(11.5f);
+                    altTxt.setTextColor(oynuyor ? 0xFFDFFF76 : (izlendi ? 0xFF34D399 : 0xFF94A3B8));
+                    metinKolon.addView(altTxt);
+                }
+                android.widget.LinearLayout.LayoutParams mLp = new android.widget.LinearLayout.LayoutParams(0, -2, 1f);
+                mLp.rightMargin = dp(8);
+                kart.addView(metinKolon, mLp);
+
+                // İzlenme işaretleme düğmesi (tüm listede doğrudan aç/kapa)
+                android.widget.TextView izBtn = new android.widget.TextView(activity);
+                izBtn.setText(izlendi ? "✓" : "○");
+                izBtn.setGravity(android.view.Gravity.CENTER);
+                izBtn.setTextSize(14f);
+                izBtn.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                izBtn.setTextColor(izlendi ? 0xFF34D399 : 0x99CBD5E1);
+                android.graphics.drawable.GradientDrawable izBtnBg = new android.graphics.drawable.GradientDrawable();
+                izBtnBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+                izBtnBg.setColor(izlendi ? 0x2E10B981 : 0x12FFFFFF);
+                izBtnBg.setStroke(dp(1), izlendi ? 0xFF10B981 : 0x33FFFFFF);
+                izBtn.setBackground(izBtnBg);
+                izBtn.setOnClickListener(v -> {
+                    boolean simdi = sonIzlenenBolumler.contains(key);
+                    if (simdi) sonIzlenenBolumler.remove(key); else sonIzlenenBolumler.add(key);
+                    if (hedefS == sonSezon && hedefB == sonBolum) {
+                        sonMevcutIzlendi = !simdi;
+                        kaynakDurumuUygula();
+                    } else if (ciziciRef[0] != null) {
+                        ciziciRef[0].run();
+                    }
+                    jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum-izlendi', { detail: { sezon: " + hedefS + ", bolum: " + hedefB + " } }))");
+                });
+                kart.addView(izBtn, new android.widget.LinearLayout.LayoutParams(dp(36), dp(36)));
+
+                kart.setOnClickListener(v -> {
+                    try { d.dismiss(); } catch (Exception ignored) {}
+                    jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-bolum-sec', { detail: { sezon: " + hedefS + ", bolum: " + hedefB + " } }))");
+                });
+
+                android.widget.LinearLayout.LayoutParams kartLp = new android.widget.LinearLayout.LayoutParams(-1, -2);
+                kartLp.bottomMargin = dp(7);
+                kartKolon.addView(kart, kartLp);
+                if (oynuyor) ilkAktifKart = kart;
+            }
+
+            if (eslesen == 0) {
+                android.widget.TextView bos = new android.widget.TextView(activity);
+                bos.setText("Aranan bölüm bulunamadı.");
+                bos.setTextColor(0xFF94A3B8);
+                bos.setTextSize(13.5f);
+                bos.setGravity(android.view.Gravity.CENTER);
+                bos.setPadding(dp(12), dp(28), dp(12), dp(28));
+                kartKolon.addView(bos);
+            } else if (!ilkKaydirmaYapildi[0] && ilkAktifKart != null) {
+                ilkKaydirmaYapildi[0] = true;
+                final View hedefGorunum = ilkAktifKart;
+                kaydir.post(() -> {
+                    try { kaydir.smoothScrollTo(0, Math.max(0, hedefGorunum.getTop() - dp(16))); } catch (Exception ignored) {}
+                });
+            }
+        };
+
+        btnSezonIzlendi.setOnClickListener(v -> {
+            int s = seciliSezon[0];
+            int m = seciliMaxB[0];
+            boolean tumu = true;
+            for (int i = 1; i <= m; i++) {
+                if (!sonIzlenenBolumler.contains(s + "_" + i)) { tumu = false; break; }
+            }
+            boolean yeniDurum = !tumu;
+            for (int i = 1; i <= m; i++) {
+                String k = s + "_" + i;
+                if (yeniDurum) sonIzlenenBolumler.add(k); else sonIzlenenBolumler.remove(k);
+            }
+            if (s == sonSezon) sonMevcutIzlendi = yeniDurum;
+            kaynakDurumuUygula();
+            jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-sezon-izlendi', { detail: { sezon: " + s + ", bolumSayisi: " + m + ", tamamlansin: " + yeniDurum + " } }))");
+        });
+
+        araKutu.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                aramaFiltre[0] = s == null ? "" : s.toString();
+                if (ciziciRef[0] != null) ciziciRef[0].run();
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+
+        bolumSheetRefresher = ciziciRef[0];
+        ciziciRef[0].run();
+        jsCalistir("window.dispatchEvent(new CustomEvent('cp-native-sezon-detay-iste', { detail: { sezon: " + seciliSezon[0] + " } }))");
+
+        d.setContentView(kolon, new ViewGroup.LayoutParams(-1, -2));
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            w.setGravity(android.view.Gravity.BOTTOM);
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+            lp.dimAmount = 0.65f;
+            w.setAttributes(lp);
+            w.setWindowAnimations(R.style.CpSheetAnim);
+        }
+        d.setCanceledOnTouchOutside(true);
+        d.setOnDismissListener(di -> {
+            aktifSheet = null;
+            bolumSheetRefresher = null;
+            chromeGoster();
+        });
+        aktifSheet = d;
+        try {
+            d.show();
+            if (w != null) {
+                int maxH = (int) (activity.getResources().getDisplayMetrics().heightPixels * 0.78f);
+                android.view.ViewGroup.LayoutParams kp = kolon.getLayoutParams();
+                kp.height = maxH;
+                kolon.setLayoutParams(kp);
+            }
+        } catch (Exception ignored) {
+            aktifSheet = null;
+            bolumSheetRefresher = null;
+        }
+    }
+
+    private android.graphics.drawable.Drawable ikonCizim(final String tip, final int renk) {
+        return new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(android.graphics.Canvas c) {
+                android.graphics.Rect b = getBounds();
+                float w = b.width();
+                float h = b.height();
+                float l = b.left;
+                float t = b.top;
+                p.setColor(renk);
+                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(2f, dp(1.8f)));
+                p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+
+                if ("chevron-left".equals(tip)) {
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.moveTo(l + w * 0.62f, t + h * 0.22f);
+                    path.lineTo(l + w * 0.34f, t + h * 0.50f);
+                    path.lineTo(l + w * 0.62f, t + h * 0.78f);
+                    c.drawPath(path, p);
+                } else if ("lock".equals(tip) || "unlock".equals(tip)) {
+                    android.graphics.RectF body = new android.graphics.RectF(
+                            l + w * 0.22f, t + h * 0.46f, l + w * 0.78f, t + h * 0.86f);
+                    c.drawRoundRect(body, w * 0.10f, w * 0.10f, p);
+                    android.graphics.RectF shackle = new android.graphics.RectF(
+                            l + w * 0.32f, t + h * 0.16f, l + w * 0.68f, t + h * 0.52f);
+                    if ("lock".equals(tip)) {
+                        c.drawArc(shackle, 180f, 180f, false, p);
+                        c.drawLine(shackle.left, shackle.centerY(), shackle.left, body.top, p);
+                        c.drawLine(shackle.right, shackle.centerY(), shackle.right, body.top, p);
+                    } else {
+                        c.drawArc(shackle, 180f, 135f, false, p);
+                        c.drawLine(shackle.left, shackle.centerY(), shackle.left, body.top, p);
+                    }
+                } else if ("skip-back".equals(tip)) {
+                    c.drawLine(l + w * 0.24f, t + h * 0.24f, l + w * 0.24f, t + h * 0.76f, p);
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.moveTo(l + w * 0.74f, t + h * 0.24f);
+                    path.lineTo(l + w * 0.38f, t + h * 0.50f);
+                    path.lineTo(l + w * 0.74f, t + h * 0.76f);
+                    path.close();
+                    c.drawPath(path, p);
+                } else if ("skip-forward".equals(tip)) {
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.moveTo(l + w * 0.26f, t + h * 0.24f);
+                    path.lineTo(l + w * 0.62f, t + h * 0.50f);
+                    path.lineTo(l + w * 0.26f, t + h * 0.76f);
+                    path.close();
+                    c.drawPath(path, p);
+                    c.drawLine(l + w * 0.76f, t + h * 0.24f, l + w * 0.76f, t + h * 0.76f, p);
+                } else if ("list".equals(tip)) {
+                    c.drawLine(l + w * 0.20f, t + h * 0.28f, l + w * 0.80f, t + h * 0.28f, p);
+                    c.drawLine(l + w * 0.20f, t + h * 0.50f, l + w * 0.80f, t + h * 0.50f, p);
+                    c.drawLine(l + w * 0.20f, t + h * 0.72f, l + w * 0.62f, t + h * 0.72f, p);
+                }
+            }
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(android.graphics.ColorFilter colorFilter) {}
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
+    }
+
+    private android.widget.ImageView ustVektorYuvarlakDugme(String tip, int renk, int capPx, Runnable is) {
+        android.widget.ImageView dugme = new android.widget.ImageView(activity);
+        dugme.setImageDrawable(ikonCizim(tip, renk));
+        int pad = Math.max(dp(7), capPx / 4);
+        dugme.setPadding(pad, pad, pad, pad);
+        dugme.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(0xA612151C);
+        arka.setCornerRadius(capPx / 2f);
+        arka.setStroke(dp(1), 0x28FFFFFF);
+        dugme.setBackground(arka);
+        dugme.setOnClickListener(v -> { if (is != null) is.run(); });
+        return dugme;
+    }
+
+    private android.widget.ImageView ustVektorKapsulDugme(String tip, int renk, int genislikPx, int yukseklikPx, Runnable is) {
+        android.widget.ImageView dugme = new android.widget.ImageView(activity);
+        dugme.setImageDrawable(ikonCizim(tip, renk));
+        int padV = dp(8);
+        int padH = dp(10);
+        dugme.setPadding(padH, padV, padH, padV);
+        dugme.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(0xBF181C24);
+        arka.setCornerRadius(yukseklikPx / 2f);
+        arka.setStroke(dp(1), 0x2EFFFFFF);
+        dugme.setBackground(arka);
+        dugme.setOnClickListener(v -> { if (is != null) is.run(); });
+        return dugme;
+    }
+
+    private android.widget.TextView ustYuvarlakDugme(String metin, float textSizeSp, int capPx, Runnable is) {
+        android.widget.TextView dugme = new android.widget.TextView(activity);
+        dugme.setText(metin);
+        dugme.setTextSize(textSizeSp);
+        dugme.setTextColor(0xFFFFFFFF);
+        dugme.setGravity(android.view.Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(KOYU_PILL);
+        arka.setCornerRadius(capPx / 2f);
+        arka.setStroke(dp(1), 0x33FFFFFF);
+        dugme.setBackground(arka);
+        dugme.setOnClickListener(v -> { if (is != null) is.run(); });
+        return dugme;
+    }
+
+    private void ekranKilitle(boolean kilitle) {
+        ekranKilitliMi = kilitle;
+        if (kilitle) {
+            if (aktifSheet != null) { try { aktifSheet.dismiss(); } catch (Exception ignored) {} }
+            chromeGizle();
+            if (kilitAcPill != null) {
+                kilitAcPill.animate().cancel();
+                kilitAcPill.setAlpha(1f);
+                kilitAcPill.setScaleX(1f);
+                kilitAcPill.setScaleY(1f);
+                kilitAcPill.setVisibility(View.VISIBLE);
+            }
+        } else {
+            if (kilitAcPill != null) {
+                kilitAcPill.animate().cancel();
+                kilitAcPill.setVisibility(View.GONE);
+            }
+            chromeGoster();
+        }
+    }
+
+    private void kilitAcPillVurgula() {
+        if (kilitAcPill == null) return;
+        kilitAcPill.setVisibility(View.VISIBLE);
+        kilitAcPill.setAlpha(1f);
+        kilitAcPill.animate().cancel();
+        kilitAcPill.animate().scaleX(1.07f).scaleY(1.07f).setDuration(110)
+                .withEndAction(() -> {
+                    if (kilitAcPill != null) kilitAcPill.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                }).start();
     }
 
     private void guncleSaat() {
@@ -1299,34 +2346,99 @@ final class NativePlayerView {
         } catch (Exception ignored) {}
     }
 
-    /** Segment düğmesi: ikon + TAM etiket (kırpma yok — ağırlıklı eşit dağılım). */
-    private android.widget.LinearLayout segmentDugme(int ikonRes, String ad, boolean aktif, Runnable is) {
+    /** Kaynaklar dock düğmesi: 3 katmanlı lime ikon + etiket + canlı sayaç rozeti. */
+    private android.widget.LinearLayout kaynaklarDockDugme() {
         android.widget.LinearLayout dugme = new android.widget.LinearLayout(activity);
-        dugme.setOrientation(android.widget.LinearLayout.VERTICAL);
-        dugme.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        dugme.setPadding(dp(8), dp(6), dp(8), dp(4));
+        dugme.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        dugme.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        dugme.setPadding(dp(11), dp(7), dp(11), dp(7));
         android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
-        arka.setColor(aktif ? 0x26FFFFFF : 0x14FFFFFF);
-        arka.setCornerRadius(dp(16));
+        arka.setColor(0x14FFFFFF);
+        arka.setCornerRadius(dp(18));
+        dugme.setBackground(arka);
+
+        android.widget.ImageView ikon = new android.widget.ImageView(activity);
+        ikon.setImageDrawable(new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(android.graphics.Canvas c) {
+                android.graphics.Rect b = getBounds();
+                p.setColor(LIME);
+                float h = Math.max(dp(2), b.height() * 0.16f);
+                float x0 = b.left + b.width() * 0.12f;
+                float x1 = b.right - b.width() * 0.12f;
+                c.drawRoundRect(x0, b.top + b.height() * 0.18f, x1, b.top + b.height() * 0.18f + h, h / 2f, h / 2f, p);
+                c.drawRoundRect(x0, b.centerY() - h / 2f, x1, b.centerY() + h / 2f, h / 2f, h / 2f, p);
+                c.drawRoundRect(x0, b.bottom - b.height() * 0.18f - h, x1, b.bottom - b.height() * 0.18f, h / 2f, h / 2f, p);
+            }
+            @Override public void setAlpha(int alpha) {}
+            @Override public void setColorFilter(android.graphics.ColorFilter colorFilter) {}
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        });
+        android.widget.LinearLayout.LayoutParams ikLp = new android.widget.LinearLayout.LayoutParams(dp(16), dp(16));
+        ikLp.rightMargin = dp(6);
+        dugme.addView(ikon, ikLp);
+
+        android.widget.TextView etiket = new android.widget.TextView(activity);
+        etiket.setText("Kaynaklar");
+        etiket.setTextColor(0xFFFFFFFF);
+        etiket.setTextSize(12f);
+        etiket.setTypeface(yazi(1f));
+        etiket.setSingleLine(true);
+        dugme.addView(etiket);
+
+        kaynaklarSayacBadge = new android.widget.TextView(activity);
+        kaynaklarSayacBadge.setTextColor(LIME);
+        kaynaklarSayacBadge.setTextSize(10.5f);
+        kaynaklarSayacBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        kaynaklarSayacBadge.setSingleLine(true);
+        kaynaklarSayacBadge.setPadding(dp(6), dp(1), dp(6), dp(1));
+        android.graphics.drawable.GradientDrawable badgeArka = new android.graphics.drawable.GradientDrawable();
+        badgeArka.setColor(0x24DFFF76);
+        badgeArka.setCornerRadius(dp(9));
+        kaynaklarSayacBadge.setBackground(badgeArka);
+        kaynaklarSayacBadge.setVisibility(View.GONE);
+        android.widget.LinearLayout.LayoutParams bLp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        bLp.leftMargin = dp(5);
+        dugme.addView(kaynaklarSayacBadge, bLp);
+
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
+        dugme.setLayoutParams(lp);
+        dugme.setClickable(true);
+        dugme.setOnClickListener(v -> {
+            chromeGoster();
+            sheetKaynaklar();
+        });
+        return dugme;
+    }
+
+    /** Dock pill düğmesi: kompakt yatay ikon + etiket. */
+    private android.widget.LinearLayout dockDugme(int ikonRes, String ad, boolean aktif, Runnable is) {
+        android.widget.LinearLayout dugme = new android.widget.LinearLayout(activity);
+        dugme.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        dugme.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        dugme.setPadding(dp(11), dp(7), dp(11), dp(7));
+        android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
+        arka.setColor(aktif ? 0x14FFFFFF : 0x0AFFFFFF);
+        arka.setCornerRadius(dp(18));
         dugme.setBackground(arka);
         android.widget.ImageView ikon = new android.widget.ImageView(activity);
         ikon.setImageResource(ikonRes);
-        ikon.setColorFilter(aktif ? 0xFFFFFFFF : 0x66FFFFFF, android.graphics.PorterDuff.Mode.SRC_ATOP);
-        dugme.addView(ikon, new android.widget.LinearLayout.LayoutParams(dp(21), dp(21)));
+        ikon.setColorFilter(aktif ? YAZI_ACIK : 0x66FFFFFF, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        android.widget.LinearLayout.LayoutParams ikLp = new android.widget.LinearLayout.LayoutParams(dp(17), dp(17));
+        ikLp.rightMargin = dp(6);
+        dugme.addView(ikon, ikLp);
         android.widget.TextView etiket = new android.widget.TextView(activity);
         etiket.setText(ad);
-        etiket.setTextColor(aktif ? 0xE6FFFFFF : 0x66FFFFFF);
-        etiket.setTextSize(10.5f);
+        etiket.setTextColor(aktif ? YAZI_ACIK : 0x66FFFFFF);
+        etiket.setTextSize(12f);
         etiket.setTypeface(yazi(1f));
         etiket.setSingleLine(true);
-        etiket.setGravity(android.view.Gravity.CENTER);
-        etiket.setPadding(0, dp(3), 0, 0);
         dugme.addView(etiket);
-        // Ağırlıklı genişlik: altı segment ekranı eşit paylaşır, etiketler tam sığar.
-        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(
-                0, -2, 1f);
-        lp.leftMargin = dp(3);
-        lp.rightMargin = dp(3);
+        android.widget.LinearLayout.LayoutParams lp = new android.widget.LinearLayout.LayoutParams(-2, -2);
+        lp.leftMargin = dp(2);
+        lp.rightMargin = dp(2);
         dugme.setLayoutParams(lp);
         dugme.setClickable(true);
         dugme.setOnClickListener(v -> {
@@ -1337,18 +2449,19 @@ final class NativePlayerView {
     }
 
     // ── krom görünürlük yönetimi ──────────────────────────────────────────
-    /** ±10 sn yuvarlak düğme fabrikası (sisli daire + iki satır etiket). */
+    /** ±10 sn yuvarlak düğme fabrikası (koyu daire + 1dp sınır + iki satır etiket). */
     private android.widget.TextView yuvarlakAtlaDugmesi(String metin, int gravity, int sn) {
         android.widget.TextView dugme = new android.widget.TextView(activity);
         dugme.setText(metin);
         dugme.setTextColor(0xFFFFFFFF);
-        dugme.setTextSize(14);
+        dugme.setTextSize(13);
         dugme.setTypeface(yazi(1f));
         dugme.setGravity(android.view.Gravity.CENTER);
-        dugme.setLineSpacing(0f, 0.82f);
+        dugme.setLineSpacing(0f, 0.85f);
         android.graphics.drawable.GradientDrawable arka = new android.graphics.drawable.GradientDrawable();
-        arka.setColor(0x40FFFFFF);
-        arka.setCornerRadius(dp(30));
+        arka.setColor(0x990A0E16);
+        arka.setCornerRadius(dp(28));
+        arka.setStroke(dp(1), 0x33FFFFFF);
         dugme.setBackground(arka);
         dugme.setOnClickListener(v -> {
             atla(sn);
@@ -1359,9 +2472,11 @@ final class NativePlayerView {
     }
 
     private void chromeGoster() {
+        if (ekranKilitliMi) return;
         chromeAcikMi = true;
-        if (chromeUst != null) { chromeUst.setAlpha(1f); chromeUst.setVisibility(View.VISIBLE); }
-        if (chromeAlt != null) { chromeAlt.setAlpha(1f); chromeAlt.setVisibility(View.VISIBLE); }
+        if (chromeUst != null) { chromeUst.animate().cancel(); chromeUst.setAlpha(1f); chromeUst.setVisibility(View.VISIBLE); }
+        if (chromeAlt != null) { chromeAlt.animate().cancel(); chromeAlt.setAlpha(1f); chromeAlt.setVisibility(View.VISIBLE); }
+        if (ortaKapsayici != null) { ortaKapsayici.animate().cancel(); ortaKapsayici.setAlpha(1f); ortaKapsayici.setVisibility(View.VISIBLE); }
         if (ortadaOynat != null) { ortadaOynat.setAlpha(1f); ortadaOynat.setVisibility(View.VISIBLE); }
         if (skipSol != null) { skipSol.setAlpha(1f); skipSol.setVisibility(View.VISIBLE); }
         if (skipSag != null) { skipSag.setAlpha(1f); skipSag.setVisibility(View.VISIBLE); }
@@ -1371,28 +2486,32 @@ final class NativePlayerView {
     private void chromeGizle() {
         if (!chromeAcikMi) return;
         chromeAcikMi = false;
-        if (chromeUst == null || chromeAlt == null || ortadaOynat == null) return;
         // SADECE solmak yetmez: alpha-0 View dokunmayı hâlâ yer. Görünmez
         // krom GONE olmalı ki ekranın her yeri jest alanına düşsün ve tek
-        // dokunuş playerı açsın (kullanıcı 2026-10-28).
-        chromeUst.animate().alpha(0f).setDuration(220)
+        // dokunuş playerı açsın.
+        if (chromeUst != null) chromeUst.animate().alpha(0f).setDuration(220)
                 .withEndAction(() -> { if (!chromeAcikMi && chromeUst != null) chromeUst.setVisibility(View.GONE); }).start();
-        chromeAlt.animate().alpha(0f).setDuration(220)
+        if (chromeAlt != null) chromeAlt.animate().alpha(0f).setDuration(220)
                 .withEndAction(() -> { if (!chromeAcikMi && chromeAlt != null) chromeAlt.setVisibility(View.GONE); }).start();
-        ortadaOynat.animate().alpha(0f).setDuration(220)
-                .withEndAction(() -> { if (!chromeAcikMi && ortadaOynat != null) ortadaOynat.setVisibility(View.GONE); }).start();
-        if (skipSol != null) skipSol.animate().alpha(0f).setDuration(220)
-                .withEndAction(() -> { if (!chromeAcikMi && skipSol != null) skipSol.setVisibility(View.GONE); }).start();
-        if (skipSag != null) skipSag.animate().alpha(0f).setDuration(220)
-                .withEndAction(() -> { if (!chromeAcikMi && skipSag != null) skipSag.setVisibility(View.GONE); }).start();
-        kromIsci.removeCallbacks(gizleGorevi);
+        if (ortaKapsayici != null) {
+            ortaKapsayici.animate().alpha(0f).setDuration(220)
+                    .withEndAction(() -> { if (!chromeAcikMi && ortaKapsayici != null) ortaKapsayici.setVisibility(View.GONE); }).start();
+        } else {
+            if (ortadaOynat != null) ortadaOynat.animate().alpha(0f).setDuration(220)
+                    .withEndAction(() -> { if (!chromeAcikMi && ortadaOynat != null) ortadaOynat.setVisibility(View.GONE); }).start();
+            if (skipSol != null) skipSol.animate().alpha(0f).setDuration(220)
+                    .withEndAction(() -> { if (!chromeAcikMi && skipSol != null) skipSol.setVisibility(View.GONE); }).start();
+            if (skipSag != null) skipSag.animate().alpha(0f).setDuration(220)
+                    .withEndAction(() -> { if (!chromeAcikMi && skipSag != null) skipSag.setVisibility(View.GONE); }).start();
+        }
+        if (gizleGorevi != null) kromIsci.removeCallbacks(gizleGorevi);
     }
 
-    /** 5.5 sn boşta kalınca krom gizlenir; sheet/sürükleme/oynatmama engel. */
+    /** 5.5 sn boşta kalınca krom gizlenir; sheet/sürükleme/oynatmama/kilit engel. */
     private void zamanlayiciyiKur() {
         if (gizleGorevi == null) gizleGorevi = () -> {
             boolean oynuyor = player != null && player.isPlaying();
-            if (oynuyor && aktifSheet == null && !surukleMi) chromeGizle();
+            if (oynuyor && aktifSheet == null && !surukleMi && !ekranKilitliMi) chromeGizle();
         };
         kromIsci.removeCallbacks(gizleGorevi);
         kromIsci.postDelayed(gizleGorevi, 5500);
@@ -1468,7 +2587,7 @@ final class NativePlayerView {
             }
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent ev) {
-            if (sure <= 0) return false;
+            if (ekranKilitliMi || sure <= 0) return false;
             switch (ev.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
                     surukleMi = true;
@@ -1731,6 +2850,45 @@ final class NativePlayerView {
         }
     }
 
+    private void sheetKaynaklar() {
+        java.util.List<Satir> s = new java.util.ArrayList<>();
+        java.util.List<KaynakOge> dublajlar = new java.util.ArrayList<>();
+        java.util.List<KaynakOge> altyazilar = new java.util.ArrayList<>();
+        for (KaynakOge k : sonKaynaklar) {
+            if ("subtitled".equals(k.kategori)) altyazilar.add(k);
+            else dublajlar.add(k);
+        }
+        if (dublajlar.isEmpty() && altyazilar.isEmpty()) {
+            s.add(new Satir("Kaynaklar taranıyor veya bulunamadı", false, null, true));
+        } else {
+            if (!dublajlar.isEmpty()) {
+                s.add(Satir.bolum("Türkçe Dublaj (" + dublajlar.size() + ")"));
+                for (KaynakOge k : dublajlar) {
+                    String etiket = (k.kalite != null && !k.kalite.isEmpty())
+                            ? (k.ad + " · " + k.kalite)
+                            : k.ad;
+                    final KaynakOge secim = k;
+                    s.add(new Satir(etiket, secim.aktif, () -> jsCalistir(
+                            "window.dispatchEvent(new CustomEvent('cp-native-kaynak-sec', { detail: { kategori: 'dubbed', index: "
+                                    + secim.index + " } }))")));
+                }
+            }
+            if (!altyazilar.isEmpty()) {
+                s.add(Satir.bolum("Altyazılı (" + altyazilar.size() + ")"));
+                for (KaynakOge k : altyazilar) {
+                    String etiket = (k.kalite != null && !k.kalite.isEmpty())
+                            ? (k.ad + " · " + k.kalite)
+                            : k.ad;
+                    final KaynakOge secim = k;
+                    s.add(new Satir(etiket, secim.aktif, () -> jsCalistir(
+                            "window.dispatchEvent(new CustomEvent('cp-native-kaynak-sec', { detail: { kategori: 'subtitled', index: "
+                                    + secim.index + " } }))")));
+                }
+            }
+        }
+        sheetAc("Kaynaklar", s);
+    }
+
     private void sheetAltyazi() {
         java.util.List<Satir> s = new java.util.ArrayList<>();
         java.util.List<androidx.media3.common.Tracks.Group> metinler = turGruplari(C.TRACK_TYPE_TEXT);
@@ -1873,16 +3031,6 @@ final class NativePlayerView {
             }, i, suBoyut));
         }
         sheetAc("Altyazı görünümü", s);
-    }
-
-    private void sheetIndir() {
-        // Madde 3 (indirme servisi) bağlanınca satırlar gerçek kuyruğu açacak;
-        // WebView köprüsüyle JS tarafına istek bildirilir (PlayerModal dinler).
-        jsCalistir("window.dispatchEvent(new CustomEvent('cp-indir-istek'))");
-        java.util.List<Satir> s = new java.util.ArrayList<>();
-        s.add(new Satir("Bölüm indirme hazırlanıyor — indirme merkezinden takip edebilirsin",
-                false, null, true));
-        sheetAc("İndirme", s);
     }
 
     /** Koyu, yuvarlatılmış, alttan kayan seçenek paneli. */

@@ -10,15 +10,14 @@ import {
   fetchTrending, fetchPopularSeries, fetchPopularMovies, fetchTopRated, fetchPopularAnime, fetchPopularDocumentaries,
   fetchKidsPopularSeries, fetchKidsPopularMovies, fetchKidsAdventures, fetchKidsDocumentaries, fetchKidsAnime,
   fetchKidsAnimationSeries, fetchKidsClassicCartoonSeries,
-  fetchAdultAnimationSeries, fetchCartoonSeries
+  fetchAdultAnimationSeries, fetchCartoonSeries, clearTmdbCache
 } from '../services/icerik/tmdbApi.js';
 import { getUnifiedContinueWatching, getGroupedWatchHistory, removeSeriesFromHistory, isKidProfileActive, filterForActiveProfile, isItemKidSafe, getFavorites, getWatchlist, getCompletedWatchList } from '../services/altyapi/storage.js';
-import { renderHeroSlider, attachHeroSliderEvents, stopHeroSlider } from '../components/HeroSlider.js';
-import { renderMediaCard, attachMediaCardEvents } from '../components/MediaCard.js';
-import { showToast } from '../components/Toast.js';
+import { renderHeroSlider, attachHeroSliderEvents, stopHeroSlider } from '../components/ui/HeroSlider.js';
+import { renderMediaCard, attachMediaCardEvents } from '../components/ui/MediaCard.js';
+import { showToast } from '../components/ui/Toast.js';
 import { collectWithin } from '../services/kabuk/startupBudget.js';
 import { railScrollMemory } from '../services/kabuk/scrollManager.js';
-import { isP2pAvailable } from '../services/dogrudan/p2pService.js';
 import { modeliHazirla2, gosterimKaydet, tiklamaKaydet } from '../services/kisisel/kisiselMotor.js';
 import { profilKur, profilSirala, ozetMetni } from '../services/kisisel/zevkProfili.js';
 import { fetchPersonalizedRows } from '../services/kisisel/recommendationEngine.js';
@@ -47,6 +46,7 @@ let homeDataCacheSavedAt = 0;
    throttle. */
 let homeContinueWatchingListener = null;
 let homeContinueWatchingSonGuncelleme = 0;
+let homeAutoRetryAttempted = false;
 
 export function cleanupHomeView() {
   if (homeContinueWatchingListener) {
@@ -63,12 +63,13 @@ export function cleanupHomeView() {
   }
 }
 
-function getPersistentHomeCache(isKid) {
+function getPersistentHomeCache(isKid, { allowStale = false } = {}) {
   try {
     const raw = localStorage.getItem(`cinepulse_home_fast_v7_${isKid ? 'kids' : 'adult'}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed?.savedAt || Date.now() - parsed.savedAt > HOME_DISK_TTL_MS) return null;
+    if (!parsed?.savedAt) return null;
+    if (!allowStale && Date.now() - parsed.savedAt > HOME_DISK_TTL_MS) return null;
     homeDataCacheSavedAt = parsed.savedAt;
     return parsed.data?.isKid === isKid ? parsed.data : null;
   } catch (_) {
@@ -389,30 +390,40 @@ export async function renderHomeView() {
     secondaryReady = homeSecondaryPending;
     secondarySettled = !secondaryReady;
   } else if (isKid) {
-    secondaryReady = Promise.all([
-      fetchKidsAdventures(1), fetchKidsAnime(1),
-      fetchKidsAnimationSeries(1), fetchKidsClassicCartoonSeries(1)
-    ]).then(results => {
-      if (cacheGeneration !== homeCacheGeneration) return;
-      [kidsAdventures, animeItems, kidsAnimationItems, kidsClassicCartoonItems] = results;
-      homeDataCache = { isKid: true, trending, popularTV, popularMovies, kidsAdventures, animeItems, kidsAnimationItems, kidsClassicCartoonItems };
-      homeDataCacheSavedAt = Date.now();
-      if (primarySettled) persistHomeCache(homeDataCache);
-      secondarySettled = true;
-    }).catch(() => { secondarySettled = true; });
-    homeSecondaryPending = secondaryReady;
-    secondaryReady.then(() => { if (homeSecondaryPending === secondaryReady) homeSecondaryPending = null; });
     [popularTV, popularMovies] = await collectWithin([
       fetchKidsPopularSeries(1), fetchKidsPopularMovies(1)
     ]);
     trending = [...(popularMovies || []), ...(popularTV || [])]
       .filter(item => item.backdrop_path && isItemKidSafe(item)).slice(0, 10);
     if (cacheGeneration !== homeCacheGeneration) return null;
-    if (!secondarySettled) {
+
+    secondaryReady = Promise.all([
+      fetchKidsAdventures(1), fetchKidsAnime(1),
+      fetchKidsAnimationSeries(1), fetchKidsClassicCartoonSeries(1)
+    ]).then(results => {
+      if (cacheGeneration !== homeCacheGeneration) return;
+      [kidsAdventures, animeItems, kidsAnimationItems, kidsClassicCartoonItems] = results;
+      const nextCache = { isKid: true, trending, popularTV, popularMovies, kidsAdventures, animeItems, kidsAnimationItems, kidsClassicCartoonItems };
+      if (hasPrimaryContent(nextCache)) {
+        homeDataCache = nextCache;
+        homeDataCacheSavedAt = Date.now();
+        if (primarySettled) persistHomeCache(homeDataCache);
+      }
+      secondarySettled = true;
+    }).catch(() => { secondarySettled = true; });
+    homeSecondaryPending = secondaryReady;
+    secondaryReady.then(() => { if (homeSecondaryPending === secondaryReady) homeSecondaryPending = null; });
+    if (!secondarySettled && hasPrimaryContent({ trending, popularTV, popularMovies })) {
       homeDataCache = { isKid: true, trending, popularTV, popularMovies };
       homeDataCacheSavedAt = Date.now();
     }
   } else {
+    [trending, popularTV, popularMovies] = await collectWithin([
+      fetchTrending('all', 'week', 1),
+      fetchPopularSeries(1), fetchPopularMovies(1)
+    ]);
+    if (cacheGeneration !== homeCacheGeneration) return null;
+
     secondaryReady = Promise.all([
       fetchTopRated('tv', 1), fetchTopRated('movie', 1),
       fetchPopularAnime(1), fetchPopularDocumentaries(1),
@@ -420,25 +431,32 @@ export async function renderHomeView() {
     ]).then(results => {
       if (cacheGeneration !== homeCacheGeneration) return;
       [topRatedTV, topRatedMovies, animeItems, docItems, adultAnimationItems, cartoonSeriesItems] = results;
-      homeDataCache = { isKid: false, trending, popularTV, popularMovies, topRatedTV, topRatedMovies, animeItems, docItems, adultAnimationItems, cartoonSeriesItems };
-      homeDataCacheSavedAt = Date.now();
-      if (primarySettled) persistHomeCache(homeDataCache);
+      const nextCache = { isKid: false, trending, popularTV, popularMovies, topRatedTV, topRatedMovies, animeItems, docItems, adultAnimationItems, cartoonSeriesItems };
+      if (hasPrimaryContent(nextCache)) {
+        homeDataCache = nextCache;
+        homeDataCacheSavedAt = Date.now();
+        if (primarySettled) persistHomeCache(homeDataCache);
+      }
       secondarySettled = true;
     }).catch(() => { secondarySettled = true; });
     homeSecondaryPending = secondaryReady;
     secondaryReady.then(() => { if (homeSecondaryPending === secondaryReady) homeSecondaryPending = null; });
-    [trending, popularTV, popularMovies] = await collectWithin([
-      fetchTrending('all', 'week', 1),
-      fetchPopularSeries(1), fetchPopularMovies(1)
-    ]);
-    if (cacheGeneration !== homeCacheGeneration) return null;
-    if (!secondarySettled) {
+    if (!secondarySettled && hasPrimaryContent({ trending, popularTV, popularMovies })) {
       homeDataCache = { isKid: false, trending, popularTV, popularMovies };
       homeDataCacheSavedAt = Date.now();
     }
   }
+  if (!hasPrimaryContent({ trending, popularTV, popularMovies })) {
+    const staleBackup = getPersistentHomeCache(isKid, { allowStale: true });
+    if (staleBackup && hasPrimaryContent(staleBackup)) {
+      ({ trending, popularTV, popularMovies, topRatedTV, topRatedMovies, animeItems, docItems, kidsAdventures, adultAnimationItems, cartoonSeriesItems, kidsAnimationItems, kidsClassicCartoonItems } = staleBackup);
+      homeDataCache = staleBackup;
+    }
+  } else {
+    homeAutoRetryAttempted = false;
+  }
   primarySettled = true;
-  if (secondarySettled && homeDataCache) persistHomeCache(homeDataCache);
+  if (secondarySettled && homeDataCache && hasPrimaryContent(homeDataCache)) persistHomeCache(homeDataCache);
   const secondaryInInitialHTML = secondarySettled;
 
   const rawWatchHistory = getUnifiedContinueWatching();
@@ -692,11 +710,6 @@ export async function renderHomeView() {
       ${heroHTML || '<div class="home-hero-spacer" style="height:84px;flex:none;"></div>'}
       ${!hasPrimaryContent({ trending, popularTV, popularMovies }) ? '<div class="container" role="status" style="padding:5rem 1rem 2rem"><p>İçerik servisine ulaşılamadı. Bağlantını kontrol edip yeniden deneyebilirsin.</p><button class="btn btn-primary" id="btn-home-retry">Yeniden Dene</button></div>' : ''}
 
-      ${isP2pAvailable() ? `<div class="container p2p-launch-row">
-        <button id="btn-p2p-launch" class="p2p-launch-btn" type="button">🛰 P2P ile Oynat</button>
-        <span class="p2p-launch-hint">magnet adresiyle reklamsız yerel oynatma — yalnızca masaüstü</span>
-      </div>` : ''}
-
       ${renderContinueWatchingSection(watchHistory)}
 
       ${zevkOzet ? `<div class="container zevk-serit" role="note" aria-label="Zevk profilin">
@@ -716,14 +729,25 @@ export async function renderHomeView() {
   return {
     html: viewHTML,
     init: (container) => {
-      container.querySelector('#btn-home-retry')?.addEventListener('click', () => {
-        clearHomeCache();
-        window.dispatchEvent(new HashChangeEvent('hashchange'));
-      });
-      container.querySelector('#btn-p2p-launch')?.addEventListener('click', async () => {
-        const { openP2pModal } = await import('../components/P2pModal.js');
-        openP2pModal();
-      });
+      const retryBtn = container.querySelector('#btn-home-retry');
+      if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+          homeAutoRetryAttempted = false;
+          clearHomeCache();
+          clearTmdbCache();
+          window.dispatchEvent(new HashChangeEvent('hashchange'));
+        });
+        if (!homeAutoRetryAttempted) {
+          homeAutoRetryAttempted = true;
+          setTimeout(() => {
+            if (document.body.contains(retryBtn)) {
+              clearHomeCache();
+              clearTmdbCache();
+              window.dispatchEvent(new HashChangeEvent('hashchange'));
+            }
+          }, 2500);
+        }
+      }
       const sliderItems = (heroItems && heroItems.length > 0) ? heroItems : trending;
       if (sliderItems && sliderItems.length > 0) attachHeroSliderEvents(sliderItems);
       attachMediaCardEvents(container);

@@ -3,7 +3,7 @@
    Cloudstream eklenti yönetimi + Nuvio masaüstü oynatıcı standartları
    ========================================================================== */
 
-import { showToast } from '../../components/Toast.js';
+import { showToast } from '../../components/ui/Toast.js';
 import { canUseDesktopSetup, needsDesktopSetup } from '../kabuk/desktopSetupPolicy.js';
 import { apiUrl } from '../altyapi/apiOrigin.js';
 
@@ -30,7 +30,7 @@ export async function initDesktopPlatform() {
     try {
       const info = await window.CinePulseDesktop.getSystemInfo?.();
       if (needsDesktopSetup(info)) {
-        const { openSetupWizardModal } = await import('../../components/SetupWizardModal.js');
+        const { openSetupWizardModal } = await import('../../components/modals/SetupWizardModal.js');
         await openSetupWizardModal();
       }
     } catch (error) {

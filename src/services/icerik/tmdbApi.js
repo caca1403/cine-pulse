@@ -4,6 +4,7 @@
 
 import { registerAnimeId, isKidProfileActive, isItemKidSafe, getUserSettings } from '../altyapi/storage.js';
 import { imdbPuaniniAl } from './imdbRating.js';
+import { apiUrl } from '../altyapi/apiOrigin.js';
 
 const API_BASE_URL = 'https://api.themoviedb.org/3';
 
@@ -108,6 +109,17 @@ export async function translateToTurkish(text) {
 
 const tmdbApiCache = new Map();
 const TMDB_CACHE_TTL = 10 * 60 * 1000;
+export function clearTmdbCache() {
+  tmdbApiCache.clear();
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('cp_tmdb_')) keysToRemove.push(k);
+    }
+    keysToRemove.forEach((k) => sessionStorage.removeItem(k));
+  } catch (_) {}
+}
 function readTmdbSessionCache(key) {
   try {
     const raw = sessionStorage.getItem(`cp_tmdb_${key}`);
@@ -205,6 +217,29 @@ async function tmdbFetch(endpoint, params = {}, secenek = {}) {
         return data;
       }
     } catch (_) { /* kota hâlâ dolu: çağıran kendi yedek yolunu dener */ }
+  }
+
+  // Son çare: doğrudan Chromium fetch düşerse yerel/uzak ağ geçidi proxy'si üzerinden dene.
+  if (typeof window !== 'undefined') {
+    try {
+      const hedef = new URL(`${API_BASE_URL}${endpoint}`);
+      hedef.searchParams.append('api_key', getActiveApiKey());
+      for (const key in params) {
+        if (params[key] !== undefined && params[key] !== null) {
+          hedef.searchParams.append(key, params[key]);
+        }
+      }
+      const proxyAdres = apiUrl(`/api/proxy?url=${encodeURIComponent(hedef.toString())}`);
+      const proxyYanit = await fetch(proxyAdres, { signal: AbortSignal.timeout(Math.max(zamanAsimiMs, 8000)) });
+      if (proxyYanit.ok) {
+        const data = await proxyYanit.json();
+        if (data && !data.error) {
+          tmdbApiCache.set(cacheKey, data);
+          writeTmdbSessionCache(cacheKey, data);
+          return data;
+        }
+      }
+    } catch (_) { /* ağ tamamen kapalıysa null dön */ }
   }
   return null;
 }
@@ -1365,12 +1400,13 @@ export async function searchMulti(query, page = 1) {
   const addItems = (list) => {
     if (!Array.isArray(list)) return;
     for (const item of list) {
-      if (!item || !item.id) continue;
+      if (!item || !item.id || item.media_type === 'person') continue;
       if (!item.poster_path && !item.backdrop_path) continue;
       if (isBlockedContent(item)) continue;
-      if (!itemsMap.has(item.id)) {
-        const isTv = item.media_type === 'tv' || !!item.first_air_date || (item.name && !item.title);
-        itemsMap.set(item.id, {
+      const isTv = item.media_type === 'tv' || (!item.media_type && (!!item.first_air_date || (item.name && !item.title)));
+      const key = `${isTv ? 'tv' : 'movie'}_${item.id}`;
+      if (!itemsMap.has(key)) {
+        itemsMap.set(key, {
           ...item,
           type: isTv ? 'tv' : 'movie',
           media_type: isTv ? 'tv' : 'movie'

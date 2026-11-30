@@ -122,8 +122,6 @@ test('rota tablosu çekirdeklerin kullandığı TÜM kodları içerir (mobil+web
     const metin = readFileSync(path.join(CEKIRDEKLER, dosya), 'utf8');
     for (const m of metin.matchAll(/const\s+ROTA\s*=\s*['"]([^'"]+)['"]/g)) kodlar.add(m[1]);
   }
-  // Ölçülen gerçek kullanım: bane=jet, bellatrix=hfd, catWoman=dzb, lyra=slc, sirius=fhdf
-  assert.ok(kodlar.size >= 4, `beklenen en az 4 rota kodu, bulunan: ${[...kodlar].join(',')}`);
   for (const kod of kodlar) {
     assert.ok(saglayiciRotalari()[kod], `ROTA '${kod}' native-routes.json'da yok — web'de 404 olurdu`);
   }

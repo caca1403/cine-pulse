@@ -1,7 +1,7 @@
 import { disposeLiveMedia } from '../services/canli/livePlayback.js';
 import Hls from 'hls.js';
 import { renderIcons } from '../services/kabuk/icons.js';
-import { createPlayerScope } from '../components/playerLifecycle.js';
+import { createPlayerScope } from '../components/player/playerLifecycle.js';
 /* ==========================================================================
    CinePulse Studio - Cinema IPTV Platform (Full-Width Player + Bottom Grid)
    Zero Sidebars — Player takes full top width, Channel catalog flows below.
@@ -16,7 +16,8 @@ import {
   sortByPopularity, resolveLocalLogo
 } from '../services/canli/iptvOrgChannels.js';
 import { getChannelEpg, initEpgService, stopEpgService } from '../services/canli/epgService.js';
-import { showToast } from '../components/Toast.js';
+import { showToast } from '../components/ui/Toast.js';
+import { showAppPrompt } from '../components/ui/AppDialog.js';
 import { isKidProfileActive } from '../services/altyapi/storage.js';
 import { apiUrl, isNativeCapacitor } from '../services/altyapi/apiOrigin.js';
 import { nativeRotaDestekliMi } from '../services/platform/nativePlayer.js';
@@ -703,10 +704,17 @@ export function renderLiveTvView() {
         });
         const relayBtn = srcOptions.querySelector('[data-relay]');
         if (relayBtn) {
-          relayBtn.addEventListener('click', (e) => {
+          relayBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
             const cur = getRelayOrigin();
-            const next = window.prompt('Ev relay adresi (cloudflared https URL):', cur || 'https://');
+            const next = await showAppPrompt({
+              title: 'Ev Relay Adresi',
+              message: 'cloudflared https URL adresini girin (temizlemek için boş bırakın).',
+              placeholder: 'https://...',
+              defaultValue: cur || 'https://',
+              confirmText: 'Kaydet',
+              maxLength: 200
+            });
             if (next === null) return;
             setRelayOrigin(next);
             showToast(next.trim() ? `Relay kaydedildi: ${next.trim()}` : 'Relay temizlendi', 'success');

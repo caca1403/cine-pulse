@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { KAYIT, kayitlar, kodAdi, turDestekler, KAPALI, durumAyarla, durumOzeti } from '../src/providers/kayit.js';
+import { KAYIT, kayitlar, kodAdi, turDestekler, KAPALI, durumAyarla, durumOzeti, TEK_KAYNAK_MODU } from '../src/providers/kayit.js';
 import {
   BUTCE_MS,
   SAĞLAYICI_TAVANI_MS,
@@ -72,7 +72,7 @@ function cizgi(tekrar = 3, gecikme = 0) {
 test('kayıt: 58 sağlayıcı, kod adları tekil', () => {
   kayitKancasi(null);
   const durum = kayitDurumu();
-  assert.equal(durum.toplam, 59, '59 kayıt: 54 + 3 yeni yerli çekirdek (Nova/Vision/Phyla) + Eylül hosted-API dönüşü (Mystique/Gambit, 2026-11-17) + Vixen ID-anahtarlı HLS çözümleyici (2026-11-17)');
+  assert.equal(durum.toplam, 23, 'aktif çekirdekler: 23 canlı element');
   assert.deepEqual(durum.cakisma, [], 'kod adı çakışmamalı');
   assert.ok(durum.film > 0 && durum.dizi > 0);
 });
@@ -352,23 +352,23 @@ test('etiket: kısa dizi hatları kahraman aileleriyle çakışmaz', () => {
 
 /* ── vendor bütünlüğü ─────────────────────────────────────────────────── */
 
-const VENDOR = new URL('../src/providers/cekirdekler/', import.meta.url);
+const CEKIRDEK = new URL('../src/providers/cekirdekler/', import.meta.url);
 
 test('vendor: her kayıt bir çekirdek dosyasına işaret eder', () => {
   kayitKancasi(null);
   const yoksuz = [];
   for (const [id, k] of KAYIT) {
-    if (!fs.existsSync(new URL(k.dosya, VENDOR))) yoksuz.push(`${id}->${k.dosya}`);
+    if (!fs.existsSync(new URL(k.dosya, CEKIRDEK))) yoksuz.push(`${id}->${k.dosya}`);
   }
   assert.deepEqual(yoksuz, [], 'çekirdek dosyaları eksik');
 });
 
 test('vendor: her çekirdek kayıtlı, obfuscation artığı yok', () => {
   kayitKancasi(null);
-  const dosyalar = fs.readdirSync(VENDOR).filter(f => f.endsWith('.js'));
+  const dosyalar = fs.readdirSync(CEKIRDEK).filter(f => f.endsWith('.js'));
   assert.equal(dosyalar.length, kayitDurumu().toplam, `diskteki çekirdek sayısı kayıt sayısıyla birebir: ${kayitDurumu().toplam} beklenir, ${dosyalar.length} bulundu (ölü alan çekirdeği diskte bırakılmaz)`);
   for (const f of dosyalar) {
-    const icerik = fs.readFileSync(new URL(f, VENDOR), 'utf8');
+    const icerik = fs.readFileSync(new URL(f, CEKIRDEK), 'utf8');
     assert.ok(!/function _0x[0-9a-f]{4,}\s*\(/.test(icerik), `${f}: decoder artığı`);
     assert.ok(icerik.split('\n').length > 60, `${f}: çözülmemiş tek satır`); // amaç: minified tek-satır tespiti; elle yazılmış çekirdek 60+ satır
     assert.match(icerik, /getStreams/, `${f}: API yok`);
@@ -376,7 +376,7 @@ test('vendor: her çekirdek kayıtlı, obfuscation artığı yok', () => {
 });
 
 test('vendor: çekirdekler kahraman koduyla etiketlenebilir (getStreams var)', () => {
-  const bir = fs.readFileSync(new URL('shazam.js', VENDOR), 'utf8');
+  const bir = fs.readFileSync(new URL('silicon.js', CEKIRDEK), 'utf8');
   assert.match(bir, /globalThis\.getStreams|getStreams/);
   assert.match(bir, /#EXTM3U/, 'HLS doğrulaması yerinde olmalı');
 });
@@ -385,13 +385,18 @@ test('vendor: çekirdekler kahraman koduyla etiketlenebilir (getStreams var)', (
 test('durum: her kayıt ölçüm alanı taşır, varsayılan bilinmiyor', () => {
   kayitKancasi(null);
   const ozet = durumOzeti();
-  assert.equal(ozet.toplam, 59, '54 + Nova/Vision/Phyla (2026-10-30) + Mystique/Gambit (2026-11-17) + Vixen (2026-11-17)');
-  // Tek kalici 'canli' kayit, OLCUMLU birinci taraf cekirdegidir (Star-Lord:
-  // film + dizi kosesinde canli olarak dogrulandi). Vendor kayitlar olcum
-  // yapilmadan asla kapali sayilmaz.
-  assert.equal(ozet.canli, 42, '42 canlı: ölçülen + 4 grupta kurtarılan çalışan kaynaklar');
+  assert.equal(ozet.toplam, 23);
+  assert.equal(ozet.canli, TEK_KAYNAK_MODU ? 1 : 23, TEK_KAYNAK_MODU
+    ? `tek kaynak modu (${TEK_KAYNAK_MODU}): başka canlı kalmamalı`
+    : '23 canlı çekirdek');
   assert.equal(ozet.bilinmiyor, 0, 'ölçülmemiş kayıt kalmadı');
-  assert.equal(ozet.kapali, 17, '17 ölü kaynak kalıcı kapatıldı');
+  assert.equal(ozet.kapali, 0);
+  if (TEK_KAYNAK_MODU) {
+    const canliAdlar = [...KAYIT.entries()].filter(([, k]) => k.durum === 'canli').map(([ad]) => ad);
+    assert.deepEqual(canliAdlar, [TEK_KAYNAK_MODU], 'canlı liste yalnız tek kaynağı içermeli');
+    assert.ok(!kayitlar('movie').some(([ad]) => ad !== TEK_KAYNAK_MODU), 'film taramasına başka kaynak girmemeli');
+    assert.ok(!kayitlar('tv').some(([ad]) => ad !== TEK_KAYNAK_MODU), 'dizi taramasına başka kaynak girmemeli');
+  }
 });
 
 test('durum: kapalı kayıt taramaya girmez', () => {
@@ -429,10 +434,3 @@ test('durum: bilinmeyen kimlik için durumAyarla false döner', () => {
   assert.equal(durumAyarla('YokBoyleKahraman', 'canli'), false);
 });
 
-test('Robin slugYap: başlık → site slug’ı (Türkçe ASCII + tire)', async () => {
-  const { slugYap } = await import('../src/providers/cekirdekler/robin.js');
-  assert.equal(slugYap('Breaking Bad'), 'breaking-bad');
-  assert.equal(slugYap('Çukur'), 'cukur');
-  assert.equal(slugYap('İstanbullu Gelin!'), 'istanbullu-gelin');
-  assert.equal(slugYap(''), '');
-});

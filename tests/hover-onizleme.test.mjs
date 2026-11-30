@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { kur, temizle, dinleyiciSayisi } from '../src/services/kesif/hoverOnizleme.js';
-import { renderMediaCard } from '../src/components/MediaCard.js';
+import { renderMediaCard } from '../src/components/ui/MediaCard.js';
 import { saveUserSettings } from '../src/services/altyapi/storage.js';
 
 if (typeof globalThis.requestAnimationFrame === 'undefined') {
@@ -194,7 +194,7 @@ test('coarse pointer: (pointer: fine) değilse document düzeyinde dinleyici kur
     addEventListener: (t, f) => cagri.push(t),
     querySelectorAll: () => []
   };
-  return import('../src/components/MediaCard.js').then((mod) => {
+  return import('../src/components/ui/MediaCard.js').then((mod) => {
     mod.attachMediaCardEvents(container);
     assert.ok(!cagri.includes('mouseover'), 'coarse-pointer\'da document düzeyinde dinleyici eklenmez');
     assert.ok(cagri.includes('click'), 'kart tıklaması hâlâ bağlanır');
@@ -212,7 +212,7 @@ test('tercih kapalıyken kurma: dinleyici eklenmez', () => {
     addEventListener: (t, f) => cagri.push(t),
     querySelectorAll: () => []
   };
-  return import('../src/components/MediaCard.js').then((mod) => {
+  return import('../src/components/ui/MediaCard.js').then((mod) => {
     mod.attachMediaCardEvents(container);
     assert.ok(!cagri.includes('mouseover'), 'tercih kapalıyken kurulum çağrılmaz');
     assert.ok(cagri.includes('click'));
@@ -230,7 +230,7 @@ test('tercih açık olduğunda kurulum çağrılır', () => {
     addEventListener: (t, f) => cagri.push(t),
     querySelectorAll: () => []
   };
-  return import('../src/components/MediaCard.js').then((mod) => {
+  return import('../src/components/ui/MediaCard.js').then((mod) => {
     mod.attachMediaCardEvents(container);
     assert.ok(cagri.includes('mouseover'), 'tercih açık + imleç aygıtı => document düzeyinde dinleyici');
   });

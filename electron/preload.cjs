@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('CinePulseDesktop', {
   // cozulmus HTML + cookie'leri dondurur.
   ghostResolve: (url, opts) =>
     ipcRenderer.invoke('cinepulse:ghost-resolve', url, opts || {}),
+  // Chromium ag yigini ile fetch (Node proxy CF 403 aldiginda).
+  netFetch: (url, opts) =>
+    ipcRenderer.invoke('cinepulse:net-fetch', url, opts || {}),
   // Kalici magaza: eklenti ac/kapa, pencere disi ayarlar (userData'da durur).
   storeGet: (key, fallback = null) =>
     ipcRenderer.invoke('cinepulse:store-get', key, fallback),
@@ -30,6 +33,30 @@ contextBridge.exposeInMainWorld('CinePulseDesktop', {
   setupAction: (action) => ipcRenderer.invoke('cinepulse:setup-action', action),
   // Masaüstü otomatik güncelleme (APK akışıyla aynı version.json)
   checkDesktopUpdate: (manual) => ipcRenderer.invoke('cinepulse:check-desktop-update', manual !== false),
+  fetchUpdateManifest: () => ipcRenderer.invoke('cinepulse:fetch-update-manifest'),
+  downloadAndInstallUpdate: (payload) => ipcRenderer.invoke('cinepulse:download-and-install-update', payload || {}),
+  onUpdateProgress: (cb) => {
+    const h = (_e, data) => { try { cb(data); } catch (_) {} };
+    ipcRenderer.on('cinepulse:update-progress', h);
+    return () => ipcRenderer.removeListener('cinepulse:update-progress', h);
+  },
+  onDesktopUpdateAvailable: (cb) => {
+    const h = (_e, data) => { try { cb(data); } catch (_) {} };
+    ipcRenderer.on('cinepulse:desktop-update-available', h);
+    return () => ipcRenderer.removeListener('cinepulse:desktop-update-available', h);
+  },
+  // Masaüstü çevrimdışı disk depolaması & doğrudan indirme
+  offlinePut: (payload) => ipcRenderer.invoke('cinepulse:offline-put', payload || {}),
+  offlineGet: (payload) => ipcRenderer.invoke('cinepulse:offline-get', payload || {}),
+  offlineDelete: (payload) => ipcRenderer.invoke('cinepulse:offline-delete', payload || {}),
+  getDiskStorageInfo: () => ipcRenderer.invoke('cinepulse:get-disk-storage'),
+  openOfflineFolder: () => ipcRenderer.invoke('cinepulse:open-offline-folder'),
+  saveDirectDownload: (payload) => ipcRenderer.invoke('cinepulse:save-direct-download', payload || {}),
+  onDirectDownloadProgress: (cb) => {
+    const h = (_e, data) => { try { cb(data); } catch (_) {} };
+    ipcRenderer.on('cinepulse:direct-download-progress', h);
+    return () => ipcRenderer.removeListener('cinepulse:direct-download-progress', h);
+  },
   openReleasePage: () => ipcRenderer.invoke('cinepulse:open-release-page'),
   openExternalPlayer: (url, opts) => ipcRenderer.invoke('cinepulse:open-external-player', url, opts || {}),
   openVerificationPlayer: (options) => ipcRenderer.invoke('cinepulse:verification-player-open', options),

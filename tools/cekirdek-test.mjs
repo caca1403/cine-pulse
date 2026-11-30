@@ -7,7 +7,7 @@
    Örn:      node tools/cekirdek-test.mjs robin.js 1399 tv 1 1                     */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const KOK = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ROTALAR = JSON.parse(readFileSync(path.join(KOK, 'android/app/src/main/assets/native-routes.json'), 'utf8'));
@@ -56,7 +56,10 @@ globalThis.fetch = async (adres, secenekler = {}) => {
 const [dosya, kimlik, tur = 'movie', sezon = '1', bolum = '1'] = process.argv.slice(2);
 if (!dosya || !kimlik) { console.error('kullanım: cekirdek-test.mjs <dosya> <kimlik> <tur> [sez] [bol]'); process.exit(2); }
 
-const mod = await import(path.join(KOK, 'src/providers/cekirdekler', dosya));
+const { existsSync } = await import('node:fs');
+const taban = ['cekirdekler', 'arsiv'].map((k) => path.join(KOK, 'src/providers', k, dosya))
+  .find((p) => existsSync(p)) || path.join(KOK, 'src/providers/arsiv', dosya);
+const mod = await import(pathToFileURL(taban).href);
 /* Vekille aynı sırayı izle: çekirdekler kendini CJS içine gömülü ya da
    globalThis.getStreams olarak kaydediyor; ikisini de tanı. */
 const fn =

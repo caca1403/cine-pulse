@@ -1,7 +1,8 @@
 import { deleteOfflineMedia, formatBytes, getDeviceStorageInfo, getDownloadedMediaList, getDownloadedPlaybackUrl, getOfflinePosterUrl } from '../services/kabuk/offlineManager.js';
-import { openPlayerModal } from '../components/openPlayer.js';
+import { openPlayerModal } from '../components/player/openPlayer.js';
 import { renderIcons } from '../services/kabuk/icons.js';
-import { showToast } from '../components/Toast.js';
+import { showToast } from '../components/ui/Toast.js';
+import { showAppConfirm } from '../components/ui/AppDialog.js';
 import { getImageUrl, SINEFLIX_POSTER_FALLBACK, TMDB_IMAGE_SIZES } from '../services/icerik/tmdbApi.js';
 
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -19,7 +20,15 @@ export function renderDownloadsView() {
           <div><span class="downloads-kicker">BU CİHAZDA</span><h1>İndirilenler</h1><p>Dizilerin ve bölümlerin çevrimdışı izlemeye hazır.</p></div>
         </header>
         <div class="downloads-storage-card">
-          <div class="downloads-storage-copy"><span>Yerel depolama</span><strong id="downloads-storage-text">Kullanım hesaplanıyor…</strong></div>
+          <div class="downloads-storage-copy">
+            <div><span>Yerel depolama</span><strong id="downloads-storage-text">Kullanım hesaplanıyor…</strong></div>
+            ${typeof window !== 'undefined' && typeof window.CinePulseDesktop?.openOfflineFolder === 'function' ? `
+              <button type="button" class="downloads-open-folder-btn" id="btn-downloads-open-folder" style="display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.05);color:#f1f5f9;font-size:12.5px;font-weight:600;cursor:pointer;">
+                <i data-lucide="folder-open" style="width:14px;height:14px;color:#dfff76;"></i>
+                <span>Klasörü Aç</span>
+              </button>
+            ` : ''}
+          </div>
           <div class="downloads-storage-track"><span id="downloads-storage-fill"></span></div>
           <small id="downloads-storage-note">İndirilen dosyalar yalnızca bu cihazda saklanır.</small>
         </div>
@@ -63,7 +72,14 @@ export function renderDownloadsView() {
 
       const remove = async item => {
         const label = item.season !== null ? `${item.title} · S${item.season} B${item.episode}` : item.title;
-        if (!window.confirm(`“${label}” cihazdan silinsin mi?`)) return;
+        const ok = await showAppConfirm({
+          title: 'İndirilen İçeriği Sil',
+          message: `“${label}” cihazdan silinsin mi?`,
+          confirmText: 'Sil',
+          cancelText: 'Vazgeç',
+          danger: true
+        });
+        if (!ok) return;
         await deleteOfflineMedia(item.tmdbId, item.season, item.episode);
         await render();
         await updateStorage();
@@ -160,6 +176,10 @@ export function renderDownloadsView() {
           card.querySelector('.download-episode-delete').addEventListener('click', () => remove(movie));
         });
       };
+
+      page.querySelector('#btn-downloads-open-folder')?.addEventListener('click', () => {
+        window.CinePulseDesktop?.openOfflineFolder?.();
+      });
 
       updateStorage();
       render();

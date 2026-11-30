@@ -19,12 +19,13 @@
    (ölçüm 2026-11-17: başlıksız yoklama Nova/Gambit'i yanlışlıkla öldürüyordu).
    ========================================================================== */
 
-const SICIL_ANAHTARI = 'cp_kaynak_kapisi_v1';
+const SICIL_ANAHTARI = 'cp_kaynak_kapisi_v2';
 const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 gün
 const SICIL_SINIRI = 400;
 
 function sicilYukle() {
   try {
+    globalThis.localStorage?.removeItem?.('cp_kaynak_kapisi_v1');
     const ham = globalThis.localStorage?.getItem?.(SICIL_ANAHTARI);
     if (!ham) return {};
     const veri = JSON.parse(ham);

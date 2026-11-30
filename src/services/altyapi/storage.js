@@ -11,7 +11,7 @@ const STORAGE_KEYS = {
   FAVORITES: 'sineflix_favorites_v1',
   WATCHLIST: 'sineflix_watchlist_v1',
   USER_SETTINGS: 'sineflix_user_settings_v1',
-  ANIME_IDS: 'sineflix_anime_ids_v1',
+  ANIME_IDS: 'sineflix_anime_ids_v2',
   FLOW_PILOT_TERCIH: 'sineflix_flow_pilot_tercih_v1'
 };
 
@@ -79,6 +79,7 @@ export function getRegisteredAnimeIds() {
       _animeIdsSet = new Set();
       return _animeIdsSet;
     }
+    try { localStorage.removeItem('sineflix_anime_ids_v1'); } catch (_) {}
     const raw = localStorage.getItem(STORAGE_KEYS.ANIME_IDS);
     if (!raw) {
       _animeIdsSet = new Set();
@@ -110,6 +111,20 @@ export function registerAnimeId(id) {
 export function isRegisteredAnimeId(id) {
   if (!id) return false;
   return getRegisteredAnimeIds().has(String(id));
+}
+
+export function unregisterAnimeId(id) {
+  if (!id) return;
+  try {
+    const set = getRegisteredAnimeIds();
+    const strId = String(id);
+    if (set.has(strId)) {
+      set.delete(strId);
+      if (typeof window !== 'undefined' && window.localStorage) {
+        localStorage.setItem(STORAGE_KEYS.ANIME_IDS, JSON.stringify(Array.from(set)));
+      }
+    }
+  } catch (_) {}
 }
 
 
@@ -678,23 +693,23 @@ function setLocalItem(key, value, options = {}) {
 }
 
 export const KNOWN_ANIME_KEYWORDS = [
-  'anime', 'kimetsu', 'yaiba', 'iblis keser', 'demon slayer', 'naruto', 'boruto', 'shingeki', 'titan',
+  'anime', 'kimetsu', 'yaiba', 'iblis keser', 'demon slayer', 'naruto', 'boruto', 'shingeki', 'attack on titan',
   'titana saldırı', 'jujutsu', 'kaisen', 'one piece', 'death note', 'bleach', 'dragon ball', 'hunter x hunter',
   'chainsaw man', 'tokyo ghoul', 'my hero academia', 'boku no hero', 'kahramanlık akademim', 'fullmetal',
   'alchemist', 'simyacı', 'sword art online', 'solo leveling', 'black clover', 'vinland saga', 'spy x family',
-  'cyberpunk: edgerunners', 'haikyuu', 'one punch', 'berserk', 'mob psycho', 'overlord', 'evangelion',
+  'cyberpunk: edgerunners', 'haikyuu', 'one punch', 'berserk', 'mob psycho', 'evangelion',
   'cowboy bebop', 'code geass', 'frieren', 'dr. stone', 'blue lock', 'steins;gate', 'jojo', 'kaiju no. 8',
   'gintama', 'fairy tail', 'violet evergarden', 'hell\'s paradise', 'jigokuraku', 'dandadan', 'wind breaker',
   'mushoku tensei', 're:zero', 'delicious in dungeon', 'dungeon meshi', 'mashle', 'baki', 'hajime no ippo',
-  'slamdunk', 'slam dunk', 'kuroko', 'initial d', 'great teacher onizuka', 'monster', 'dororo', 'fire force',
-  'soul eater', 'noragami', 'erased', 'parasyte', 'psycho-pass', 'fate/zero', 'fate/stay', 'made in abyss',
+  'slamdunk', 'slam dunk', 'kuroko', 'initial d', 'great teacher onizuka', 'dororo', 'fire force',
+  'soul eater', 'noragami', 'parasyte', 'psycho-pass', 'fate/zero', 'fate/stay', 'made in abyss',
   'your lie in april', 'shigatsu wa kimi', 'anohana', 'toradora', 'clannad', 'classroom of the elite',
   'elite sınıfı', 'no game no life', 'konosuba', 'slime datta ken', 'shield hero', 'kalkan kahramanı',
   'goblin slayer', 'akame ga kill', 'kill la kill', 'gurren lagann', 'darling in the franxx', 'promised neverland',
   'seven deadly sins', 'nanatsu no taizai', 'yedi ölümcül günah', 'tokyo revengers', 'blue exorcist',
   'ao no exorcist', 'd.gray-man', 'inuyasha', 'yu yu hakusho', 'sailor moon', 'pokemon', 'digimon',
   'yu-gi-oh', 'beyblade', 'captain tsubasa', 'tsubasa', 'record of ragnarok', 'shuumatsu no valkyrie',
-  'golden kamuy', 'dorohedoro', 'pluto', 'trigun', 'hellsing', 'elfen lied', 'rurouni kenshin', 'samurai champloo',
+  'golden kamuy', 'dorohedoro', 'trigun', 'hellsing', 'elfen lied', 'rurouni kenshin', 'samurai champloo',
   'fruits basket', 'horimiya', 'my dress-up darling', 'komi can\'t communicate', 'rent-a-girlfriend',
   'kaguya-sama', 'lycoris recoil', 'zom 100', 'undead unluck', 'dead mount death play', 'seraph of the end',
   'owari no seraph', 'bungo stray dogs', 'bungou stray dogs', 'assassination classroom', 'suikast sınıfı',
@@ -711,19 +726,25 @@ export function hasJapaneseCharacters(text) {
 
 export function isAnimeRecord(item) {
   if (!item) return false;
+  const genreIds = item.genre_ids || (Array.isArray(item.genres) ? item.genres.map(g => (typeof g === 'object' ? g.id : g)) : []);
+  const hasGenres = Array.isArray(genreIds) && genreIds.length > 0;
+  const hasAnimation = genreIds.some(id => Number(id) === 16);
+  const hasNonJaLang = Boolean(item.original_language && item.original_language !== 'ja');
+
+  // Canlı aksiyon (Animasyon=16 olmayan) veya Japonca olmayan filmler/diziler
+  // (ör. Titanic=597 'titan', Monster, Overlord) yanlışlıkla anime kaydedilmişse temizle.
+  if ((hasGenres && !hasAnimation) || (hasNonJaLang && !hasAnimation)) {
+    if (item.id && isRegisteredAnimeId(item.id)) unregisterAnimeId(item.id);
+    return false;
+  }
+
   if (item.isAnime === true || item.type === 'anime' || item.media_type === 'anime') return true;
   if (item.id && isRegisteredAnimeId(item.id)) return true;
 
-  const genreIds = item.genre_ids || (Array.isArray(item.genres) ? item.genres.map(g => (typeof g === 'object' ? g.id : g)) : []);
-  const hasAnimation = genreIds.some(id => Number(id) === 16);
   const isJapanese = item.original_language === 'ja' || (Array.isArray(item.origin_country) && item.origin_country.includes('JP'));
 
   // 1. Animation genre + Japanese origin or language
   if (hasAnimation && isJapanese) {
-    if (item.id) registerAnimeId(item.id);
-    return true;
-  }
-  if (hasAnimation && (item.origin_country?.includes('JP') || item.original_language === 'ja')) {
     if (item.id) registerAnimeId(item.id);
     return true;
   }
@@ -749,12 +770,14 @@ export function isAnimeRecord(item) {
     return true;
   }
 
-  // 5. Known keywords
-  const rawTitle = (item.title || item.name || item.original_title || item.original_name || '').toLowerCase();
-  for (const kw of KNOWN_ANIME_KEYWORDS) {
-    if (rawTitle.includes(kw)) {
-      if (item.id) registerAnimeId(item.id);
-      return true;
+  // 5. Known keywords (yalnız tür bilgisi eksikse veya animasyon ise)
+  if (!hasGenres || hasAnimation) {
+    const rawTitle = (item.title || item.name || item.original_title || item.original_name || '').toLowerCase();
+    for (const kw of KNOWN_ANIME_KEYWORDS) {
+      if (rawTitle.includes(kw)) {
+        if (item.id && hasAnimation) registerAnimeId(item.id);
+        return true;
+      }
     }
   }
 
@@ -1999,25 +2022,48 @@ export function removeEpisodeFromHistory(id, season = 1, episode = 1) {
    User Settings Management
    ========================================================================== */
 
+export const DEFAULT_USER_SETTINGS = {
+  autoplayNext: true,
+  preferredResolution: '1080p', // Şimdilik sembolik: sunucular en iyi kullanılabilir kalitede oynatılır. Gerçek kalite kontrolü/switch YAPMA — sahte callback YASAK (bknz. netflix analizi §B).
+  theme: 'dark',
+  subtitlesEnabled: true,
+  cardLayout: 'portrait',
+  hoverPreviewsEnabled: false,
+  trailersEnabled: true,
+  posterBadgePos: 'off', // 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'off'
+  showPosterRating: true,
+  showPosterType: false,
+  navMenuOrder: ['home', 'movies', 'series', 'anime', 'dramas', 'discover', 'library', 'downloads'],
+  navMenuHidden: [],
+  navLayout: 'auto'
+};
+
 export function getUserSettings() {
   if (_userSettingsCache) return _userSettingsCache;
-  _userSettingsCache = getLocalItem(STORAGE_KEYS.USER_SETTINGS, {
-    autoplayNext: true,
-    preferredResolution: '1080p', // Şimdilik sembolik: sunucular en iyi kullanılabilir kalitede oynatılır. Gerçek kalite kontrolü/switch YAPMA — sahte callback YASAK (bknz. netflix analizi §B).
-    theme: 'dark',
-    subtitlesEnabled: true,
-    cardLayout: 'portrait',
-    hoverPreviewsEnabled: false,
-    trailersEnabled: true
-  });
+  const saved = (typeof window !== 'undefined' && window.localStorage)
+    ? getLocalItem(STORAGE_KEYS.USER_SETTINGS, null)
+    : null;
+  const merged = {
+    ...DEFAULT_USER_SETTINGS,
+    ...(saved && typeof saved === 'object' ? saved : {})
+  };
+  if (!Array.isArray(merged.navMenuOrder) || !merged.navMenuOrder.length) {
+    merged.navMenuOrder = [...DEFAULT_USER_SETTINGS.navMenuOrder];
+  }
+  if (!Array.isArray(merged.navMenuHidden)) {
+    merged.navMenuHidden = [];
+  }
+  _userSettingsCache = merged;
   return _userSettingsCache;
 }
 
 export function saveUserSettings(settings) {
   const current = getUserSettings();
-  _userSettingsCache = { ...current, ...settings };
-  setLocalItem(STORAGE_KEYS.USER_SETTINGS, _userSettingsCache);
-  if (typeof window !== 'undefined') {
+  _userSettingsCache = { ...DEFAULT_USER_SETTINGS, ...current, ...settings };
+  if (typeof window !== 'undefined' && window.localStorage) {
+    setLocalItem(STORAGE_KEYS.USER_SETTINGS, _userSettingsCache);
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('cinepulse_settings_changed', {
       detail: _userSettingsCache
     }));

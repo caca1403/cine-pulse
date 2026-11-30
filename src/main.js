@@ -1,4 +1,4 @@
-import { renderSiteLogo } from './components/BrandLogo.js';
+import { renderSiteLogo } from './components/ui/BrandLogo.js';
 import { resolveEntryHash } from './services/kabuk/entryRoute.js';
 import { applyPerfMode } from './services/kabuk/performanceMode.js';
 import { agHiziIzle } from './services/kabuk/agHizi.js';
@@ -7,6 +7,7 @@ applyPerfMode();
 // Yavaş ağ modu: sağlayıcı istek zaman aşımı tabanını ölçüme göre ayarla.
 agHiziIzle();
 import './styles/navigation.css';
+import './styles/aura-shell.css';
 import './styles/collection.css';
 import './styles/profile.css';
 import { renderIcons } from './services/kabuk/icons.js';
@@ -14,8 +15,8 @@ import { renderIcons } from './services/kabuk/icons.js';
    CinePulse Pro - Main Application Router & Entry Point
    ========================================================================== */
 
-import { renderNavbar, attachNavbarEvents } from './components/Navbar.js';
-import { closeCardPreview } from './components/MediaCard.js';
+import { renderNavbar, attachNavbarEvents } from './components/ui/Navbar.js';
+import { closeCardPreview } from './components/ui/MediaCard.js';
 import { renderHomeView, clearHomeCache, cleanupHomeView } from './views/HomeView.js';
 // Non-home views and first-run modals are loaded on demand (code splitting).
 const loadView = {
@@ -30,11 +31,18 @@ const loadView = {
   kanalim: () => import('./views/ChannelView.js')
 };
 import { trackScrollState, flushScrollState, restoreAllScrollState } from './services/kabuk/scrollManager.js';
-import { getUserSettings } from './services/altyapi/storage.js';
-import { renderCardLayoutSwitcher, placeCardLayoutSwitcher, attachCardLayoutSwitcherEvents } from './components/CardLayoutSwitcher.js';
-import { openDecisionRoomModal } from './components/DecisionRoomModal.js';
+import { schedulePageWarmup } from './services/kabuk/browseSnapshot.js';
+import { getUserSettings, isKidProfileActive, getWatchHistory, saveWatchProgress, saveBatchWatchProgress } from './services/altyapi/storage.js';
+import {
+  fetchPopularMovies,
+  fetchPopularSeries,
+  fetchPopularAnime,
+  fetchKidsPopularMovies,
+  fetchKidsPopularSeries,
+  fetchKidsAnime
+} from './services/icerik/tmdbApi.js';
+import { openDecisionRoomModal } from './components/modals/DecisionRoomModal.js';
 import { initTraktAutoSync } from './services/icerik/traktService.js';
-import { getWatchHistory, saveWatchProgress, saveBatchWatchProgress } from './services/altyapi/storage.js';
 import { initPlatformBridge, isNativeAndroidApp, isNativeAndroid, isAppPlatform, isDesktopApp, isWebPlatform } from './services/platform/platformBridge.js';
 
 // Platform Köprüsünü Çalıştır:
@@ -48,7 +56,9 @@ if ('scrollRestoration' in history) {
 
 const app = document.getElementById('app');
 document.body.classList.add('cine-discovery-theme');
-document.documentElement.classList.toggle('cards-landscape', getUserSettings().cardLayout === 'landscape');
+const initialSettings = getUserSettings();
+document.documentElement.classList.toggle('cards-landscape', initialSettings.cardLayout === 'landscape');
+document.documentElement.dataset.navLayout = initialSettings.navLayout || 'auto';
 
 if (isAppPlatform() && typeof navigator !== 'undefined' && navigator.onLine === false && window.location.hash !== '#downloads') {
   window.location.hash = '#downloads';
@@ -160,8 +170,20 @@ async function renderRoute() {
   // (harici paylaşımlar/tarayıcı otomasyonu '#' sonrası '/' ekleyebiliyor).
   const hash = resolveEntryHash(window.location.hash.replace(/^#\/+/, '#'), isAppPlatform(), new URLSearchParams(window.location.search).has('oda'));
   const isLanding = hash === '#showcase';
+  if (isLanding && window.location.hash && window.location.hash !== '#showcase') {
+    try { window.history.replaceState(null, '', '#showcase'); } catch (_) {}
+  }
   document.body.classList.toggle('cp-landing-active', isLanding);
   document.title = isLanding ? 'CinePulse — Keşfet, Seç, Devam Et' : 'CinePulse - Modern Sinema & Dizi Platformu';
+  if (isLanding) {
+    const { renderShowcaseView } = await loadView.showcase();
+    const viewResult = renderShowcaseView();
+    if (generation !== routeGeneration) return;
+    app.innerHTML = viewResult.html;
+    viewResult.init?.(app);
+    window.scrollTo(0, 0);
+    return;
+  }
   let viewName = 'home';
   let params = {};
 
@@ -254,8 +276,6 @@ async function renderRoute() {
 
   // Render Navbar for regular application views
   const navbarHTML = renderNavbar(viewName);
-  const cardViews = new Set(['home', 'series', 'cartoons', 'movies', 'anime', 'documentary', 'discover', 'library']);
-  const cardLayoutSwitcherHTML = cardViews.has(viewName) ? renderCardLayoutSwitcher() : '';
 
   if (viewName === 'home' || viewName === 'detail') {
     app.innerHTML = `${navbarHTML}<main class="cp-route-skeleton cp-view-enter" aria-busy="true">${renderRouteSkeleton(viewName)}</main>`;
@@ -305,7 +325,6 @@ async function renderRoute() {
   }
   app.innerHTML = `
     ${navbarHTML}
-    ${cardLayoutSwitcherHTML}
     <main class="cp-view-enter" style="min-height: 85vh;">
       ${viewResult ? viewResult.html : '<h2>Sayfa Bulunamadı</h2>'}
     </main>
@@ -325,8 +344,6 @@ async function renderRoute() {
 
   // Attach navbar events
   attachNavbarEvents();
-  placeCardLayoutSwitcher(app);
-  attachCardLayoutSwitcherEvents(app);
 
   // Initialize view scripts & icons
   if (viewResult && viewResult.init) {
@@ -379,9 +396,11 @@ let cpRouteAnimHandle = null;
 function cpRouteAnim() {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (cpRouteAnimHandle) cancelAnimationFrame(cpRouteAnimHandle);
-  app.classList.remove('cp-anim-in');
-  void app.offsetWidth; // animasyonu yeniden başlatmak için reflow
-  cpRouteAnimHandle = requestAnimationFrame(() => app.classList.add('cp-anim-in'));
+  const target = app.querySelector('main') || app;
+  if (target === app) return;
+  target.classList.remove('cp-anim-in');
+  void target.offsetWidth; // animasyonu yeniden başlatmak için reflow
+  cpRouteAnimHandle = requestAnimationFrame(() => target.classList.add('cp-anim-in'));
 }
 
 // G1: SAFE haptik yardımcı — coarse-pointer + kullanıcı ayarıyla kapatılabilir.
@@ -401,6 +420,47 @@ window.addEventListener('hashchange', () => { cpRouteAnim(); route(); });
 // is used as a signal; downloaded playback itself remains available locally.
 // Module scripts run after parsing, so one initial route is enough.
 route();
+
+// Idle warmup for category snapshots (movies / series / anime) so switching
+// tabs paints immediately on subsequent visits.
+try {
+  const isKid = isKidProfileActive();
+  schedulePageWarmup({
+    isKid,
+    fetchers: {
+      movie: (page = 1) => (isKid ? fetchKidsPopularMovies(page) : fetchPopularMovies(page)),
+      tv: (page = 1) => (isKid ? fetchKidsPopularSeries(page) : fetchPopularSeries(page)),
+      anime: (page = 1) => (isKid ? fetchKidsAnime(page) : fetchPopularAnime(page))
+    }
+  });
+} catch (_) {}
+
+// Re-render current route (debounced) when appearance/menu settings change.
+const appearanceKey = (s) => JSON.stringify({
+  posterBadgePos: s?.posterBadgePos ?? 'top-right',
+  showPosterRating: s?.showPosterRating ?? true,
+  showPosterType: Boolean(s?.showPosterType),
+  navMenuOrder: s?.navMenuOrder || [],
+  navMenuHidden: s?.navMenuHidden || [],
+  navLayout: s?.navLayout || 'auto',
+  cardLayout: s?.cardLayout || 'portrait'
+});
+let lastAppearanceSig = appearanceKey(getUserSettings());
+let settingsRenderTimer = null;
+window.addEventListener('cinepulse_settings_changed', (event) => {
+  const next = event?.detail || getUserSettings();
+  document.documentElement.classList.toggle('cards-landscape', next.cardLayout === 'landscape');
+  document.documentElement.dataset.navLayout = next.navLayout || 'auto';
+  const nextSig = appearanceKey(next);
+  if (nextSig === lastAppearanceSig) return;
+  lastAppearanceSig = nextSig;
+  if (document.body.classList.contains('cp-landing-active')) return;
+  clearTimeout(settingsRenderTimer);
+  settingsRenderTimer = setTimeout(() => {
+    settingsRenderTimer = null;
+    renderRoute();
+  }, 80);
+});
 
 // A shared room is intentionally ephemeral: the URL only identifies the live
 // WebRTC rendezvous and no room record is created on the application server.
@@ -422,14 +482,14 @@ function scheduleProductGuides() {
   setTimeout(async () => {
     if (document.body.classList.contains('cp-landing-active')) { productGuidesScheduled = false; return; }
     try {
-      const { checkAndShowProfileOnboarding } = await import('./components/ProfileOnboardingModal.js');
+      const { checkAndShowProfileOnboarding } = await import('./components/modals/ProfileOnboardingModal.js');
       if (!document.body.classList.contains('cp-landing-active')) checkAndShowProfileOnboarding();
     } catch (_) {}
   }, 400);
   setTimeout(async () => {
     if (document.body.classList.contains('cp-landing-active')) return;
     try {
-      const { checkAndShowProductTour } = await import('./components/ProductTour.js');
+      const { checkAndShowProductTour } = await import('./components/ui/ProductTour.js');
       if (!document.body.classList.contains('cp-landing-active')) checkAndShowProductTour();
     } catch (_) {}
   }, 1200);
@@ -471,7 +531,7 @@ window.addEventListener('cinepulse_data_changed', onExternalDataImport);
 window.__cpMagnetGeldi = (magnet) => {
   const m = String(magnet || '').trim();
   if (!m.startsWith('magnet:')) return false;
-  import('./components/P2pModal.js').then(({ openP2pModal }) => {
+  import('./components/modals/P2pModal.js').then(({ openP2pModal }) => {
     openP2pModal({ magnet: m });
   });
   return true;

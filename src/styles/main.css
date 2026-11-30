@@ -8164,6 +8164,15 @@ html.lowfx .media-grid > .media-card {
   min-height: 220px;
   background: transparent !important;
 }
+.cp-android-exoplayer.cp-offline-blob-active #hls-video-player,
+.cp-android-exoplayer.cp-offline-blob-active .direct-video-wrapper video {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+.cp-android-exoplayer.cp-offline-blob-active .direct-video-wrapper {
+  background: #000 !important;
+}
 /* Yer tutucu yüksekliği: native yüzey doğru dikdörtgene otursun. */
 .cp-native-video .direct-video-wrapper {
   min-height: 200px;

@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { renderMediaCard } from '../src/components/MediaCard.js';
+import { renderMediaCard } from '../src/components/ui/MediaCard.js';
 
 const KOK = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const oku = (...p) => fs.readFileSync(path.join(KOK, ...p), 'utf8');
@@ -69,7 +69,7 @@ test('bilgi şeridi (v2): logo + başlık + tür • yıl afişin ALTINDA', () =
 
   // Logo tembel yüklenir: şablonda src yok, görünürlükte IntersectionObserver verir.
   assert.ok(!/card-title-logo[^>]*\ssrc=/.test(html), 'logo şablon src ile gelmemeli');
-  const kaynak = oku('src', 'components', 'MediaCard.js');
+  const kaynak = oku('src', 'components', 'ui', 'MediaCard.js');
   assert.match(kaynak, /kartLogolariBagla/, 'kart logoları görünürlüğe bağlanmalı');
   assert.match(kaynak, /baslikLogosu\(/, 'logo TMDB/Fanart servisten alınmalı');
 });
@@ -109,14 +109,15 @@ test('dokunmatikte iki kart aksiyonu görünür, masaüstünde hover ve klavye o
   assert.ok(!html.includes('card-hover-title'), 'hover katmanı başlığı tekrarlamamalı');
 });
 
-test('kısa dizi kartı iki aksiyonu da tanımlar ve dokunmatikte gösterir', () => {
+test('kısa dizi kartı iki aksiyonu da tanımlar, masaüstünde hover ile açar ve dokunmatikte afişi temiz tutar', () => {
   const view = oku('src', 'views', 'DramaView.js');
   const css = oku('src', 'styles', 'kisa-dizi.css');
   assert.match(view, /data-card-action="watch"[\s\S]*?Bölümü izle/);
   assert.match(view, /data-card-action="detail"[\s\S]*?İçerik sayfasına git/);
   assert.match(view, /karttanBolumOynat\(kart, action\)/, 'izleme aksiyonu bölüm oynatımına gitmeli');
   assert.match(view, /action\.dataset\.cardAction === 'detail'[\s\S]*?#dramas\?slug=/, 'detay aksiyonu kısa dizi detayına gitmeli');
-  assert.match(css, /@media \(hover: none\), \(pointer: coarse\)[\s\S]*?\.kd-card-hover\s*\{[^}]*opacity:\s*1/);
+  assert.match(css, /@media \(hover: hover\)[\s\S]*?\.kd-card:hover \.kd-card-hover/);
+  assert.match(css, /@media \(hover: none\), \(pointer: coarse\)[\s\S]*?\.kd-card-hover\s*\{[^}]*display:\s*none/);
 });
 
 test('afişin üstünde içerik LOGOSU da YOK (logo bilgi şeridinde)', () => {
@@ -174,7 +175,7 @@ test('ölü CSS bırakılmadı: başlık-kartı ve sinematik başlık kuralları
 });
 
 test('hero özel tasarımlı başlığı kullanabiliyor (logo + yazi yedeği)', () => {
-  const kaynak = oku('src', 'components', 'HeroSlider.js');
+  const kaynak = oku('src', 'components', 'ui', 'HeroSlider.js');
   assert.match(kaynak, /hero-titleblock/, 'hero başlık bloğu olmalı');
   assert.match(kaynak, /hero-title-logo/, 'hero logo elemanı olmalı');
   assert.match(kaynak, /getBestBackdrop/, 'hero TMDB logosunu fanart servisten almalı');

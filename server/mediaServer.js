@@ -898,7 +898,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     try {
-      const decodedTarget = decodeURIComponent(rawTarget);
+      const decodedTarget = rawTarget;
       if (!isSafePublicUrl(decodedTarget)) {
         res.writeHead(403, { 'Content-Type': 'text/plain' });
         res.end('Target blocked');
@@ -926,8 +926,9 @@ const server = http.createServer(async (req, res) => {
         'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
       };
-      if (ref) customHeaders['Referer'] = decodeURIComponent(ref);
-      if (targetOrigin) customHeaders['Origin'] = new URL(decodedTarget).origin;
+      if (ref) customHeaders['Referer'] = ref;
+      if (req.headers['range']) customHeaders['Range'] = req.headers['range'];
+      if (targetOrigin && req.method !== 'GET' && req.method !== 'HEAD') customHeaders['Origin'] = new URL(decodedTarget).origin;
       if (req.headers['x-hdf-nonce']) customHeaders['X-HDF-Nonce'] = req.headers['x-hdf-nonce'];
       if (req.headers['x-requested-with']) customHeaders['X-Requested-With'] = req.headers['x-requested-with'];
 
@@ -1950,19 +1951,61 @@ const server = http.createServer(async (req, res) => {
       // bunu acikca verdiyse iletilir; bazi CDN'ler Origin ile 403 dondurur.
       const forcedUa = String(reqUrl.searchParams.get('ua') || '').slice(0, 400);
       const forcedOrigin = String(reqUrl.searchParams.get('origin') || '').slice(0, 400);
+      const rawHeadersParam = reqUrl.searchParams.get('headers') || '';
+      let spSeed = String(req.headers['x-cp-sp-seed'] || '').trim();
+      const extraHeaders = {};
+      if (rawHeadersParam) {
+        try {
+          const parsedH = JSON.parse(rawHeadersParam);
+          const forbidden = new Set(['host', 'content-length', 'connection', 'accept-encoding', 'x-cp-sp-seed', 'x-sp']);
+          for (const [k, v] of Object.entries(parsedH || {})) {
+            if (!k || typeof v !== 'string') continue;
+            const lower = k.toLowerCase();
+            if (lower === 'x-cp-sp-seed' && !spSeed) {
+              spSeed = v.trim();
+              continue;
+            }
+            if (forbidden.has(lower)) continue;
+            extraHeaders[k] = v;
+          }
+        } catch (_) {}
+      }
 
+      if (!ref && (extraHeaders['Referer'] || extraHeaders['referer'])) {
+        ref = extraHeaders['Referer'] || extraHeaders['referer'];
+      }
       const ua = forcedUa
+        || extraHeaders['User-Agent']
+        || extraHeaders['user-agent']
         || (isRecTv ? 'okhttp/4.12.0' : (req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'));
 
       const upstreamHeaders = {
+        ...extraHeaders,
         'User-Agent': ua
       };
       if (forcedOrigin) upstreamHeaders['Origin'] = forcedOrigin;
 
-
-      if (rawXSp) {
+      let targetPathname = '';
+      try { targetPathname = new URL(decodedTarget).pathname; } catch (_) {}
+      const isManifestReq = targetPathname.includes('/manifests/');
+      let effectiveXSp = '';
+      if (spSeed && isManifestReq) {
+        const n = Math.floor(Date.now() / 1000);
+        const r = Math.floor(2176782336 * Math.random()).toString(36);
+        const str = `${spSeed}|${n}|${r}`;
+        let t = 2166136261;
+        for (let i = 0; i < str.length; i++) {
+          t ^= str.charCodeAt(i);
+          t = Math.imul(t, 16777619) >>> 0;
+        }
+        effectiveXSp = `${n}.${r}.${t.toString(16)}`;
+        upstreamHeaders['X-Sp'] = effectiveXSp;
+      } else if (rawXSp && !spSeed) {
+        effectiveXSp = rawXSp;
         upstreamHeaders['X-Sp'] = rawXSp;
       }
+      delete upstreamHeaders['X-Cp-Sp-Seed'];
+      delete upstreamHeaders['x-cp-sp-seed'];
 
       if (req.headers.range) {
         upstreamHeaders['Range'] = req.headers.range;
@@ -1984,9 +2027,11 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, Authorization, X-Sp');
       res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
 
-      const isPlaylist = decodedTarget.includes('.m3u8') || decodedTarget.includes('.txt');
+      const isNumericTxtSegment = /(?:\/\d{3,}|\/seg-\d[^/]*)\.txt(?:[?#]|$)/i.test(decodedTarget);
+      const isPlaylist = decodedTarget.includes('.m3u8') || (decodedTarget.includes('.txt') && !isNumericTxtSegment) || /\/(?:master|index|playlist|hls|list)(?:[/?#]|$)/i.test(decodedTarget);
       let upstreamRes = null;
       let text = '';
+      let rawBodyBuffer = null;
       let isHls = false;
       let contentType = '';
       let upstreamStatus = 200;
@@ -1999,7 +2044,12 @@ const server = http.createServer(async (req, res) => {
           if (ua) curlArgs.push('-A', ua);
           if (ref) curlArgs.push('-e', ref);
           if (forcedOrigin) curlArgs.push('-H', `Origin: ${forcedOrigin}`);
-          if (rawXSp) curlArgs.push('-H', `X-Sp: ${rawXSp}`);
+          if (effectiveXSp) curlArgs.push('-H', `X-Sp: ${effectiveXSp}`);
+          for (const [hk, hv] of Object.entries(extraHeaders)) {
+            const hl = hk.toLowerCase();
+            if (hl === 'user-agent' || hl === 'referer' || hl === 'origin' || hl === 'x-sp' || hl === 'x-cp-sp-seed') continue;
+            curlArgs.push('-H', `${hk}: ${hv}`);
+          }
           const effectiveUrlMarker = '__CINEPULSE_EFFECTIVE_URL__:';
           curlArgs.push('-w', `\n${effectiveUrlMarker}%{url_effective}\n`);
           curlArgs.push(fetchUrl);
@@ -2021,10 +2071,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       // 2. Fallback to native fetch if curl didn't handle it.
-      // DIKKAT: text() govdeyi tuketir; tuketilen govde bir daha
-      // pipe'lanamaz ("ReadableStream is locked" + cift header yazimi
-      // tum HLS oynatmayi olduruyordu). Bu yuzden text SADECE liste
-      // benzeri icerikte okunur, ikili icerikte govdeye dokunulmaz.
+      // DIKKAT: text() govdeyi tuketir ve ikili video parcalarini (ornegin
+      // text/plain donen MPEG-TS veya .txt uzantili AES segmentleri) UTF-8
+      // EF BF BD ile bozar. Bu yuzden ham bayt arrayBuffer olarak okunur ve
+      // yalnizca ilk 64 baytta #EXTM3U gorulurse liste sayilir.
       let bodyConsumed = false;
       if (!isHls) {
         try {
@@ -2037,10 +2087,16 @@ const server = http.createServer(async (req, res) => {
           contentType = upstreamRes.headers.get('content-type') || '';
           finalUpstreamUrl = (upstreamRes.url && upstreamRes.url.startsWith('http')) ? upstreamRes.url : fetchUrl;
 
-          if (isPlaylist || contentType.includes('mpegurl') || contentType.includes('application/x-mpegURL') || contentType.includes('text/plain')) {
-            text = await upstreamRes.text();
+          const ctLower = contentType.toLowerCase();
+          if (isPlaylist || ctLower.includes('mpegurl') || ctLower.includes('text/plain')) {
+            rawBodyBuffer = Buffer.from(await upstreamRes.arrayBuffer());
             bodyConsumed = true;
-            if (text.includes('#EXTM3U')) isHls = true;
+            const prefix = rawBodyBuffer.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+            if (prefix.startsWith('#EXTM3U')) {
+              text = rawBodyBuffer.toString('utf8');
+              isHls = true;
+              rawBodyBuffer = null;
+            }
           }
         } catch (_) {
           upstreamRes = null;
@@ -2062,7 +2118,9 @@ const server = http.createServer(async (req, res) => {
               const childRef = fullU.includes('dizisol.com') ? 'https://dizisol.com/' : (fullU.includes('ag2m4') || fullU.includes('uk-traffic-076') ? 'https://x.ag2m4.cfd/' : (fullU.includes('fastplay.mom') ? 'https://fastplay.mom/' : ref));
               const xspParam = rawXSp ? `&xsp=${encodeURIComponent(rawXSp)}` : '';
               const originParam = forcedOrigin ? `&origin=${encodeURIComponent(forcedOrigin)}` : '';
-              return `URI="/api/hls_proxy?url=${encodeURIComponent(fullU)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${gatewayTokenQuery()}"`;
+              const uaParam = forcedUa ? `&ua=${encodeURIComponent(forcedUa)}` : '';
+              const headersParam = rawHeadersParam ? `&headers=${encodeURIComponent(rawHeadersParam)}` : '';
+              return `URI="/api/hls_proxy?url=${encodeURIComponent(fullU)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${uaParam}${headersParam}${gatewayTokenQuery()}"`;
             });
           }
 
@@ -2074,7 +2132,7 @@ const server = http.createServer(async (req, res) => {
           const isDizisolPlaylist = fullLineUrl.includes('dizisol.com') &&
             !fullLineUrl.includes('/ts?') && !fullLineUrl.includes('/ts/');
           const isDramalarCdn = /^https?:\/\/cdn\.dramalar\.com(?:[/:?#]|$)/i.test(fullLineUrl);
-          const needsProxy = forceProxyAll || Boolean(forcedOrigin) || isDizisolPlaylist || isDramalarCdn || /(?:prectv|hdfilmcehennemi|rapidrame|daioncdn|ercdn|fastplay\.mom)/i.test(ref) || /(?:uk-traffic-076|ag2m4|playmix|hdfilmcehennemi|rapidrame|mariuannastluisborg|moveonjoy|daioncdn|ercdn)/i.test(fullLineUrl);
+          const needsProxy = forceProxyAll || Boolean(ref) || Boolean(forcedUa) || Boolean(forcedOrigin) || Boolean(rawHeadersParam) || isDizisolPlaylist || isDramalarCdn || /(?:prectv|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|daioncdn|ercdn|fastplay\.mom)/i.test(ref) || /(?:uk-traffic-076|ag2m4|playmix|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|sprintcdn|edgeon|mariuannastluisborg|moveonjoy|daioncdn|ercdn)/i.test(fullLineUrl);
           if (
             !needsProxy &&
             (
@@ -2105,7 +2163,9 @@ const server = http.createServer(async (req, res) => {
           const childRef = fullLineUrl.includes('dizisol.com') ? 'https://dizisol.com/' : (fullLineUrl.includes('ag2m4') || fullLineUrl.includes('uk-traffic-076') ? 'https://x.ag2m4.cfd/' : (fullLineUrl.includes('fastplay.mom') ? 'https://fastplay.mom/' : ref));
           const xspParam = rawXSp ? `&xsp=${encodeURIComponent(rawXSp)}` : '';
           const originParam = forcedOrigin ? `&origin=${encodeURIComponent(forcedOrigin)}` : '';
-          return `/api/hls_proxy?url=${encodeURIComponent(fullLineUrl)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${gatewayTokenQuery()}`;
+          const uaParam = forcedUa ? `&ua=${encodeURIComponent(forcedUa)}` : '';
+          const headersParam = rawHeadersParam ? `&headers=${encodeURIComponent(rawHeadersParam)}` : '';
+          return `/api/hls_proxy?url=${encodeURIComponent(fullLineUrl)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${uaParam}${headersParam}${gatewayTokenQuery()}`;
         }).join('\n');
 
         res.writeHead(upstreamStatus || 200, {
@@ -2118,14 +2178,24 @@ const server = http.createServer(async (req, res) => {
       }
 
       // 4. Handle binary streaming (video segments: .ts, .m4s, etc.)
-      if (text) {
+      if (rawBodyBuffer) {
         if (!res.writableEnded && !res.headersSent) {
-          res.writeHead(upstreamStatus || 200, {
-            'Content-Type': contentType || 'text/plain',
-            'Access-Control-Allow-Origin': '*'
-          });
+          let outContentType = contentType || 'application/octet-stream';
+          if ((contentType.toLowerCase().includes('text/plain') && rawBodyBuffer.length >= 188 && rawBodyBuffer[0] === 0x47) || isNumericTxtSegment) {
+            outContentType = 'video/mp2t';
+          }
+          const outHeaders = {
+            'Content-Type': outContentType,
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+            'Accept-Ranges': upstreamRes?.headers?.get('accept-ranges') || 'bytes',
+            'Content-Length': String(rawBodyBuffer.length)
+          };
+          const contentRange = upstreamRes?.headers?.get('content-range');
+          if (contentRange) outHeaders['Content-Range'] = contentRange;
+          res.writeHead(upstreamStatus || 200, outHeaders);
         }
-        if (!res.writableEnded) res.end(text);
+        if (!res.writableEnded) res.end(req.method === 'HEAD' ? undefined : rawBodyBuffer);
         return;
       }
       if (upstreamRes && upstreamRes.body && !bodyConsumed) {

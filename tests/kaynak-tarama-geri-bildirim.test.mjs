@@ -245,7 +245,7 @@ globalThis.document = {
    Gerçek modülü içe aktar (hook'lar etkindedir)
    ---------------------------------------------------------------- */
 
-const { kaynakListesiOlustur } = await import('../src/components/kaynakListesi.js');
+const { kaynakListesiOlustur } = await import('../src/components/player/kaynakListesi.js');
 
 /* ----------------------------------------------------------------
    Test yardımcıları

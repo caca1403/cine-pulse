@@ -25,14 +25,80 @@ import {
   fetchDramaDetails
 } from '../services/kaynak/dramaDizilerimScraper.js';
 import { fetchDramalarDetails } from '../services/kaynak/dramalarScraper.js';
-import { openPlayerModal } from '../components/openPlayer.js';
-import { showToast } from '../components/Toast.js';
+import { openPlayerModal } from '../components/player/openPlayer.js';
+import { showToast } from '../components/ui/Toast.js';
 import { getUnifiedContinueWatching, removeWatchHistoryItem } from '../services/altyapi/storage.js';
 import { isDesktopApp } from '../services/platform/platformBridge.js';
 
 /* Kısa dizi kayıtları TMDB id'si yerine ddz_/dml_ önekiyle saklanır; geçmiş
    kayıtları da aynı öneki taşır. "Devam et" satırı bu önekle süzülür. */
 const KISA_ONEK = /^(ddz_|dml_)/;
+
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  nbsp: ' ',
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…'
+};
+
+function decodeHtmlEntities(str) {
+  if (!str) return '';
+  let s = String(str);
+  // Handle double-encoded entities such as &amp;#x27;
+  s = s.replace(/&amp;(#(?:\d+|x[0-9a-f]+);|quot;|apos;|nbsp;|amp;|lt;|gt;)/gi, '&$1');
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (match, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&#(\d+);/g, (match, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&([a-z]+);/gi, (match, name) => NAMED_HTML_ENTITIES[name.toLowerCase()] ?? match);
+}
+
+function cleanDramaTitle(raw) {
+  let title = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (!title) return '';
+  title = title
+    .replace(/\s*[—–\-|]\s*(?:Türkçe\s*)?(?:Altyazılı|Dublaj|Dublajlı)?\s*(?:Tüm\s*Bölümler|Full\s*İzle|İzle).*$/i, '')
+    .replace(/\s*(?:Türkçe\s*)?(?:Altyazılı|Dublaj|Dublajlı)\s*(?:Tüm\s*Bölümler|Full\s*İzle|İzle)$/i, '')
+    .trim();
+  return title;
+}
+
+function cleanDramaSynopsis(raw) {
+  let text = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  // Strip scraped site UI header up to "Konu" (e.g. "Beğendim7Beğenmedim3%70 BeğenildiBeğeniYorumlar (0)Konu...")
+  text = text.replace(/^.*?Beğendim.*?Konu:?\s*/i, '');
+  text = text
+    .replace(/Beğendim\s*\d*/gi, ' ')
+    .replace(/Beğenmedim\s*\d*/gi, ' ')
+    .replace(/%?\d+\s*Beğenildi/gi, ' ')
+    .replace(/Yorumlar\s*\(\s*\d+\s*\)/gi, ' ')
+    .replace(/\bBeğeni\b/gi, ' ')
+    .replace(/^Konu:?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text;
+}
+
+function escHtml(value) {
+  return String(value || '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
 
 /* SATIR KATEGORİLERİ — DOĞRULANMIŞ (2026-10-17, /tmp/opencode/kd-baslik-dogrula.mjs).
    Kaynak sitede TÜR taksonomisi YOK; menüde yalnız /dizi (katalog) ve
@@ -82,7 +148,7 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
         <div class="kd-billboard-bg" id="kd-billboard-bg"></div>
         <div class="kd-billboard-scrim"></div>
         <div class="kd-billboard-body">
-          <span class="kd-eyebrow"><i data-lucide="sparkles"></i> CP ÖZEL · MİNİ DİZİ</span>
+          <span class="kd-eyebrow"><i data-lucide="zap"></i> CP ÖZEL · MİNİ DİZİ</span>
           <h1 class="kd-billboard-title" id="kd-bb-title">Kısa Diziler</h1>
           <p class="kd-billboard-desc" id="kd-bb-desc">DramaBox, ReelShort ve ShortMax orijinal mikro dizileri — Türkçe dublaj ve altyazıyla.</p>
           <div class="kd-billboard-meta" id="kd-bb-meta"></div>
@@ -213,39 +279,39 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
       function kartHtml(dizi, seçenekler = {}) {
         const { sira = 0, devam = null } = seçenekler;
         const slug = String(dizi.slug || '').replace(/"/g, '&quot;');
-        const baslik = String(dizi.title || 'İsimsiz dizi');
+        const baslik = cleanDramaTitle(dizi.title || 'İsimsiz dizi') || 'İsimsiz dizi';
+        const baslikEsc = escHtml(baslik);
         const dublaj = Boolean(dizi.isDubbed) || /dublaj/i.test(baslik);
-        const poster = dizi.poster || dizi.poster_path || '';
-        const yillik = baslik.replace(/^\(?\s*(dublajl[ıi]|altyaz[ıi])\s*\)?[\s:.-]*/i, '').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().slice(0, 2) || 'CP';
+        const poster = escHtml(dizi.poster || dizi.poster_path || '');
+        const yillik = escHtml(baslik.replace(/^\(?\s*(dublajl[ıi]|altyaz[ıi])\s*\)?[\s:.-]*/i, '').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().slice(0, 2) || 'CP');
         const yuzde = devam && typeof devam.progressPercent === 'number'
           ? Math.max(2, Math.min(100, Math.round(devam.progressPercent))) : 0;
         return `
-          <article class="kd-card" data-slug="${slug}" tabindex="0" role="group" aria-label="${baslik}">
+          <article class="kd-card" data-slug="${slug}" tabindex="0" role="group" aria-label="${baslikEsc}">
             ${devam ? `<button class="kd-card-del" type="button" data-del-id="${slug}" data-del-sez="${devam.season || 1}" data-del-bol="${devam.episode || 1}" aria-label="Listeden kaldır"><span aria-hidden="true">✕</span></button>` : ''}
             <div class="kd-card-media">
               ${poster
-                ? `<img src="${poster}" alt="${baslik}" loading="eager" decoding="async" onload="var f=this.nextElementSibling; if(f && f.classList && f.classList.contains('kd-card-fallback')) f.style.display='none';" onerror="this.remove()" />`
+                ? `<img src="${poster}" alt="${baslikEsc}" loading="eager" decoding="async" onload="var f=this.nextElementSibling; if(f && f.classList && f.classList.contains('kd-card-fallback')) f.style.display='none';" onerror="this.remove()" />`
                 : ''}
               <div class="kd-card-fallback" aria-hidden="true">${yillik}</div>
-              <span class="kd-card-badge ${dublaj ? 'dub' : ''}">${dublaj ? 'Dublaj' : 'Altyazı'}</span>
               ${sira ? `<span class="kd-card-rank" aria-hidden="true">${sira}</span>` : ''}
               <div class="kd-card-hover">
                 <button class="kd-card-action kd-card-action-watch" type="button" data-card-action="watch" ${desktopPlaybackUnavailable ? 'disabled' : ''}
-                  aria-label="${desktopPlaybackUnavailable ? 'Masaüstünde oynatma kullanılamıyor' : `${devam ? 'Bölüme devam et' : 'Bölümü izle'}: ${baslik}`}">
-                  <i data-lucide="${desktopPlaybackUnavailable ? 'lock-keyhole' : 'play'}" aria-hidden="true"></i><span>${desktopPlaybackUnavailable ? 'Oynatma kapalı' : (devam ? 'Bölüme devam et' : 'Bölümü izle')}</span>
+                  aria-label="${desktopPlaybackUnavailable ? 'Masaüstünde oynatma kullanılamıyor' : `${devam ? 'Bölüme devam et' : 'Bölümü izle'}: ${baslikEsc}`}">
+                  <i data-lucide="${desktopPlaybackUnavailable ? 'lock-keyhole' : 'play'}" aria-hidden="true"></i><span>${desktopPlaybackUnavailable ? 'Kapalı' : (devam ? 'Devam' : 'İzle')}</span>
                 </button>
                 <button class="kd-card-action kd-card-action-detail" type="button" data-card-action="detail"
-                  aria-label="İçerik sayfasına git: ${baslik}">
-                  <i data-lucide="info" aria-hidden="true"></i><span>İçerik sayfasına git</span>
+                  aria-label="İçerik sayfasına git: ${baslikEsc}">
+                  <i data-lucide="info" aria-hidden="true"></i>
                 </button>
               </div>
             </div>
             <div class="kd-card-info">
-              <h3 class="kd-card-title" title="${baslik}">${baslik}</h3>
+              <h3 class="kd-card-title" title="${baslikEsc}">${baslikEsc}</h3>
               <div class="kd-card-meta">
                 <span>${devam ? `Bölüm ${devam.episode || 1}` : 'Mini dizi'}</span>
                 <span class="kd-chip-dot"></span>
-                <span>1080p</span>
+                <span>${dublaj ? 'Dublaj' : 'Altyazı'}</span>
               </div>
               ${yuzde ? `<div class="kd-progress"><i style="width:${yuzde}%"></i></div>` : ''}
             </div>
@@ -491,7 +557,7 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
       function vitrinSec(dizi) {
         if (!dizi) return;
         vitrinDizisi = dizi;
-        const baslik = String(dizi.title || 'Kısa Dizi');
+        const baslik = cleanDramaTitle(dizi.title || 'Kısa Dizi') || 'Kısa Dizi';
         const dublaj = Boolean(dizi.isDubbed) || /dublaj/i.test(baslik);
         bbBg.style.backgroundImage = dizi.poster ? `url("${dizi.poster}")` : '';
         bbTitle.textContent = baslik;
@@ -502,10 +568,11 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
           <span class="kd-chip-dot"></span><span>Reels formatı</span>`;
         renderIcons(billboard);
         // Özet, kart verisinde yok: detay isteğiyle tamamlanır (başarısızsa suskun kalır).
-        bbDesc.textContent = dizi.description || '';
+        bbDesc.textContent = cleanDramaSynopsis(dizi.description || '');
         detayGetir(dizi.slug).then((d) => {
           if (!d || vitrinDizisi?.slug !== dizi.slug) return;
-          bbDesc.textContent = d.description || bbDesc.textContent;
+          const temizOzet = cleanDramaSynopsis(d.description || '');
+          if (temizOzet) bbDesc.textContent = temizOzet;
         });
       }
 
@@ -706,14 +773,16 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
           return;
         }
         seciliDizi = detay;
-        const { title, poster, description, episodes = [], isDubbed, totalEpisodes } = detay;
+        const { poster, episodes = [], isDubbed, totalEpisodes } = detay;
+        const title = cleanDramaTitle(detay.title || 'Kısa dizi') || 'Kısa dizi';
+        const description = cleanDramaSynopsis(detay.description || '');
         const bolumSayisi = totalEpisodes || episodes.length || 1;
-        const dublaj = Boolean(isDubbed) || /dublaj/i.test(String(title));
+        const dublaj = Boolean(isDubbed) || /dublaj/i.test(title);
         sheet.innerHTML = `
           <button class="kd-sheet-close" data-kapat aria-label="Kapat"><i data-lucide="x"></i></button>
           <div class="kd-sheet-grabber" aria-hidden="true"></div>
           <div class="kd-sheet-hero">
-            <div class="kd-sheet-hero-bg" style="background-image:url('${poster || ''}')"></div>
+            <div class="kd-sheet-hero-bg" style="background-image:url('${escHtml(poster || '')}')"></div>
             <div class="kd-sheet-hero-scrim"></div>
             <div class="kd-sheet-hero-body">
               <div class="kd-sheet-pills">
@@ -722,11 +791,11 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
                 <span class="kd-pill">${bolumSayisi} bölüm</span>
                 <span class="kd-pill">1080p HLS</span>
               </div>
-              <h2 class="kd-sheet-title">${title}</h2>
+              <h2 class="kd-sheet-title">${escHtml(title)}</h2>
             </div>
           </div>
           <div class="kd-sheet-body">
-            <p class="kd-sheet-desc">${description || 'Bu kısa dizi için özet girilmemiş.'}</p>
+            <p class="kd-sheet-desc">${escHtml(description || 'Bu kısa dizi için özet girilmemiş.')}</p>
             <div class="kd-sheet-actions">
               <button class="kd-btn kd-btn-play" id="kd-perde-oynat">
                 <i data-lucide="play" style="width:18px;height:18px;fill:currentColor"></i>
@@ -776,11 +845,10 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
       }
 
       async function detaySayfasiGoster(slug, playback = null) {
+        const geriDugmesi = '<button class="kd-detail-back" type="button" data-detail-back><i data-lucide="arrow-left" aria-hidden="true"></i><span>Kısa dizilere dön</span></button>';
         root.innerHTML = `
           <section class="kd-detail-page" aria-live="polite">
-            <button class="kd-detail-back" type="button" data-detail-back>
-              <i data-lucide="arrow-left" aria-hidden="true"></i><span>Kısa dizilere dön</span>
-            </button>
+            <div class="kd-detail-topbar">${geriDugmesi}</div>
             <div class="kd-detail-loading"><i data-lucide="loader-2" aria-hidden="true"></i><span>Dizi bilgileri yükleniyor…</span></div>
           </section>`;
         renderIcons(root);
@@ -788,15 +856,10 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
         const detay = await detayGetir(slug);
         if (!document.contains(root)) return;
 
-        const esc = (value) => String(value || '').replace(/[&<>"']/g, (char) => ({
-          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        })[char]);
-        const geriDugmesi = '<button class="kd-detail-back" type="button" data-detail-back><i data-lucide="arrow-left" aria-hidden="true"></i><span>Kısa dizilere dön</span></button>';
-
         if (!detay) {
           root.innerHTML = `
             <section class="kd-detail-page">
-              ${geriDugmesi}
+              <div class="kd-detail-topbar">${geriDugmesi}</div>
               <div class="kd-detail-state" role="alert">
                 <i data-lucide="alert-circle" aria-hidden="true"></i>
                 <h1>Dizi bilgisi alınamadı</h1>
@@ -826,40 +889,128 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
           return;
         }
 
-        const baslik = esc(detay.title || 'Kısa dizi');
-        const aciklama = esc(detay.description || 'Bu kısa dizi için özet girilmemiş.');
-        const poster = esc(detay.poster || '');
+        const temizSlug = String(slug).replace(KISA_ONEK, '');
+        const devamKaydi = devam.find(it => String(it.id || '').replace(KISA_ONEK, '') === temizSlug) || null;
+        const hamBaslik = cleanDramaTitle(detay.title || 'Kısa dizi') || 'Kısa dizi';
+        const baslik = escHtml(hamBaslik);
+        const hamAciklama = cleanDramaSynopsis(detay.description || '') || 'Bu kısa dizi için özet girilmemiş.';
+        const aciklama = escHtml(hamAciklama);
+        const uzunOzet = hamAciklama.length > 220;
+        const poster = escHtml(detay.poster || '');
         const bolumler = Array.isArray(detay.episodes) ? detay.episodes : [];
         const bolumSayisi = Number(detay.totalEpisodes) || bolumler.length;
+        const dublaj = Boolean(detay.isDubbed) || /dublaj/i.test(hamBaslik);
+
+        const ilkBolum = bolumler[0] || { season: 1, episode: 1 };
+        const hedefSezon = devamKaydi ? (Number(devamKaydi.season) || 1) : (Number(ilkBolum.season) || 1);
+        const hedefBolum = devamKaydi ? (Number(devamKaydi.episode) || 1) : (Number(ilkBolum.episode) || 1);
+        const hedefSure = devamKaydi ? (Number(devamKaydi.currentTime) || 0) : 0;
+        const ctaMetin = desktopPlaybackUnavailable
+          ? 'Oynatma kapalı'
+          : (devamKaydi ? `S${hedefSezon} B${hedefBolum} Devam Et` : '1. Bölümü İzle');
+
+        const ARALIK_BOYUTU = 20;
+        const araliklar = [];
+        for (let i = 0; i < bolumler.length; i += ARALIK_BOYUTU) {
+          const parca = bolumler.slice(i, i + ARALIK_BOYUTU);
+          const bas = Number(parca[0]?.episode) || (i + 1);
+          const son = Number(parca[parca.length - 1]?.episode) || (i + parca.length);
+          araliklar.push({ index: araliklar.length, label: `${bas}–${son}`, items: parca });
+        }
+        let aktifAralik = 0;
+        if (devamKaydi && araliklar.length > 1) {
+          const bulunan = araliklar.findIndex(r => r.items.some(ep => Number(ep.episode) === hedefBolum && (Number(ep.season) || 1) === hedefSezon));
+          if (bulunan >= 0) aktifAralik = bulunan;
+        }
+
+        const bolumKartlariHtml = (liste) => liste.map((ep) => {
+          const epSez = Number(ep.season) || 1;
+          const epNo = Number(ep.episode) || 1;
+          const isCurrent = Boolean(devamKaydi && epSez === hedefSezon && epNo === hedefBolum);
+          const isWatched = Boolean(devamKaydi && epSez === hedefSezon && epNo < hedefBolum);
+          const yuzde = isCurrent && typeof devamKaydi?.progressPercent === 'number'
+            ? Math.max(4, Math.min(100, Math.round(devamKaydi.progressPercent)))
+            : 0;
+          const hamEpBaslik = cleanDramaTitle(ep.title || '');
+          const epBaslik = escHtml(hamEpBaslik && !/^bölüm\s*\d+$/i.test(hamEpBaslik) ? hamEpBaslik : `Bölüm ${epNo}`);
+          const durum = isCurrent ? 'Devam et' : (isWatched ? 'İzlendi' : '1080p');
+          return `
+            <button class="kd-detail-episode"
+              type="button" data-sez="${epSez}" data-bol="${epNo}"
+              ${isCurrent ? 'data-current="1"' : ''} ${isWatched ? 'data-watched="1"' : ''}
+              ${desktopPlaybackUnavailable ? 'disabled aria-label="Masaüstünde oynatma kullanılamıyor"' : ''}>
+              <div class="kd-ep-card-num">
+                ${ep.thumb ? `<img src="${escHtml(ep.thumb)}" alt="" loading="lazy" onerror="this.remove()" />` : ''}
+                <span>${String(epNo).padStart(2, '0')}</span>
+              </div>
+              <div class="kd-ep-card-body">
+                <span class="kd-ep-card-title">${epBaslik}</span>
+                <span class="kd-ep-card-sub">${durum}</span>
+                ${yuzde ? `<span class="kd-ep-card-progress"><i style="width:${yuzde}%"></i></span>` : ''}
+              </div>
+              <span class="kd-ep-card-play" aria-hidden="true">
+                <i data-lucide="${desktopPlaybackUnavailable ? 'lock-keyhole' : 'play'}"></i>
+              </span>
+            </button>`;
+        }).join('');
 
         root.innerHTML = `
           <section class="kd-detail-page">
-            ${geriDugmesi}
             <header class="kd-detail-hero">
-              ${poster ? `<img class="kd-detail-poster" src="${poster}" alt="" />` : '<div class="kd-detail-poster kd-detail-poster-fallback" aria-hidden="true"><i data-lucide="clapperboard"></i></div>'}
-              <div class="kd-detail-info">
-                <div class="kd-detail-meta">
-                  <span class="kd-pill">${detay.isDubbed ? 'Türkçe dublaj' : 'Türkçe altyazı'}</span>
-                  <span class="kd-pill">${bolumSayisi || bolumler.length} bölüm</span>
-                  <span class="kd-pill">Mini dizi</span>
+              ${poster ? `<div class="kd-detail-hero-bg" style="background-image:url('${poster}')" aria-hidden="true"></div>` : ''}
+              <div class="kd-detail-hero-scrim" aria-hidden="true"></div>
+              <div class="kd-detail-topbar">${geriDugmesi}</div>
+              <div class="kd-detail-hero-inner">
+                <div class="kd-detail-poster-wrap">
+                  ${poster
+                    ? `<img class="kd-detail-poster" src="${poster}" alt="${baslik}" />`
+                    : '<div class="kd-detail-poster kd-detail-poster-fallback" aria-hidden="true"><i data-lucide="clapperboard"></i></div>'}
                 </div>
-                <h1 class="kd-detail-title">${baslik}</h1>
-                <p class="kd-detail-overview">${aciklama}</p>
+                <div class="kd-detail-info">
+                  <div class="kd-detail-meta">
+                    <span class="kd-pill accent">${dublaj ? 'TÜRKÇE DUBLAJ' : 'TÜRKÇE ALTYAZI'}</span>
+                    <span class="kd-pill">${bolumSayisi || bolumler.length} BÖLÜM</span>
+                    <span class="kd-pill">MİNİ DİZİ</span>
+                    <span class="kd-pill">1080P HLS</span>
+                  </div>
+                  <h1 class="kd-detail-title">${baslik}</h1>
+                  <div class="kd-detail-overview-wrap">
+                    <p class="kd-detail-overview ${uzunOzet ? 'is-clamped' : ''}" id="kd-detail-overview">${aciklama}</p>
+                    ${uzunOzet ? '<button class="kd-detail-expand" type="button" id="kd-detail-expand">Devamını oku</button>' : ''}
+                  </div>
+                  <div class="kd-detail-actions">
+                    <button class="kd-btn kd-btn-play" type="button" id="kd-detail-play" ${desktopPlaybackUnavailable || !bolumler.length ? 'disabled' : ''}>
+                      <i data-lucide="${desktopPlaybackUnavailable ? 'lock-keyhole' : 'play'}" style="width:18px;height:18px;fill:currentColor"></i>
+                      <span>${ctaMetin}</span>
+                    </button>
+                    <button class="kd-btn kd-btn-ghost" type="button" id="kd-detail-share">
+                      <i data-lucide="share-2" style="width:16px;height:16px"></i>
+                      <span>Paylaş</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </header>
+
             <section class="kd-detail-episodes" aria-labelledby="kd-detail-episodes-title">
               <div class="kd-detail-episodes-heading">
-                <h2 id="kd-detail-episodes-title">Bölümler</h2>
-                <span>${bolumler.length} bölüm</span>
+                <div class="kd-detail-episodes-title-wrap">
+                  <h2 id="kd-detail-episodes-title">Bölümler</h2>
+                  <span class="kd-detail-ep-count">${bolumler.length} bölüm</span>
+                </div>
+                ${araliklar.length > 1 ? `
+                  <div class="kd-detail-ranges" role="tablist" aria-label="Bölüm aralıkları">
+                    ${araliklar.map((r) => `
+                      <button class="kd-detail-range-tab ${r.index === aktifAralik ? 'is-active' : ''}"
+                        type="button" role="tab" aria-selected="${r.index === aktifAralik ? 'true' : 'false'}"
+                        data-range-idx="${r.index}">${r.label}</button>
+                    `).join('')}
+                  </div>
+                ` : ''}
               </div>
               ${bolumler.length ? `
-                <div class="kd-detail-episode-list">
-                  ${bolumler.map((ep) => `
-                    <button class="kd-detail-episode" type="button" data-sez="${Number(ep.season) || 1}" data-bol="${Number(ep.episode) || 1}" ${desktopPlaybackUnavailable ? 'disabled aria-label="Masaüstünde oynatma kullanılamıyor"' : ''}>
-                      ${ep.thumb ? `<img src="${esc(ep.thumb)}" alt="" loading="lazy" />` : '<span class="kd-detail-episode-number" aria-hidden="true"><i data-lucide="play"></i></span>'}
-                      <span class="kd-detail-episode-label">${esc(ep.title || `Bölüm ${ep.episode}`)}</span>
-                      <i data-lucide="${desktopPlaybackUnavailable ? 'lock-keyhole' : 'play'}" aria-hidden="true"></i>
-                    </button>`).join('')}
+                <div class="kd-detail-ep-grid" id="kd-detail-ep-grid">
+                  ${bolumKartlariHtml(araliklar[aktifAralik]?.items || bolumler)}
                 </div>
               ` : '<p class="kd-detail-no-episodes">Bu dizi için bölüm bilgisi bulunamadı.</p>'}
             </section>
@@ -868,11 +1019,52 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
         root.querySelector('[data-detail-back]')?.addEventListener('click', () => {
           window.location.hash = '#dramas';
         });
-        root.querySelectorAll('.kd-detail-episode').forEach((button) => {
-          button.addEventListener('click', () => {
-            bolumOynat(detay, Number(button.dataset.sez) || 1, Number(button.dataset.bol) || 1, button);
+
+        const expandBtn = root.querySelector('#kd-detail-expand');
+        const overviewEl = root.querySelector('#kd-detail-overview');
+        expandBtn?.addEventListener('click', () => {
+          const clamped = overviewEl?.classList.toggle('is-clamped');
+          expandBtn.textContent = clamped ? 'Devamını oku' : 'Daha az göster';
+        });
+
+        root.querySelector('#kd-detail-play')?.addEventListener('click', (e) => {
+          bolumOynat(detay, hedefSezon, hedefBolum, e.currentTarget, hedefSure);
+        });
+
+        root.querySelector('#kd-detail-share')?.addEventListener('click', () => {
+          const adres = `${window.location.origin}${window.location.pathname}#dramas?slug=${encodeURIComponent(slug)}`;
+          navigator.clipboard?.writeText(adres)
+            .then(() => showToast('Bağlantı panoya kopyalandı.', 'success'))
+            .catch(() => showToast(`Bağlantı: ${adres}`, 'info'));
+        });
+
+        const epGrid = root.querySelector('#kd-detail-ep-grid');
+        epGrid?.addEventListener('click', (e) => {
+          const card = e.target.closest('.kd-detail-episode');
+          if (!card || card.disabled) return;
+          const sez = Number(card.dataset.sez) || 1;
+          const bol = Number(card.dataset.bol) || 1;
+          const sure = (devamKaydi && sez === hedefSezon && bol === hedefBolum) ? hedefSure : 0;
+          bolumOynat(detay, sez, bol, card, sure);
+        });
+
+        root.querySelectorAll('.kd-detail-range-tab').forEach((tab) => {
+          tab.addEventListener('click', () => {
+            const idx = Number(tab.dataset.rangeIdx) || 0;
+            if (idx === aktifAralik || !araliklar[idx]) return;
+            aktifAralik = idx;
+            root.querySelectorAll('.kd-detail-range-tab').forEach((t) => {
+              const active = Number(t.dataset.rangeIdx) === idx;
+              t.classList.toggle('is-active', active);
+              t.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            if (epGrid) {
+              epGrid.innerHTML = bolumKartlariHtml(araliklar[idx].items);
+              renderIcons(epGrid);
+            }
           });
         });
+
         renderIcons(root);
       }
 
@@ -898,19 +1090,21 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
           const temiz = slug.replace(KISA_ONEK, '');
           const onek = slug.startsWith('dml_') ? 'dml_' : 'ddz_';
           const bolumler = dizi.episodes || [];
+          const temizBaslik = cleanDramaTitle(dizi.title || 'Kısa Dizi') || 'Kısa Dizi';
+          const temizOzet = cleanDramaSynopsis(dizi.description || '');
           const gorsel = bolumler.find(ep => ep.season === sezon && ep.episode === bolum)?.thumb || dizi.poster;
           await openPlayerModal({
             type: 'tv',
             tmdbId: `${onek}${temiz}`,
-            title: `${dizi.title} - B${bolum}`,
-            seriesTitle: dizi.title,
+            title: `${temizBaslik} - B${bolum}`,
+            seriesTitle: temizBaslik,
             season: sezon,
             episode: bolum,
             currentTime: Number(devamSaniye) || 0,   // kaldığın saniyeden başlat
             posterPath: dizi.poster,
             backdropPath: dizi.poster,
             playerVariant: 'short-drama',
-            seriesOverview: dizi.description || '',
+            seriesOverview: temizOzet,
             episodeArtworkPath: gorsel || dizi.poster,
             shortDramaEpisodes: bolumler,
             maxEpisodes: bolumler.length,

@@ -343,28 +343,7 @@ export async function embedCoz(sayfaAdresi, secenekler = {}) {
   }
   const mixiEslesme = /(?:load-mixi\.[^/]+\/play\?[^#]*?\bid=(?:vidmixi(?:%3A|:))?|vidmixi\.com\/embed\/)([a-f0-9]{16,64})/i.exec(hedef);
   if (mixiEslesme) {
-    try {
-      const hash = mixiEslesme[1];
-      const r = await f(`https://vidmixi.com/embed/${hash}`, {
-        headers: { 'User-Agent': VARSAYILAN_UA, Referer: 'https://fullhdfilmizle.now/' },
-      });
-      if (r && r.ok) {
-        const html = await r.text();
-        const bm = html.match(/bePlayer\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]/);
-        if (bm) {
-          const { beplayerCoz } = await import('../../providers/cekirdekler/nova.js');
-          const coz = await beplayerCoz(bm[2], bm[1]);
-          if (coz?.video_location && /^https?:\/\//i.test(coz.video_location)) {
-            return {
-              durum: 'akis',
-              akis: coz.video_location,
-              katman: 1,
-              headers: { Referer: 'https://vidmixi.com/', Origin: 'https://vidmixi.com' },
-            };
-          }
-        }
-      }
-    } catch (_) { /* normal akışa düş */ }
+    /* vidmixi/nova arşivlendi; normal akışa düş */
   }
 
   const gezilen = new Set();

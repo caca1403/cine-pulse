@@ -13,11 +13,36 @@
    ========================================================================== */
 
 export const ALANLAR = Object.freeze({
-  // Birinci taraf çekirdekler (doğrulandı, canlı)
+  // ── Aktif Element Sağlayıcı Alanları ─────────────────────────────────────
+  "Lithium": "https://sezonlukdizi.cc",
+  "Boron": "https://www.fullhdfilmizlesene.now",
+  "Nitrogen": "https://dizibal.org",
+  "Oxygen": "https://animecix.tv",
+  "Fluorine": "https://dramadizilerim.com",
+  "Neon": "https://dizifilmizle.to",
+  "Sodium": "https://dizipod.com",
+  "Magnesium": "https://tvdiziler.tv",
+  "Aluminum": "https://www.dizibox.live",
+  "Silicon": "https://www.hdfilmizle.best",
+  "Sulfur": "https://dizisol.com",
+  "Argon": "https://liderfilmizle.vip",
+  "Potassium": "https://www.setfilmizle.ltd",
+  "Calcium": "https://webteizle.info",
+  "Scandium": "https://www.diziyou.love",
+  "Titanium": "https://www.hdfilmcehennemi2.biz",
+  "Chromium": "https://fullhdfilm.org",
+  "Manganese": "https://kultfilmler.net",
+  "Iron": "https://filmekseni.pro",
+  "Cobalt": "https://cizgimax.online",
+  "Nickel": "https://www.anizume.com",
+  "Copper": "https://dizibak.net",
+  "Zinc": "https://a.psrectv80.xyz",
+
+  // ── Test & Uyumluluk Referans Alanları ───────────────────────────────────
   "Star-Lord": "https://vidlink.pro",
   "Wolverine": "https://www.diziyou.one",
 
-  // Vendor çekirdekler — çekirdek başlığındaki takma ad → satıcı alan haritası
+  // Vendor & birinci taraf uyumluluk referansları (birim testleri + ayna çözümleme)
   "Ant-Man": "https://www.dizidad.com",          // rouge
   "Aqualad": "https://vixsrc.to",                // rayleigh
   "Aquaman": "https://ddizibox.net",             // teach
@@ -41,27 +66,19 @@ export const ALANLAR = Object.freeze({
   "Hawkeye": "https://www.hdfilmcehennemi2.biz", // shiki
   "Hawkman": "https://streamdata.vaplayer.ru",   // gaban
   "Hulk": "https://www.fullhdfilmizlesene.now",  // xebec
-  // dizipal aynaları sık döner. 2026-11-13 canlı domains.json: smoker=1595,
-  // sakazuki=2149 (1592/2145 öldü). zunesha alias'ı artık vendor listesinde
-  // YOK; Moon-Knight girdisi en son ölçülen aynayı korur (aşağıda ayrı not).
   "Iron-Fist": "https://dizipal1595.com",        // smoker
   "Iron-Man": "https://www.hdfilmizle.best",     // joyboy
   "Joker": "https://diziroom.com",               // toki
   "Loki": "https://filmekseni.vip",              // shanks
   "Luke-Cage": "https://www.hdfilmcehennemi.nl", // kizaru
-  // zunesha alias'ı 2026-11-13 vendor listesinden düşmüş (domains/disabled
-  // hiçbirinde yok); son çalışan dizipal aynası korunuyor — sağlık raporunda
-  // "alias kaldırıldı" olarak işaretli.
-  "Moon-Knight": "https://dizipal12.com.tr",     // zunesha (vendor'dan düştü)
+  "Moon-Knight": "https://dizipal12.com.tr",     // zunesha
   "Nightwing": "https://api.anizium.co",         // sabo
   "Poison-Ivy": "https://openani.me",            // lili
   "Punisher": "https://webdramaturkey2.com",     // mihawk
-  // Scarlet-Witch çekirdeğinin takma adı (turkdizi) satıcı listesinde yok;
-  // ölçümlü çalışan vegapunk alanı korunuyor.
   "Scarlet-Witch": "https://ydfvfdizipanel.ru",
   "Shazam": "https://dizisol.com",               // dragon
   "Spider-Man": "https://ha.vixolity.com",       // imu
-  "Spider-Woman": "https://dizi86.life",         // noland (dizi79 → 82 → 86)
+  "Spider-Woman": "https://dizi86.life",         // noland
   "Supergirl": "https://api.sonanime.com",       // beckman
   "Superman": "https://japierdolevid.com",       // clover
   "Thanos": "https://streamcorecdn.com",         // bogard
@@ -69,14 +86,11 @@ export const ALANLAR = Object.freeze({
   "Winter-Soldier": "https://dizipal2149.com",   // sakazuki
   "Wonder-Woman": "https://asyawatch.com",       // doflamingo
   "Zatanna": "https://www.showbox.media",        // hiriluk
-
-  // Birinci taraf TR-site çekirdekleri (2026-10-18 canlı ölçümlü)
   "Green-Arrow": "https://dizisol.com",
   "Robin": "https://sezonlukdizi.cc",
   "Bane": "https://jetfilmizle.app",
   "Cat-Woman": "https://dizibal.org",
   "Raven": "https://dizipal2149.com",
-  "Darkseid": "https://www.hdfilmcehennemi.nl",
 });
 
 /* ── CANLI ALAN ADI (ölçülen ders: nuvioaddons) ───────────────────────────
@@ -89,21 +103,33 @@ export const ALANLAR = Object.freeze({
 
 /** Canlı listedeki site anahtarı → bizdeki kahraman kodları. */
 const SITE_KODLARI = {
-  hdfilmcehennemi: ['Hawkeye', 'Luke-Cage', 'Darkseid'],
-  hdfilmcehennemi2: ['Hawkeye'],
+  hdfilmcehennemi: ['Hawkeye', 'Luke-Cage'],
+  hdfilmcehennemi2: ['Hawkeye', 'Titanium'],
+  setfilmizle: ['Potassium'],
+  webteizle: ['Calcium'],
+  fullhdfilm: ['Chromium'],
+  kultfilmler: ['Manganese'],
+  cizgimax: ['Cobalt'],
+  anizume: ['Nickel'],
+  dizibak: ['Copper'],
+  rectv: ['Zinc'],
   selcukflix: ['Captain-America'],
   dizipal: ['Moon-Knight', 'Winter-Soldier', 'Iron-Fist', 'Raven'],
   dizipalDiger: ['Raven'],
   jetfilm: ['Bane'],
-  sezonlukdizi: ['Robin'],
+  sezonlukdizi: ['Robin', 'Lithium'],
   filmmakinesi: ['Black-Widow'],
-  fullhdfilmizlesene: ['Hulk'],
-  hdfilmizle: ['Iron-Man'],
-  diziyou: ['Wolverine'],
-  dizipod: ['Daredevil'],
+  fullhdfilmizlesene: ['Hulk', 'Boron'],
+  hdfilmizle: ['Iron-Man', 'Silicon'],
+  diziyou: ['Wolverine', 'Scandium'],
+  dizipod: ['Daredevil', 'Sodium'],
+  dizifilmizle: ['Neon'],
+  tvdiziler: ['Magnesium'],
+  dizibox: ['Aluminum'],
+  liderfilmizle: ['Argon'],
   filmizle: ['Green-Lantern'],
-  filmekseni: ['Loki'],
-  animecix: ['Harley-Quinn'],
+  filmekseni: ['Loki', 'Iron'],
+  animecix: ['Harley-Quinn', 'Oxygen'],
   openani: ['Poison-Ivy'],
   animezer: ['Batgirl'],
   anizium: ['Nightwing'],
@@ -111,7 +137,7 @@ const SITE_KODLARI = {
   dizilla: ['Thor'],
   siyahfilmizle: ['Black-Panther'],
   lovefilmizle: ['Doctor-Strange'],
-  dizibal: ['Falcon', 'Cat-Woman'],
+  dizibal: ['Falcon', 'Cat-Woman', 'Nitrogen'],
   yabanci: ['Batman'],
   webdramaturkey: ['Punisher'],
   vixsrc: ['Aqualad'],
@@ -121,7 +147,7 @@ const SITE_KODLARI = {
   wecollege: ['Beast-Boy'],
   arc018: ['Constantine'],
   nxsha: ['Doctor-Fate'],
-  dizisol: ['Shazam', 'Green-Arrow'],
+  dizisol: ['Shazam', 'Green-Arrow', 'Sulfur'],
   showbox: ['Zatanna'],
   japierdolevid: ['Superman'],
   vixolity: ['Spider-Man'],
@@ -167,7 +193,7 @@ const SATICI_TAKMA = {
   'Superman': 'clover', 'Thanos': 'bogard', 'Thor': 'crocodile', 'Winter-Soldier': 'sakazuki',
   'Wonder-Woman': 'doflamingo', 'Zatanna': 'hiriluk', 'Scarlet-Witch': 'vegapunk',
   // Birinci taraf çekirdekler (vendor alan ailelerini kazırlar)
-  'Green-Arrow': 'dragon', 'Cat-Woman': 'kalgara', 'Raven': 'sakazuki', 'Darkseid': 'kizaru',
+  'Green-Arrow': 'dragon', 'Cat-Woman': 'kalgara', 'Raven': 'sakazuki', 'Hydrogen': 'kizaru',
 };
 
 /** Sabit harita + canlı güncelleme katmanı (çalışma anında değişebilir). */
@@ -341,12 +367,13 @@ async function erisilebilirMi(url, f) {
  *  Eskiden koşulsuz eziliyordu; bayat liste (ölü dizipal aynaları) taze
  *  statik haritayı zehirliyordu.
  *  Kaynaklar: patr0nq siteurl.txt + vendor konsorsiyumu domains.json. */
-export async function canliAlanlariYenile(fetchFn) {
+export async function canliAlanlariYenile(fetchFn, { aktifKodlar = null } = {}) {
   try {
     const f = fetchFn || (typeof fetch === 'function' ? fetch : null);
     if (!f) return 0;
     const adaylar = new Map(); // kod → Set(origin)
     const ekle = (kod, url) => {
+      if (aktifKodlar && !aktifKodlar.has(kod)) return;
       if (!Object.prototype.hasOwnProperty.call(GUNCEL, kod)) return;
       const origin = originAl(url);
       if (!origin) return;
@@ -424,7 +451,7 @@ const TAZELEME_COOLDOWN_MS = 5 * 60 * 1000;
  * cooldown içindeyse ağa çıkmaz.
  * @returns {Promise<number>} uygulanan güncelleme sayısı
  */
-export async function gerektigindeYenile(fetchFn, { minAralikMs = TAZELEME_COOLDOWN_MS } = {}) {
+export async function gerektigindeYenile(fetchFn, { minAralikMs = TAZELEME_COOLDOWN_MS, aktifKodlar = null } = {}) {
   const f = fetchFn || (typeof fetch === 'function' ? fetch : null);
   if (!f) return 0;
   if (tazelemeUcusta) return tazelemeUcusta;
@@ -432,7 +459,7 @@ export async function gerektigindeYenile(fetchFn, { minAralikMs = TAZELEME_COOLD
   if (sonTazelemeDenemesi && simdi - sonTazelemeDenemesi < minAralikMs) return 0;
   sonTazelemeDenemesi = simdi;
   tazelemeUcusta = (async () => {
-    try { return await canliAlanlariYenile(f); }
+    try { return await canliAlanlariYenile(f, { aktifKodlar }); }
     catch (_) { return 0; }
     finally { tazelemeUcusta = null; }
   })();

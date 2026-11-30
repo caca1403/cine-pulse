@@ -1,33 +1,52 @@
 /* ==========================================================================
-   CinePulse Studio - In-App Auto-Update & Mobile Version Manager
-   Checks remote release version on app launch and provides instant,
-   in-app seamless APK downloads & updates.
+   CinePulse Studio - In-App Auto-Update & Version Center (Android & PC)
+   Checks remote release version and provides unified in-app Update UI
+   with live progress and direct APK / Desktop installer execution.
    ========================================================================== */
 
-import { showToast } from '../../components/Toast.js';
+import { showToast } from '../../components/ui/Toast.js';
 import { renderIcons } from './icons.js';
 import { App } from '@capacitor/app';
 import pkg from '../../../package.json';
 import { shouldOfferUpdate } from './updatePolicy.js';
+import { isNativeAndroidApp, isDesktopApp } from '../platform/platformBridge.js';
 
-// Tek doğruluk kaynağı package.json — release'te bump otomatik yansır,
-// çakılı sabit unutulup "güncelle" döngüsüne girilmez.
 export const CURRENT_APP_VERSION = pkg.version;
 export const CURRENT_VERSION_CODE = pkg.versionCode;
+export { isNativeAndroidApp };
 
-// The deployed manifest has explicit CORS headers. GitHub's release URL redirects
-// through several hosts and can fail WebView fetches before the app can notify.
 const REMOTE_VERSION_URL = 'https://github.com/caca1403/cine-pulse/releases/latest/download/version.json';
+const FALLBACK_APK_URL = 'https://github.com/caca1403/cine-pulse/releases/latest/download/cinepulse.apk';
+const UPDATE_CHECK_COOLDOWN_MS = 60_000;
+
 let updateCheckPromise = null;
 let lastSuccessfulUpdateCheck = 0;
 let automaticChecksInitialized = false;
-const UPDATE_CHECK_COOLDOWN_MS = 60_000;
 
-import { isNativeAndroidApp } from '../platform/platformBridge.js';
-export { isNativeAndroidApp };
+function escapeText(str = '') {
+  return String(str).replace(/[&<>'"]/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    "'": '&#39;',
+    '"': '&quot;'
+  }[c]));
+}
+
+function formatMb(bytes) {
+  const n = Number(bytes || 0);
+  if (!n || n <= 0) return '0 MB';
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export async function installedAppVersion() {
   try {
+    if (isDesktopApp() && window.CinePulseDesktop?.fetchUpdateManifest) {
+      return {
+        version: CURRENT_APP_VERSION,
+        versionCode: CURRENT_VERSION_CODE
+      };
+    }
     const value = window.CinePulseNative?.getInstalledVersion?.();
     if (value) {
       const parsed = JSON.parse(value);
@@ -41,161 +60,397 @@ export async function installedAppVersion() {
   return { version: CURRENT_APP_VERSION, versionCode: CURRENT_VERSION_CODE };
 }
 
-/**
- * Shows the luxury in-app update notification modal
- */
-export function showUpdateModal(updateInfo) {
-  // Prevent duplicate modals
-  if (document.getElementById('cinepulse-update-modal')) return;
+function readAndroidCanInstall() {
+  try {
+    const raw = window.CinePulseNative?.getPermissionStatus?.();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return parsed.canInstallApk !== false;
+    }
+  } catch (_) {}
+  return true;
+}
 
-  const directUrl = updateInfo.githubDownloadUrl || updateInfo.downloadUrl || 'https://github.com/caca1403/cine-pulse/releases/latest/download/cinepulse.apk';
-  const githubUrl = updateInfo.githubDownloadUrl || 'https://github.com/caca1403/cine-pulse/releases/latest/download/cinepulse.apk';
+function ensureUpdateModalStyles() {
+  if (document.getElementById('cp-update-center-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'cp-update-center-styles';
+  style.textContent = `
+    .cp-upd-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 999999;
+      background: rgba(6, 9, 14, 0.88);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .cp-upd-card {
+      width: min(470px, 100%);
+      max-height: calc(100vh - 36px);
+      overflow-y: auto;
+      background: #0d1018;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 22px;
+      padding: 24px 22px 20px;
+      color: #f8fafc;
+      box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72);
+    }
+    .cp-upd-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .cp-upd-platform-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(223, 255, 118, 0.12);
+      border: 1px solid rgba(223, 255, 118, 0.28);
+      color: #dfff76;
+      font-size: 11px;
+      font-weight: 750;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+    }
+    .cp-upd-close {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.04);
+      color: #94a3b8;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .cp-upd-title {
+      margin: 0 0 6px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .cp-upd-subtitle {
+      margin: 0 0 14px;
+      font-size: 13px;
+      color: #94a3b8;
+      line-height: 1.45;
+    }
+    .cp-upd-versions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .cp-upd-ver-pill {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 5px 10px;
+      border-radius: 9px;
+      background: #141925;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #cbd5e1;
+    }
+    .cp-upd-ver-pill.is-new {
+      background: rgba(16, 185, 129, 0.14);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #34d399;
+    }
+    .cp-upd-notes {
+      background: #111520;
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+    .cp-upd-notes-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+    }
+    .cp-upd-notes ul {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .cp-upd-notes li + li {
+      margin-top: 4px;
+    }
+    .cp-upd-perm-warn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 13px;
+      border-radius: 13px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      color: #fde68a;
+      font-size: 12px;
+      line-height: 1.4;
+      margin-bottom: 14px;
+    }
+    .cp-upd-perm-warn button {
+      padding: 7px 11px;
+      border-radius: 9px;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.18);
+      color: #fbbf24;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .cp-upd-progress {
+      padding: 12px 14px;
+      border-radius: 13px;
+      background: #131824;
+      border: 1px solid rgba(223, 255, 118, 0.22);
+      margin-bottom: 14px;
+    }
+    .cp-upd-progress-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #f1f5f9;
+      margin-bottom: 8px;
+    }
+    .cp-upd-progress-track {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .cp-upd-progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #a3e635, #dfff76);
+      transition: width 180ms ease;
+    }
+    .cp-upd-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cp-upd-btn-primary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 13px;
+      border: 0;
+      background: #dfff76;
+      color: #0b0e14;
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .cp-upd-btn-primary:disabled {
+      opacity: 0.6;
+      cursor: default;
+    }
+    .cp-upd-btn-secondary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      width: 100%;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+      font-size: 13px;
+      font-weight: 650;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .cp-upd-btn-ghost {
+      background: transparent;
+      border: 0;
+      color: #7c8798;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px;
+      cursor: pointer;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+/**
+ * Unified Sürüm & Güncelleme Merkezi Modal (Android APK + PC Desktop)
+ */
+export function showUpdateModal(updateInfo = {}, options = {}) {
+  const {
+    isUpToDate = false,
+    installed = null,
+    desktopMeta = null,
+    checkError = ''
+  } = options;
+
+  const existing = document.getElementById('cinepulse-update-modal');
+  if (existing) existing.remove();
+
+  ensureUpdateModalStyles();
+
+  const isAndroid = isNativeAndroidApp();
+  const isDesktop = isDesktopApp();
+  const platformLabel = isAndroid
+    ? 'Android APK'
+    : isDesktop
+      ? (desktopMeta?.platform === 'win32' ? 'Windows Masaüstü' : 'Linux Masaüstü')
+      : 'CinePulse Sürümü';
+
+  const currentVersion = installed?.version || CURRENT_APP_VERSION;
+  const targetVersion = updateInfo?.version || currentVersion;
+  const directApkUrl = updateInfo?.githubDownloadUrl || updateInfo?.downloadUrl || FALLBACK_APK_URL;
+  const releaseNotes = String(updateInfo?.releaseNotes || '').trim();
+
+  const notesHTML = releaseNotes
+    ? releaseNotes
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => `<li>${escapeText(line.replace(/^[•\-\*]\s*/, ''))}</li>`)
+      .join('')
+    : '<li>Performans iyileştirmeleri, yeni akış kaynakları ve kararlılık güncellemeleri.</li>';
 
   const modal = document.createElement('div');
   modal.id = 'cinepulse-update-modal';
-  modal.className = 'cinepulse-modal-overlay';
-  modal.style.cssText = `
-    position: fixed;
-    inset: 0;
-    z-index: 999999;
-    background: rgba(4, 7, 14, 0.85);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1.5rem;
-    animation: fadeInModal 0.25s ease-out;
-  `;
+  modal.className = 'cp-upd-overlay';
 
-  const notesHTML = (updateInfo.releaseNotes || 'Performans iyileştirmeleri ve hata düzeltmeleri.')
-    .split('\n')
-    .filter(Boolean)
-    .map(line => `<li style="margin-bottom: 0.45rem;">${escapeText(line.replace(/^[•\-\*]\s*/, ''))}</li>`)
-    .join('');
+  let canInstallApk = isAndroid ? readAndroidCanInstall() : true;
+  let desktopProgressUnsub = null;
+
+  const cleanup = () => {
+    try { desktopProgressUnsub?.(); } catch (_) {}
+    desktopProgressUnsub = null;
+    if (window.__cpActiveApkUpdateProgress === onProgressEvent) {
+      window.__cpActiveApkUpdateProgress = null;
+    }
+    if (window.__cpActiveUpdatePermRefresh === onPermRefresh) {
+      window.__cpActiveUpdatePermRefresh = null;
+    }
+    modal.remove();
+  };
 
   modal.innerHTML = `
-    <div class="cinepulse-update-card" style="
-      background: linear-gradient(145deg, rgba(19, 24, 38, 0.98), rgba(13, 17, 26, 0.98));
-      border: 1px solid rgba(245, 158, 11, 0.35);
-      border-radius: 24px;
-      padding: 2.2rem 2rem;
-      max-width: 460px;
-      width: 100%;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7), 0 0 35px rgba(245, 158, 11, 0.15);
-      position: relative;
-      text-align: center;
-      color: #fff;
-    ">
-      <!-- Glow Header Icon -->
-      <div style="
-        width: 64px;
-        height: 64px;
-        border-radius: 20px;
-        background: linear-gradient(135deg, rgba(245, 158, 11, 0.25), rgba(217, 119, 6, 0.1));
-        border: 1px solid rgba(245, 158, 11, 0.4);
-        margin: 0 auto 1.4rem;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: #f59e0b;
-        box-shadow: 0 0 20px rgba(245, 158, 11, 0.25);
-      ">
-        <i data-lucide="sparkles" style="width: 30px; height: 30px;"></i>
+    <div class="cp-upd-card" role="dialog" aria-modal="true" aria-labelledby="cp-upd-heading">
+      <div class="cp-upd-top">
+        <span class="cp-upd-platform-pill">
+          <i data-lucide="${isAndroid ? 'smartphone' : 'monitor'}" style="width:13px;height:13px;"></i>
+          <span>${escapeText(platformLabel)}</span>
+        </span>
+        <button type="button" class="cp-upd-close" id="btn-upd-close" aria-label="Kapat">
+          <i data-lucide="x" style="width:16px;height:16px;"></i>
+        </button>
       </div>
 
-      <div style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.85rem; border-radius: 9999px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.3); color: #fbbf24; font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.8rem;">
-        <span>YENİ GÜNCELLEME MEVCUT</span>
-      </div>
-
-      <h2 style="font-size: 1.45rem; font-weight: 800; margin: 0 0 0.5rem; letter-spacing: -0.02em;">
-        ${escapeText(updateInfo.title || `CinePulse v${updateInfo.version}`)}
+      <h2 class="cp-upd-title" id="cp-upd-heading">
+        ${checkError
+          ? 'Sürüm Kontrol Edilemedi'
+          : isUpToDate
+            ? 'CinePulse Güncel'
+            : escapeText(updateInfo?.title || `CinePulse v${targetVersion} Hazır`)}
       </h2>
 
-      <p style="font-size: 0.88rem; color: #94a3b8; margin: 0 0 1.2rem; line-height: 1.5;">
-        Daha akıcı oynatıcı ve yeni özellikler içeren resmi CinePulse güncellemesi hazır!
+      <p class="cp-upd-subtitle">
+        ${checkError
+          ? escapeText(checkError)
+          : isUpToDate
+            ? 'Şu anda en güncel sürümü kullanıyorsunuz. İsterseniz yeniden denetleyebilirsiniz.'
+            : isAndroid
+              ? 'Yeni sürüm uygulama içinden indirilir ve bittiğinde APK kurulum ekranı doğrudan açılır.'
+              : 'Yeni masaüstü kurulum paketi SHA-256 doğrulamasıyla indirilir ve kurucu başlatılır.'}
       </p>
 
-      <div style="
-        text-align: left;
-        background: rgba(0, 0, 0, 0.35);
-        border: 1px solid rgba(255, 255, 255, 0.07);
-        border-radius: 14px;
-        padding: 1rem 1.2rem;
-        margin-bottom: 1.3rem;
-        max-height: 140px;
-        overflow-y: auto;
-      ">
-        <div style="font-size: 0.76rem; font-weight: 700; color: #cbd5e1; text-transform: uppercase; margin-bottom: 0.5rem; letter-spacing: 0.04em;">
-          Yenilikler:
-        </div>
-        <ul style="margin: 0; padding-left: 1.1rem; font-size: 0.84rem; color: #94a3b8; line-height: 1.45;">
-          ${notesHTML}
-        </ul>
-      </div>
-
-      <!-- Action Buttons -->
-      <div style="display: flex; flex-direction: column; gap: 0.65rem;">
-        <a id="btn-update-download" href="${escapeText(directUrl)}" download="cinepulse.apk" target="_blank" rel="noopener noreferrer" style="
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 0.6rem;
-          background: linear-gradient(135deg, #f59e0b, #d97706);
-          color: #0b0f19;
-          font-weight: 800;
-          font-size: 0.95rem;
-          padding: 0.85rem 1.6rem;
-          border-radius: 9999px;
-          text-decoration: none;
-          box-shadow: 0 8px 24px rgba(245, 158, 11, 0.35);
-          transition: all 0.2s ease;
-        ">
-          <i data-lucide="download" style="width: 18px; height: 18px; stroke-width: 2.5;"></i>
-          <span>Hemen İndir (Güncel APK)</span>
-        </a>
-
-        <a id="btn-update-github" href="${escapeText(githubUrl)}" target="_blank" rel="noopener noreferrer" style="
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          gap: 0.5rem;
-          background: rgba(255, 255, 255, 0.06);
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          color: #cbd5e1;
-          font-weight: 600;
-          font-size: 0.84rem;
-          padding: 0.65rem 1.2rem;
-          border-radius: 9999px;
-          text-decoration: none;
-          transition: all 0.2s ease;
-        ">
-          <i data-lucide="external-link" style="width: 15px; height: 15px;"></i>
-          <span>GitHub APK (Yedek)</span>
-        </a>
-
-        ${!updateInfo.mandatory ? `
-          <button id="btn-update-later" type="button" style="
-            background: transparent;
-            border: none;
-            color: #64748b;
-            font-size: 0.84rem;
-            font-weight: 600;
-            padding: 0.4rem;
-            cursor: pointer;
-            transition: color 0.2s ease;
-          ">
-            Daha Sonra Hatırlat
-          </button>
+      <div class="cp-upd-versions">
+        <span class="cp-upd-ver-pill">Mevcut: v${escapeText(currentVersion)}</span>
+        ${!isUpToDate && !checkError ? `
+          <span class="cp-upd-ver-pill is-new">Yeni: v${escapeText(targetVersion)}</span>
         ` : ''}
       </div>
 
-      <div style="margin-top: 1rem; padding: 0.65rem 0.85rem; border-radius: 12px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.2); text-align: left; font-size: 0.76rem; color: #fde68a; line-height: 1.4;">
-        <div style="font-weight: 700; margin-bottom: 0.2rem; display: flex; align-items: center; gap: 0.35rem; color: #fbbf24;">
-          <i data-lucide="info" style="width: 13px; height: 13px;"></i>
-          <span>Otomatik Kurulum</span>
+      ${(!isUpToDate && !checkError) || releaseNotes ? `
+        <div class="cp-upd-notes">
+          <div class="cp-upd-notes-label">Sürüm Notları</div>
+          <ul>${notesHTML}</ul>
         </div>
-        İndirme bitince Android kurulum ekranı <strong>otomatik açılır</strong>; sadece "Yükle" demeniz yeterli. İndirme başarısız olursa hata bildirimi görürsünüz.
+      ` : ''}
+
+      <div class="cp-upd-perm-warn" id="cp-upd-apk-perm-warn" ${isAndroid && !isUpToDate && !canInstallApk ? '' : 'hidden'}>
+        <span>APK kurulumunu otomatik açmak için bilinmeyen kaynak yükleme izni gerekiyor.</span>
+        <button type="button" id="btn-upd-grant-install">İzni Aç</button>
+      </div>
+
+      <div class="cp-upd-progress" id="cp-upd-progress-wrap" hidden>
+        <div class="cp-upd-progress-head">
+          <span id="cp-upd-progress-status">Hazırlanıyor...</span>
+          <span id="cp-upd-progress-meta">%0</span>
+        </div>
+        <div class="cp-upd-progress-track">
+          <div class="cp-upd-progress-fill" id="cp-upd-progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="cp-upd-actions">
+        ${!isUpToDate && !checkError ? `
+          <button type="button" class="cp-upd-btn-primary" id="btn-update-download">
+            <i data-lucide="download" style="width:17px;height:17px;"></i>
+            <span>${isAndroid ? 'İndir ve Kur (APK)' : isDesktop ? 'İndir ve Kur (Masaüstü)' : 'Sürümü İndir'}</span>
+          </button>
+          <button type="button" class="cp-upd-btn-primary" id="btn-update-open-apk" hidden>
+            <i data-lucide="package-check" style="width:17px;height:17px;"></i>
+            <span>APK Kurulumunu Aç</span>
+          </button>
+          ${isDesktop ? `
+            <button type="button" class="cp-upd-btn-secondary" id="btn-update-release-page">
+              <i data-lucide="external-link" style="width:15px;height:15px;"></i>
+              <span>GitHub Sürüm Sayfasını Aç</span>
+            </button>
+          ` : `
+            <a class="cp-upd-btn-secondary" id="btn-update-github" href="${escapeText(directApkUrl)}" target="_blank" rel="noopener noreferrer">
+              <i data-lucide="external-link" style="width:15px;height:15px;"></i>
+              <span>Tarayıcı ile İndir (Yedek)</span>
+            </a>
+          `}
+          ${!updateInfo?.mandatory ? `
+            <button type="button" class="cp-upd-btn-ghost" id="btn-update-later">Daha Sonra Hatırlat</button>
+          ` : ''}
+        ` : `
+          <button type="button" class="cp-upd-btn-primary" id="btn-update-recheck">
+            <i data-lucide="refresh-cw" style="width:16px;height:16px;"></i>
+            <span>Yeniden Denetle</span>
+          </button>
+          ${isDesktop ? `
+            <button type="button" class="cp-upd-btn-secondary" id="btn-update-release-page">
+              <i data-lucide="external-link" style="width:15px;height:15px;"></i>
+              <span>GitHub Sürüm Sayfası</span>
+            </button>
+          ` : ''}
+        `}
       </div>
     </div>
   `;
@@ -203,77 +458,175 @@ export function showUpdateModal(updateInfo) {
   document.body.appendChild(modal);
   renderIcons(modal);
 
-  const laterBtn = modal.querySelector('#btn-update-later');
-  if (laterBtn) {
-    laterBtn.addEventListener('click', () => {
-      modal.remove();
-    });
+  const progressWrap = modal.querySelector('#cp-upd-progress-wrap');
+  const progressStatus = modal.querySelector('#cp-upd-progress-status');
+  const progressMeta = modal.querySelector('#cp-upd-progress-meta');
+  const progressFill = modal.querySelector('#cp-upd-progress-fill');
+  const downloadBtn = modal.querySelector('#btn-update-download');
+  const openApkBtn = modal.querySelector('#btn-update-open-apk');
+  const permWarn = modal.querySelector('#cp-upd-apk-perm-warn');
+
+  function applyProgress(raw) {
+    let p = raw;
+    if (typeof raw === 'string') {
+      try { p = JSON.parse(raw); } catch (_) { return; }
+    }
+    if (!p || !modal.isConnected) return;
+    if (progressWrap) progressWrap.hidden = false;
+    const pct = Math.max(0, Math.min(100, Number(p.percent) || 0));
+    if (progressFill) progressFill.style.width = `${pct}%`;
+    if (progressStatus) progressStatus.textContent = p.message || 'İndiriliyor...';
+    if (progressMeta) {
+      progressMeta.textContent = Number(p.totalBytes) > 0
+        ? `${formatMb(p.downloadedBytes)} / ${formatMb(p.totalBytes)} · %${pct}`
+        : `%${pct}`;
+    }
+
+    if (p.status === 'ready' || p.status === 'needs-permission') {
+      if (isAndroid && openApkBtn) {
+        openApkBtn.hidden = false;
+      }
+      if (downloadBtn) {
+        downloadBtn.disabled = false;
+        downloadBtn.hidden = isAndroid;
+      }
+    } else if (p.status === 'error') {
+      if (downloadBtn) downloadBtn.disabled = false;
+    }
   }
 
-  const triggerDownload = (targetUrl) => {
-    showToast('APK indirmesi başlatılıyor...', 'info');
-    if (isNativeAndroidApp()) {
-      // downloadApkYeni: "OK:<id>" | "ERR:<mesaj>" döner. Eski köprülerdeki
-      // void muadili downloadApk hâlâ çalışır; sonuç gelmezse sessiz geçilir.
+  function onProgressEvent(payload) {
+    applyProgress(payload);
+  }
+
+  function onPermRefresh() {
+    if (!isAndroid || !modal.isConnected) return;
+    canInstallApk = readAndroidCanInstall();
+    if (permWarn) permWarn.hidden = isUpToDate || canInstallApk;
+  }
+
+  window.__cpActiveApkUpdateProgress = onProgressEvent;
+  if (!window.__cpApkUpdateProgressBound) {
+    window.__cpApkUpdateProgressBound = true;
+    window.__cpApkUpdateProgress = (payload) => {
+      try { window.__cpActiveApkUpdateProgress?.(payload); } catch (_) {}
+    };
+  }
+
+  window.__cpActiveUpdatePermRefresh = onPermRefresh;
+  if (!window.__cpPermBridgeBound) {
+    window.__cpPermBridgeBound = true;
+    window.__cpPermissionsChanged = () => {
+      try { window.__cpActivePermListener?.(); } catch (_) {}
+      try { window.__cpActiveUpdatePermRefresh?.(); } catch (_) {}
+    };
+  } else {
+    const prevChanged = window.__cpPermissionsChanged;
+    window.__cpPermissionsChanged = () => {
+      try { prevChanged?.(); } catch (_) {}
+      try { window.__cpActiveUpdatePermRefresh?.(); } catch (_) {}
+    };
+  }
+
+  if (isDesktop && typeof window.CinePulseDesktop?.onUpdateProgress === 'function') {
+    desktopProgressUnsub = window.CinePulseDesktop.onUpdateProgress(onProgressEvent);
+  }
+
+  modal.querySelector('#btn-upd-close')?.addEventListener('click', cleanup);
+  modal.querySelector('#btn-update-later')?.addEventListener('click', cleanup);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal && !updateInfo?.mandatory) cleanup();
+  });
+
+  modal.querySelector('#btn-upd-grant-install')?.addEventListener('click', () => {
+    try { window.CinePulseNative?.requestInstallPermission?.(); } catch (_) {}
+  });
+
+  openApkBtn?.addEventListener('click', () => {
+    const opened = window.CinePulseNative?.openPendingApkInstall?.();
+    if (!opened) {
+      showToast('Kurulum izni onaylandıktan sonra tekrar dokunun.', 'info');
+    }
+  });
+
+  modal.querySelector('#btn-update-release-page')?.addEventListener('click', () => {
+    try { window.CinePulseDesktop?.openReleasePage?.(); } catch (_) {}
+  });
+
+  modal.querySelector('#btn-update-recheck')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    cleanup();
+    await checkForAppUpdates({ manual: true });
+  });
+
+  downloadBtn?.addEventListener('click', async () => {
+    if (isAndroid) {
+      downloadBtn.disabled = true;
+      applyProgress({ status: 'downloading', percent: 2, downloadedBytes: 0, totalBytes: 0, message: 'APK indiriliyor...' });
       if (window.CinePulseNative?.downloadApkYeni || window.CinePulseNative?.downloadApk) {
         try {
-          const sonuc = window.CinePulseNative.downloadApkYeni
-            ? window.CinePulseNative.downloadApkYeni(targetUrl, 'cinepulse.apk')
-            : window.CinePulseNative.downloadApk(targetUrl);
-          if (typeof sonuc === 'string' && sonuc.startsWith('ERR:')) {
-            throw new Error(sonuc.slice(4) || 'bilinmeyen indirme hatası');
+          const res = window.CinePulseNative.downloadApkYeni
+            ? window.CinePulseNative.downloadApkYeni(directApkUrl, 'cinepulse.apk')
+            : window.CinePulseNative.downloadApk(directApkUrl);
+          if (typeof res === 'string' && res.startsWith('ERR:')) {
+            throw new Error(res.slice(4) || 'APK indirilemedi');
           }
-          showToast('İndirme başladı; bitince Android kurulum ekranı otomatik açılır.', 'success');
-          modal.remove();
+          showToast('APK indiriliyor; tamamlanınca kurulum açılır.', 'info');
           return;
-        } catch (hata) {
-          console.warn('[appUpdater] native APK indirme başarısız:', hata?.message || hata);
+        } catch (err) {
+          applyProgress({ status: 'error', percent: 0, downloadedBytes: 0, totalBytes: 0, message: err?.message || 'İndirme başarısız.' });
+          showToast(err?.message || 'APK indirilemedi.', 'error');
+          return;
         }
       }
-      // Native yol açılamadı: tarayıcıyı sistem tarafında açmayı dene.
-      try {
-        const opened = window.open(targetUrl, '_system');
-        if (!opened) {
-          window.location.href = targetUrl;
-        }
-      } catch (_) {
-        window.location.href = targetUrl;
-      }
-    } else {
-      window.location.assign(targetUrl);
+      window.open(directApkUrl, '_system');
+      return;
     }
-    setTimeout(() => {
-      try { modal.remove(); } catch (_) {}
-    }, 2000);
-  };
 
-  const downloadBtn = modal.querySelector('#btn-update-download');
-  if (downloadBtn) {
-    downloadBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      triggerDownload(directUrl);
-    });
-  }
-
-  const githubBtn = modal.querySelector('#btn-update-github');
-  if (githubBtn) {
-    githubBtn.addEventListener('click', (e) => {
-      if (isNativeAndroidApp()) {
-        e.preventDefault();
-        triggerDownload(githubUrl);
+    if (isDesktop && window.CinePulseDesktop?.downloadAndInstallUpdate) {
+      if (!desktopMeta?.platformUrl || !desktopMeta?.expectedSha) {
+        showToast('Bu sürüm için otomatik masaüstü kurulum paketi tanımlı değil; sürüm sayfasını açabilirsiniz.', 'info');
+        return;
       }
-    });
-  }
-}
+      downloadBtn.disabled = true;
+      applyProgress({ status: 'downloading', percent: 2, downloadedBytes: 0, totalBytes: 0, message: 'Kurulum paketi indiriliyor...' });
+      const res = await window.CinePulseDesktop.downloadAndInstallUpdate({
+        url: desktopMeta.platformUrl,
+        expectedSha: desktopMeta.expectedSha,
+        version: targetVersion
+      });
+      if (!res?.ok) {
+        applyProgress({ status: 'error', percent: 0, downloadedBytes: 0, totalBytes: 0, message: res?.error || 'Kurulum başarısız.' });
+        showToast(res?.error || 'Güncelleme indirilemedi.', 'error');
+        return;
+      }
+      if (res.state === 'installing') {
+        showToast('Kurulum başlatılıyor...', 'success');
+      } else {
+        showToast('Güncelleme paketi indirildi.', 'success');
+        cleanup();
+      }
+      return;
+    }
 
-function escapeText(str = '') {
-  return String(str).replace(/[&<>'"]/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
-  }[c]));
+    window.location.assign(directApkUrl);
+  });
+
+  modal.querySelector('#btn-update-github')?.addEventListener('click', (e) => {
+    if (isAndroid) {
+      e.preventDefault();
+      try {
+        window.open(directApkUrl, '_system');
+      } catch (_) {
+        window.location.href = directApkUrl;
+      }
+    }
+  });
 }
 
 /**
- * Fetches latest version and prompts if update available
+ * Fetches latest version and opens the Update Center modal when needed
  */
 export async function checkForAppUpdates({ manual = false } = {}) {
   if (updateCheckPromise) return updateCheckPromise;
@@ -287,7 +640,40 @@ export async function checkForAppUpdates({ manual = false } = {}) {
 
 async function performUpdateCheck({ manual }) {
   try {
-    // Read the current manifest from the production app host with a cache buster.
+    if (isDesktopApp() && window.CinePulseDesktop?.fetchUpdateManifest) {
+      const res = await window.CinePulseDesktop.fetchUpdateManifest();
+      if (!res?.ok || !res.manifest) {
+        if (manual) {
+          showUpdateModal({}, {
+            isUpToDate: true,
+            installed: res?.installed || { version: CURRENT_APP_VERSION, versionCode: CURRENT_VERSION_CODE },
+            desktopMeta: { platform: res?.platform || 'win32' },
+            checkError: res?.error || 'Güncelleme sunucusuna şu anda ulaşılamıyor.'
+          });
+        }
+        return null;
+      }
+      lastSuccessfulUpdateCheck = Date.now();
+      const desktopMeta = {
+        platform: res.platform,
+        isAppImage: res.isAppImage,
+        platformUrl: res.platformUrl,
+        expectedSha: res.expectedSha
+      };
+      if (res.updateAvailable) {
+        if (manual) {
+          showUpdateModal(res.manifest, { isUpToDate: false, installed: res.installed, desktopMeta });
+        } else {
+          showToast(`Yeni masaüstü sürümü hazır: v${res.manifest.version}`, 'info');
+        }
+        return res.manifest;
+      }
+      if (manual) {
+        showUpdateModal(res.manifest, { isUpToDate: true, installed: res.installed, desktopMeta });
+      }
+      return null;
+    }
+
     const res = await fetch(`${REMOTE_VERSION_URL}?_t=${Date.now()}`, {
       signal: AbortSignal.timeout(6000),
       cache: 'no-store'
@@ -299,15 +685,21 @@ async function performUpdateCheck({ manual }) {
 
     const installed = await installedAppVersion();
     if (shouldOfferUpdate(data, installed)) {
-      showUpdateModal(data);
+      showUpdateModal(data, { isUpToDate: false, installed });
       return data;
-    } else if (manual) {
-      showToast(`✓ CinePulse güncel (v${installed.version})`, 'success');
-      return null;
     }
+    if (manual) {
+      showUpdateModal(data, { isUpToDate: true, installed });
+    }
+    return null;
   } catch (err) {
     if (manual) {
-      showToast('Güncelleme sunucusuna erişilemedi.', 'error');
+      const installed = await installedAppVersion();
+      showUpdateModal({}, {
+        isUpToDate: true,
+        installed,
+        checkError: 'Güncelleme sunucusuna erişilemedi. İnternet bağlantınızı kontrol edin.'
+      });
     }
     return null;
   }
@@ -336,10 +728,8 @@ export function initAppUpdater() {
     }
   };
 
-  // Delay the first request slightly, then retry transient launch/network failures.
   retryTimer = window.setTimeout(runCheck, 2500);
 
-  // A warm Android WebView may resume without reloading the JavaScript bundle.
   try {
     App.addListener('appStateChange', ({ isActive }) => {
       if (!isActive) return;

@@ -2,7 +2,7 @@
    CinePulse Studio - Platform Bridge (Web & APK Ortak Köprüsü)
    ========================================================================== */
 
-import { showToast } from '../../components/Toast.js';
+import { showToast } from '../../components/ui/Toast.js';
 
 /**
  * Native Android APK (Capacitor) ortamında çalışıp çalışmadığını belirler.
@@ -123,30 +123,11 @@ export async function initPlatformBridge() {
  * Uygulama güncellemelerini platforma göre yöneten köprü fonksiyonu.
  */
 export async function checkForAppUpdates(options = { manual: false }) {
-  if (isNativeAndroidApp()) {
+  if (isNativeAndroidApp() || isDesktopApp()) {
     const { checkForAppUpdates: checkNative } = await import('../kabuk/appUpdater.js');
     return checkNative(options);
-  } else if (isDesktopApp()) {
-    try {
-      const bridge = typeof window !== 'undefined' ? window.CinePulseDesktop : null;
-      if (bridge && typeof bridge.checkDesktopUpdate === 'function') {
-        const manual = options.manual === true;
-        const res = await bridge.checkDesktopUpdate(manual);
-        if (res && res.state === 'up-to-date' && manual) {
-          showToast('CinePulse Desktop güncel.', 'info');
-        }
-        // Arka planki kontrol yeni sürümü buldu: kullanıcıyı kesmeden bildir.
-        // (Eski davranış her açılışta modal pencere açıyordu.)
-        if (res && res.state === 'available') {
-          showToast(`CinePulse ${res.version} yayında — güncellemek için menüden "Güncelleme kontrol et".`, 'info');
-        }
-        return res;
-      }
-    } catch (_) {}
-    if (options.manual === true) showToast('CinePulse Desktop güncel.', 'info');
-  } else {
-    showToast('CinePulse Web sürümü her zaman günceldir!', 'info');
   }
+  showToast('CinePulse Web sürümü her zaman günceldir!', 'info');
 }
 
 /**

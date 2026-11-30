@@ -33,7 +33,7 @@ final class NativeMediaGateway extends NanoHTTPD {
 
     private Response reply(Response response) {
         response.addHeader("Access-Control-Allow-Origin", "https://localhost");
-        response.addHeader("Access-Control-Allow-Headers", "Content-Type,Range,Accept,Accept-Language,X-Requested-With,X-Hdf-Nonce,X-Proxy-Cookie,X-Proxy-Referer,Cf-Control,Language,Site,Device");
+        response.addHeader("Access-Control-Allow-Headers", "Content-Type,Range,Accept,Accept-Language,X-Requested-With,X-Hdf-Nonce,X-Proxy-Cookie,X-Proxy-Referer,Cf-Control,Language,Site,Device,User-Profile,User-Session");
         response.addHeader("Access-Control-Allow-Methods", "GET,HEAD,POST,OPTIONS");
         response.addHeader("Access-Control-Expose-Headers", "Content-Length,Content-Range,Accept-Ranges,X-Upstream-URL");
         response.addHeader("Cache-Control", "no-store");
@@ -161,19 +161,49 @@ final class NativeMediaGateway extends NanoHTTPD {
             if (range != null && !range.trim().equalsIgnoreCase("bytes=0-")) {
                 headers.put("Range", range);
             }
-            headers.putIfAbsent("User-Agent", session.getHeaders().getOrDefault("user-agent", "Mozilla/5.0"));
+            String existingUa = headers.get("User-Agent");
+            if (existingUa == null || existingUa.isEmpty() || existingUa.contains("; wv)")) {
+                String reqUa = session.getHeaders().get("user-agent");
+                String fallbackUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+                headers.put("User-Agent", (reqUa != null && !reqUa.isEmpty() && !reqUa.contains("; wv)")) ? reqUa : fallbackUa);
+            }
             headers.putIfAbsent("Accept", session.getHeaders().getOrDefault("accept", "*/*"));
             byte[] body = null;
             if (session.getMethod() == Method.POST) {
+                Map<String, List<String>> queryParams = new HashMap<>();
+                for (Map.Entry<String, List<String>> qe : session.getParameters().entrySet()) {
+                    queryParams.put(qe.getKey(), new ArrayList<>(qe.getValue()));
+                }
                 Map<String, String> files = new HashMap<>(); session.parseBody(files);
-                body = files.getOrDefault("postData", "").getBytes(StandardCharsets.UTF_8);
                 headers.put("Content-Type", session.getHeaders().getOrDefault("content-type", "application/x-www-form-urlencoded"));
                 headers.put("X-Requested-With", "XMLHttpRequest");
-                if (body.length == 0 && !params.isEmpty()) {
+                String postData = files.get("postData");
+                if (postData != null && !postData.isEmpty()) {
+                    body = postData.getBytes(StandardCharsets.UTF_8);
+                } else {
+                    Set<String> metaKeys = new HashSet<>(Arrays.asList("url", "ref", "headers", "path", "ua", "origin"));
                     List<String> pairs = new ArrayList<>();
-                    for (Map.Entry<String, String> e : params.entrySet()) if (!e.getKey().equals("url") && !e.getKey().equals("ref")) pairs.add(enc(e.getKey()) + "=" + enc(e.getValue()));
+                    for (Map.Entry<String, List<String>> fe : session.getParameters().entrySet()) {
+                        String fk = fe.getKey();
+                        if (metaKeys.contains(fk)) continue;
+                        List<String> allVals = fe.getValue();
+                        List<String> qVals = queryParams.get(fk);
+                        int skip = qVals != null ? qVals.size() : 0;
+                        if (allVals != null) {
+                            for (int vi = skip; vi < allVals.size(); vi++) {
+                                pairs.add(enc(fk) + "=" + enc(allVals.get(vi)));
+                            }
+                        }
+                    }
                     body = String.join("&", pairs).getBytes(StandardCharsets.UTF_8);
                 }
+            }
+            String spSeed = headers.remove("X-Cp-Sp-Seed");
+            if (spSeed != null && !spSeed.trim().isEmpty()) {
+                spSeed = spSeed.trim();
+                headers.remove("X-Sp");
+            } else {
+                spSeed = null;
             }
             List<String> adayHedefler = new ArrayList<>();
             adayHedefler.add(target);
@@ -184,7 +214,13 @@ final class NativeMediaGateway extends NanoHTTPD {
             for (int adayNo = 0; adayNo < adayHedefler.size(); adayNo++) {
                 String aday = adayHedefler.get(adayNo);
                 boolean sonAday = adayNo == adayHedefler.size() - 1;
-                HttpURLConnection deneme = connect(aday, session.getMethod().name(), headers, body);
+                Map<String, String> reqHeaders = headers;
+                if (spSeed != null && isManifestUrl(aday)) {
+                    reqHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                    reqHeaders.putAll(headers);
+                    reqHeaders.put("X-Sp", mintFastplayXSp(spSeed));
+                }
+                HttpURLConnection deneme = connect(aday, session.getMethod().name(), reqHeaders, body);
                 int denemeDurum = deneme.getResponseCode();
                 String denemeMime = deneme.getContentType();
                 if (denemeDurum < 500 || sonAday) {
@@ -221,7 +257,13 @@ final class NativeMediaGateway extends NanoHTTPD {
             if (playlistProxy && status >= 200 && status < 300 && isPlaylist) {
                 String text;
                 try (InputStream in = stream) { text = new String(readLimited(in, MAX_PLAYLIST_BYTES), StandardCharsets.UTF_8); }
-                text = MediaPlaylist.rewrite(text, conn.getURL().toString(), origin(), ref, new JSONObject(headers).toString());
+                Map<String, String> childHeaders = headers;
+                if (spSeed != null) {
+                    childHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                    childHeaders.putAll(headers);
+                    childHeaders.put("X-Cp-Sp-Seed", spSeed);
+                }
+                text = MediaPlaylist.rewrite(text, conn.getURL().toString(), origin(), ref, new JSONObject(childHeaders).toString());
                 response = newFixedLengthResponse(code, "application/vnd.apple.mpegurl", text);
             } else {
                 long length = conn.getContentLengthLong();
@@ -235,6 +277,28 @@ final class NativeMediaGateway extends NanoHTTPD {
         } catch (Exception error) {
             return reply(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json", "{\"success\":false,\"error\":\"native-upstream-failed\"}"));
         }
+    }
+
+    private static boolean isManifestUrl(String url) {
+        try {
+            String path = new URL(url).getPath();
+            return path != null && path.contains("/manifests/");
+        } catch (Exception ignored) {
+            return url != null && url.contains("/manifests/");
+        }
+    }
+
+    private static String mintFastplayXSp(String spSeed) {
+        long n = System.currentTimeMillis() / 1000L;
+        long randVal = (long) (2176782336.0 * Math.random());
+        String r = Long.toString(randVal, 36);
+        String str = spSeed + "|" + n + "|" + r;
+        int t = 0x811c9dc5;
+        for (int i = 0; i < str.length(); i++) {
+            t ^= (str.charAt(i) & 0xff);
+            t *= 0x01000193;
+        }
+        return n + "." + r + "." + Integer.toHexString(t);
     }
 
     private HttpURLConnection connect(String target, String method, Map<String, String> headers, byte[] body) throws Exception {

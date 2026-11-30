@@ -39,13 +39,23 @@ final class NativePageResolver {
     }
 
     interface SnapshotListener {
-        void onSnapshot(String href, String html, String text);
+        void onSnapshot(String href, String html, String text, String knAdres);
     }
 
     private static final String READ_JS =
         "(function(){try{return {href:String(location.href||''),"
             + "html:(document.documentElement?document.documentElement.outerHTML:''),"
-            + "text:(document.body?document.body.innerText:'')};}catch(e){return null;}})()";
+            + "text:(document.body?document.body.innerText:''),"
+            + "knAdres:(typeof window.knAdres==='string'?window.knAdres:'')};}catch(e){return null;}})()";
+
+    private static final String READ_IN_PAGE_FETCH_JS =
+        "(function(){try{if(!window.__cpInPageFetchDone)return null;"
+            + "var r=window.__cpInPageFetchRes||{ok:false,status:0,text:''};"
+            + "return {done:true,ok:!!r.ok,status:Number(r.status||0),text:String(r.text||'')};}"
+            + "catch(e){return {done:true,ok:false,status:0,text:''};}})()";
+
+    private static final String READ_KN_ADRES_JS =
+        "(function(){try{return typeof window.knAdres==='string'?window.knAdres:'';}catch(e){return '';}})()";
 
     /**
      * Otomatik-baslatma cikisi (olculen 2026-10-18, cihaz): bolum sayfalarinda
@@ -67,11 +77,12 @@ final class NativePageResolver {
             + "for(var i=0;i<els.length&&n<8;i++){var el=els[i];"
             + "var t=((el.innerText||el.value||'')+'').trim().toLowerCase();"
             + "if(t.length>0&&t.length<42&&/^(onayla|onay|do\\u011frula|dogrula|oynat|dene|sunucu\\s?\\d*)$/.test(t)){el.click();n++;}}"
-            + "var sels=document.querySelectorAll('[onclick*=startPlayer],[aria-label*=Oynat],[aria-label*=ynat],[class*=play-btn],[class*=playButton],[class*=play_btn],#playBtn,.play-button,#play,[data-dil=\"0\"]');for(var i=0;i<sels.length&&n<8;i++){sels[i].click();n++;}}"
+            + "var sels=document.querySelectorAll('[onclick*=startPlayer],[aria-label*=Oynat],[aria-label*=ynat],[class*=play-btn],[class*=playButton],[class*=play_btn],#playBtn,.play-button,#play,[data-dil=\"0\"]');for(var i=0;i<sels.length&&n<8;i++){sels[i].click();n++;}"
             + "var w=null;var f=document.querySelector('.cf-turnstile iframe,iframe[src*=\"challenges.cloudflare.com\"]');"
             + "if(f){var b=f.getBoundingClientRect();if(b.width>0&&b.height>0)w={x:b.left+b.width/2,y:b.top+b.height/2};}"
             + "return JSON.stringify({n:n,w:w});}catch(e){return '{\"n\":-1,\"w\":null}'}})()";
 
+    private static final String CLEAN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private final MainActivity activity;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -92,6 +103,11 @@ final class NativePageResolver {
 
     void resolve(final String id, final String url, final int timeoutMs, final boolean media,
                  final String userAgent, final String referer, final Callback callback) {
+        resolve(id, url, timeoutMs, media, userAgent, referer, "", callback);
+    }
+
+    void resolve(final String id, final String url, final int timeoutMs, final boolean media,
+                 final String userAgent, final String referer, final String headersJson, final Callback callback) {
         final long queuedDeadline = System.currentTimeMillis() + (timeoutMs <= 0 ? 20000 : timeoutMs);
         main.post(() -> {
             jobs.add(() -> {
@@ -101,7 +117,7 @@ final class NativePageResolver {
                 };
                 final long remaining = queuedDeadline - System.currentTimeMillis();
                 if (remaining < 1000) { done.onResult(id, errorJson(new IllegalStateException("resolver-queue-timeout"))); return; }
-                try { start(id, url, (int) remaining, media, userAgent, referer, done); }
+                try { start(id, url, (int) remaining, media, userAgent, referer, headersJson, done); }
                 catch (Throwable error) { done.onResult(id, errorJson(error)); }
             });
             drain();
@@ -113,7 +129,7 @@ final class NativePageResolver {
         busy = true; jobs.remove().run();
     }
 
-    private void start(final String id, final String url, final int timeoutMs, final boolean media, final String userAgent, final String referer, final Callback callback) {
+    private void start(final String id, final String url, final int timeoutMs, final boolean media, final String userAgent, final String referer, final String headersJson, final Callback callback) {
         finish();
         final List<JSONObject> mediaRequests = Collections.synchronizedList(new ArrayList<JSONObject>());
 
@@ -121,7 +137,7 @@ final class NativePageResolver {
         view.setTag(id);
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
-        if (userAgent != null && !userAgent.isEmpty()) settings.setUserAgentString(userAgent);
+        settings.setUserAgentString((userAgent != null && !userAgent.isEmpty()) ? userAgent : CLEAN_UA);
         settings.setDomStorageEnabled(true);
         settings.setLoadWithOverviewMode(false);
         settings.setUseWideViewPort(false);
@@ -171,8 +187,9 @@ final class NativePageResolver {
                         }
                     }
                 } catch (Throwable ignored) {}
-                if (candidate.matches("(?i).*\\.(m3u8|mp4|mpd|mkv|webm)([?#].*)?$")
-                    && !candidate.matches("(?i).*(/ads?/|preroll|vast|doubleclick).*")) {
+                if ((candidate.matches("(?i).*\\.(m3u8|mp4|mpd|mkv|webm)([?#].*)?$")
+                        || candidate.matches("(?i).*(/master\\.txt|/txt/master|/playlist\\.txt)([?#].*)?$"))
+                    && !candidate.matches("(?i).*(/ads?/|preroll|vast|doubleclick|videosample).*")) {
                     try {
                         JSONObject item = new JSONObject(); item.put("url", candidate);
                         item.put("headers", new JSONObject(request.getRequestHeaders()));
@@ -189,24 +206,201 @@ final class NativePageResolver {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
                 return false;
             }
+
+            @Override
+            public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
+                android.util.Log.w("NativePageResolver", "WebView renderer gone; cleaning up safely");
+                close();
+                return true;
+            }
         });
 
         final long deadline = System.currentTimeMillis() + timeoutMs;
-        final long yukT0 = deadline - timeoutMs;
+
+        final Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8");
+        // Gömülü oynatıcılar üst-seviye yüklemeyi Referer'suz bloklar/boşlar
+        // (ölçüldü 2026-10-18: sn.dplayer74.site boş sayfa) — ana belge isteğine eklenir.
+        if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
+        if (headersJson != null && !headersJson.isEmpty()) {
+            try {
+                JSONObject extra = new JSONObject(headersJson);
+                java.util.Iterator<String> keys = extra.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String lk = k.toLowerCase(java.util.Locale.ROOT);
+                    if ("host".equals(lk) || "cookie".equals(lk) || "user-agent".equals(lk)
+                        || "referer".equals(lk) || "content-length".equals(lk)) continue;
+                    String v = extra.optString(k, "");
+                    if (!v.isEmpty()) headers.put(k, v);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        final String originRoot = buildOriginRoot(url);
+        final boolean startInPageFetch = originRoot != null && isEmbedOriginFetchTarget(url);
 
         pollTask = new Runnable() {
+            private long yukT0 = deadline - timeoutMs;
             private int nudges = 0;
             private long sonNudge = 0;
             private int sonMedyaAdet = 0;
             private long sonMedyaT = 0;
+            private boolean inPageFetchMode = startInPageFetch;
+            private boolean fetchStarted = false;
+            private long fetchStartMs = 0;
+            private boolean waitingKn = false;
+            private long knStartMs = 0;
+            private String knHtml = "";
+
+            private void triggerFallback() {
+                inPageFetchMode = false;
+                fetchStarted = false;
+                waitingKn = false;
+                knHtml = "";
+                if (System.currentTimeMillis() >= deadline) {
+                    deliver(id, url, "", "", "", true, mediaRequests, requestLog, callback);
+                    return;
+                }
+                yukT0 = System.currentTimeMillis();
+                nudges = 0;
+                sonNudge = 0;
+                sonMedyaAdet = mediaRequests.size();
+                sonMedyaT = 0;
+                try {
+                    view.loadUrl(url, headers);
+                } catch (Throwable error) {
+                    deliver(id, url, "", "", "", true, mediaRequests, requestLog, callback);
+                    return;
+                }
+                main.postDelayed(pollTask, 900);
+            }
 
             @Override
             public void run() {
+                if (webView != view) return;
+                long nowMs = System.currentTimeMillis();
+
+                if (inPageFetchMode) {
+                    if (waitingKn) {
+                        try {
+                            view.evaluateJavascript(READ_KN_ADRES_JS, raw -> {
+                                if (webView != view) return;
+                                String knAdres = decodeJsString(raw);
+                                if (isHttpUrl(knAdres)) {
+                                    addKnAdresMedia(knAdres, mediaRequests);
+                                    String finalHtml = prependKnMeta(knHtml, knAdres);
+                                    deliver(id, url, url, finalHtml, finalHtml, false, mediaRequests, requestLog, callback);
+                                    return;
+                                }
+                                long tNow = System.currentTimeMillis();
+                                if (tNow - knStartMs >= 3500 || tNow >= deadline) {
+                                    deliver(id, url, url, knHtml, knHtml, false, mediaRequests, requestLog, callback);
+                                    return;
+                                }
+                                main.postDelayed(pollTask, 200);
+                            });
+                        } catch (Throwable error) {
+                            deliver(id, url, url, knHtml, knHtml, false, mediaRequests, requestLog, callback);
+                        }
+                        return;
+                    }
+
+                    if (fetchStarted) {
+                        try {
+                            view.evaluateJavascript(READ_IN_PAGE_FETCH_JS, raw -> {
+                                if (webView != view) return;
+                                long tNow = System.currentTimeMillis();
+                                if (raw != null && raw.length() > 2 && raw.charAt(0) == '{') {
+                                    try {
+                                        JSONObject res = new JSONObject(raw);
+                                        if (res.optBoolean("done", false)) {
+                                            boolean ok = res.optBoolean("ok", false);
+                                            String fetchedText = res.optString("text", "");
+                                            if (ok && !fetchedText.isEmpty()
+                                                && !isChallenge(fetchedText)
+                                                && !isHardBlock(fetchedText)
+                                                && !"access denied".equalsIgnoreCase(fetchedText.trim())) {
+                                                if (fetchedText.contains("window.knKapi")) {
+                                                    waitingKn = true;
+                                                    knStartMs = System.currentTimeMillis();
+                                                    knHtml = fetchedText;
+                                                    String writeJs = "window.knAdres=undefined;document.open();document.write("
+                                                        + JSONObject.quote(fetchedText) + ");document.close();";
+                                                    view.evaluateJavascript(writeJs, null);
+                                                    main.postDelayed(pollTask, 200);
+                                                    return;
+                                                }
+                                                deliver(id, url, url, fetchedText, fetchedText, false, mediaRequests, requestLog, callback);
+                                                return;
+                                            }
+                                            triggerFallback();
+                                            return;
+                                        }
+                                    } catch (Throwable ignored) {
+                                        triggerFallback();
+                                        return;
+                                    }
+                                }
+                                if (tNow - fetchStartMs >= 9000 || tNow >= deadline) {
+                                    triggerFallback();
+                                    return;
+                                }
+                                main.postDelayed(pollTask, 250);
+                            });
+                        } catch (Throwable error) {
+                            triggerFallback();
+                        }
+                        return;
+                    }
+
+                    readSnapshot(view, new SnapshotListener() {
+                        @Override
+                        public void onSnapshot(String href, String html, String text, String knAdres) {
+                            if (webView != view) return;
+                            long tNow = System.currentTimeMillis();
+                            long elapsed = tNow - yukT0;
+                            if (tNow >= deadline) {
+                                deliver(id, url, href, html, text, true, mediaRequests, requestLog, callback);
+                                return;
+                            }
+                            if (elapsed > 1200) {
+                                if (isHardBlock(html)) {
+                                    triggerFallback();
+                                    return;
+                                }
+                                if (!isChallenge(html) || elapsed > 4000) {
+                                    fetchStarted = true;
+                                    fetchStartMs = System.currentTimeMillis();
+                                    String fetchJs =
+                                        "window.__cpInPageFetchDone=false;window.__cpInPageFetchRes=null;"
+                                            + "(async function(){try{var c=new AbortController();"
+                                            + "var t=setTimeout(function(){c.abort();},7000);"
+                                            + "var r=await fetch(" + JSONObject.quote(url) + ",{credentials:'include',"
+                                            + "headers:{Accept:'text/html,application/xhtml+xml,*/*'},signal:c.signal});"
+                                            + "clearTimeout(t);var tx=await r.text();"
+                                            + "window.__cpInPageFetchRes={ok:r.ok,status:r.status,text:tx};}"
+                                            + "catch(e){window.__cpInPageFetchRes={ok:false,status:0,text:''};}"
+                                            + "finally{window.__cpInPageFetchDone=true;}})();";
+                                    try {
+                                        view.evaluateJavascript(fetchJs, null);
+                                        main.postDelayed(pollTask, 250);
+                                    } catch (Throwable error) {
+                                        triggerFallback();
+                                    }
+                                    return;
+                                }
+                            }
+                            main.postDelayed(pollTask, 400);
+                        }
+                    });
+                    return;
+                }
+
                 // 3.5 sn sonra ve en fazla 3 kez: oynatici/Onay dugmelerini tikla,
                 // CF Turnstile varsa gercek dokunus gonder (media isteklerini baslatir).
-                long nowMs = System.currentTimeMillis();
                 if (mediaRequests.size() != sonMedyaAdet) { sonMedyaAdet = mediaRequests.size(); sonMedyaT = nowMs; }
-                if (nudges < 3 && nowMs - yukT0 > 3500 && nowMs - sonNudge > 4000) {
+                if (nudges < 3 && nowMs - yukT0 > 2500 && nowMs - sonNudge > 3000) {
                     nudges++; sonNudge = nowMs;
                     try {
                         view.evaluateJavascript(NUDGE_JS, raw -> {
@@ -221,37 +415,62 @@ final class NativePageResolver {
                 }
                 readSnapshot(view, new SnapshotListener() {
                     @Override
-                    public void onSnapshot(String href, String html, String text) {
+                    public void onSnapshot(String href, String html, String text, String knAdres) {
                         if (webView != view) return;
-                        boolean ready = html != null && html.length() > 1500 && !isChallenge(html);
+                        String trimmedText = text == null ? "" : text.trim();
+                        boolean isJsonBody = trimmedText.length() > 2
+                            && (trimmedText.startsWith("{") || trimmedText.startsWith("["));
+                        boolean ready = html != null && (html.length() > 1500 || isJsonBody) && !isChallenge(html);
+                        String deliverHtml = html;
+                        if (isHttpUrl(knAdres)) {
+                            addKnAdresMedia(knAdres, mediaRequests);
+                            deliverHtml = prependKnMeta(html, knAdres);
+                        }
                         // PREROLL tuzağı (ölçülen 2026-10-18): oynatici önce reklam
                         // mp4'ü çeker; tek istekle erken teslim reklamı yayın yapar.
-                        // Erken teslim ya >=2 istek ya tek istek 4 sn'dir sabitse.
+                        // HLS/master isteği geldiyse veya >=2 istek veya tek istek
+                        // 2.5 sn sabit kaldıysa veya HTML hazırsa ve 7.5 sn geçtiyse teslim et.
                         int adet = mediaRequests.size();
-                        boolean medyaOlgun = adet >= 2
-                            || (adet == 1 && sonMedyaT > 0 && System.currentTimeMillis() - sonMedyaT > 4000);
-                        if ((ready && (!media || medyaOlgun)) || System.currentTimeMillis() >= deadline) {
-                            deliver(id, url, href, html, text, !ready, mediaRequests, requestLog, callback);
+                        boolean hasHls = false;
+                        synchronized (mediaRequests) {
+                            for (JSONObject mr : mediaRequests) {
+                                String mu = mr.optString("url", "");
+                                if (mu.matches("(?i).*(\\.m3u8|/master\\.txt|/txt/master|/playlist\\.txt)([?#].*)?$")) {
+                                    hasHls = true;
+                                    break;
+                                }
+                            }
+                        }
+                        long elapsed = System.currentTimeMillis() - yukT0;
+                        boolean medyaOlgun = hasHls
+                            || adet >= 2
+                            || (adet == 1 && sonMedyaT > 0 && System.currentTimeMillis() - sonMedyaT > 2500)
+                            || (ready && elapsed > 5500);
+                        if ((isHardBlock(html) && elapsed > 1500)
+                            || (ready && (!media || medyaOlgun))
+                            || System.currentTimeMillis() >= deadline) {
+                            deliver(id, url, href, deliverHtml, text, !ready || isHardBlock(html), mediaRequests, requestLog, callback);
                             return;
                         }
-                        main.postDelayed(pollTask, 700);
+                        main.postDelayed(pollTask, 500);
                     }
                 });
             }
         };
 
-        Map<String, String> headers = new HashMap<String, String>();
-        headers.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8");
-        // Gömülü oynatıcılar üst-seviye yüklemeyi Referer'suz bloklar/boşlar
-        // (ölçüldü 2026-10-18: sn.dplayer74.site boş sayfa) — ana belge isteğine eklenir.
-        if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
         try {
-            view.loadUrl(url, headers);
+            if (startInPageFetch) {
+                Map<String, String> originHeaders = new HashMap<String, String>();
+                originHeaders.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8");
+                view.loadUrl(originRoot, originHeaders);
+            } else {
+                view.loadUrl(url, headers);
+            }
         } catch (Throwable error) {
             deliver(id, url, "", "", "", true, mediaRequests, requestLog, callback);
             return;
         }
-        main.postDelayed(pollTask, 1500);
+        main.postDelayed(pollTask, 900);
     }
 
     private void readSnapshot(final WebView view, final SnapshotListener listener) {
@@ -262,20 +481,92 @@ final class NativePageResolver {
                     String href = "";
                     String html = "";
                     String text = "";
+                    String knAdres = "";
                     try {
                         if (raw != null && raw.length() > 2 && raw.charAt(0) == '{') {
                             JSONObject data = new JSONObject(raw);
                             href = data.optString("href", "");
                             html = data.optString("html", "");
                             text = data.optString("text", "");
+                            knAdres = data.optString("knAdres", "");
                         }
                     } catch (Throwable ignored) {}
-                    listener.onSnapshot(href, html, text);
+                    listener.onSnapshot(href, html, text, knAdres);
                 }
             });
         } catch (Throwable error) {
-            listener.onSnapshot("", "", "");
+            listener.onSnapshot("", "", "", "");
         }
+    }
+
+    private static boolean isEmbedOriginFetchTarget(String url) {
+        if (url == null || url.isEmpty()) return false;
+        try {
+            java.net.URL parsed = new java.net.URL(url);
+            String host = parsed.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String lowHost = host.toLowerCase(java.util.Locale.ROOT);
+            if ("filmmakinesi.to".equals(lowHost) || "www.filmmakinesi.to".equals(lowHost)) {
+                return false;
+            }
+            return url.matches("(?i).*(\\.mobi/video/embed/|closeload\\.|rapid\\.|/embed-|/video/embed/|/rplayer/).*");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String buildOriginRoot(String url) {
+        if (url == null || url.isEmpty()) return null;
+        try {
+            java.net.URL parsed = new java.net.URL(url);
+            String scheme = parsed.getProtocol();
+            String host = parsed.getHost();
+            if (scheme == null || host == null || host.isEmpty()) return null;
+            String lowScheme = scheme.toLowerCase(java.util.Locale.ROOT);
+            if (!"http".equals(lowScheme) && !"https".equals(lowScheme)) return null;
+            int port = parsed.getPort();
+            return lowScheme + "://" + host + (port > 0 ? ":" + port : "") + "/";
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isHttpUrl(String value) {
+        return value != null && value.matches("(?i)^https?://.+");
+    }
+
+    private static String decodeJsString(String raw) {
+        if (raw == null || raw.isEmpty() || "null".equals(raw)) return "";
+        try {
+            return new JSONObject("{\"v\":" + raw + "}").optString("v", "");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String prependKnMeta(String html, String knAdres) {
+        if (!isHttpUrl(knAdres)) return html == null ? "" : html;
+        String safeHtml = html == null ? "" : html;
+        if (safeHtml.startsWith("<meta name=\"cp-kn-adres\"")) return safeHtml;
+        String meta = "<meta name=\"cp-kn-adres\" content=\"" + knAdres.replace("\"", "&quot;") + "\">\n";
+        return meta + safeHtml;
+    }
+
+    private static void addKnAdresMedia(String knAdres, List<JSONObject> mediaRequests) {
+        if (!isHttpUrl(knAdres) || mediaRequests == null) return;
+        try {
+            synchronized (mediaRequests) {
+                for (JSONObject existing : mediaRequests) {
+                    if (knAdres.equals(existing.optString("url", ""))) return;
+                }
+                if (mediaRequests.size() < 32) {
+                    JSONObject item = new JSONObject();
+                    item.put("url", knAdres);
+                    item.put("headers", new JSONObject());
+                    mediaRequests.add(item);
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     /**
@@ -301,13 +592,22 @@ final class NativePageResolver {
         } catch (Throwable ignored) {}
     }
 
+    private static boolean isHardBlock(String html) {
+        if (html == null || html.isEmpty()) return false;
+        String sample = html.length() > 8000 ? html.substring(0, 8000) : html;
+        String low = sample.toLowerCase();
+        return low.contains("attention required")
+            || low.contains("you have been blocked")
+            || low.contains("cf-error-details");
+    }
+
     private static boolean isChallenge(String html) {
         if (html == null || html.isEmpty()) return true;
         String sample = html.length() > 8000 ? html.substring(0, 8000) : html;
         String low = sample.toLowerCase();
         return low.contains("just a moment")
             || low.contains("enable javascript and cookies")
-            || low.contains("challenge-platform")
+            || (low.contains("challenge-platform") && (low.contains("just a moment") || low.contains("cf-chl")))
             || low.contains("attention required")
             || low.contains("cf-chl")
             || low.contains("do\u011frulama gerekiyor"); // olculen: dizipal interstisial'i (2026-10-18)
@@ -370,7 +670,12 @@ final class NativePageResolver {
         try {
             if (webView != null) {
                 webView.stopLoading();
-                webView.setWebViewClient(new WebViewClient());
+                webView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                        return true;
+                    }
+                });
                 webView.destroy();
             }
         } catch (Throwable ignored) {}

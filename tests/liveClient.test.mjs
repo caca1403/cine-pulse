@@ -1,7 +1,11 @@
 /* İstemci kod yolunun gerçek çalıştırması (tarayıcı global'leri taklit edilerek).
    src/services/turkishLiveSources.js -> buildChannels -> LiveTvView eşlemesi. */
+import test from 'node:test';
 
-const store = new Map();
+if (process.env.LIVE_TESTS !== '1') {
+  test('liveClient: canlı ağ testi LIVE_TESTS=1 ile çalıştırılır', { skip: 'LIVE_TESTS=1 değil' }, () => {});
+} else {
+  const store = new Map();
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
@@ -61,3 +65,4 @@ console.log('eksik alan     :', badName.length);
 svc.clearLiveSourceCache();
 console.log('temizlik sonrası:', store.size, 'anahtar');
 console.log('\nTAMAM');
+}

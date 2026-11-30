@@ -42,8 +42,8 @@ try {
     };
     window.globalListenerCount = () => records.length;
   });
-  const helper = await readFile('src/components/playerLifecycle.js', 'utf8');
-  let source = (await readFile('src/components/PlayerModal.js', 'utf8')).replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\s*/gm, '');
+  const helper = await readFile('src/components/player/playerLifecycle.js', 'utf8');
+  let source = (await readFile('src/components/player/PlayerModal.js', 'utf8')).replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\s*/gm, '');
   const stubs = `
     const getStreamingServersProgressive = opts => window.discovery.push(opts);
     const getMediaProgress = () => null;

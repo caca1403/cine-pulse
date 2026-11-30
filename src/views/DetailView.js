@@ -7,18 +7,20 @@ import { renderIcons } from '../services/kabuk/icons.js';
    ========================================================================== */
 
 import { fetchMediaDetails, getImageUrl, TMDB_IMAGE_SIZES, SINEFLIX_ACTOR_FALLBACK, generateCinematicOverview } from '../services/icerik/tmdbApi.js';
-import { isFavorite, toggleFavorite, isWatchlist, toggleWatchlist, getLastWatchedEpisode, getMediaProgress, formatSecondsToTime, isMediaWatched, toggleEpisodeWatched, markAllEpisodesWatched, isEntireSeriesWatched, setMediaHalfway, registerAnimeId, isRegisteredAnimeId } from '../services/altyapi/storage.js';
-import { renderSeasonSelector } from '../components/SeasonSelector.js';
+import { isFavorite, toggleFavorite, isWatchlist, toggleWatchlist, getLastWatchedEpisode, getMediaProgress, formatSecondsToTime, isMediaWatched, toggleEpisodeWatched, markAllEpisodesWatched, isEntireSeriesWatched, setMediaHalfway, registerAnimeId, isRegisteredAnimeId, unregisterAnimeId } from '../services/altyapi/storage.js';
+import { tmdbBilgiTohumla } from '../providers/ortakCekirdek.js';
+import { renderSeasonSelector } from '../components/player/SeasonSelector.js';
 
-import { renderMediaCard, attachMediaCardEvents, isAnimeItem } from '../components/MediaCard.js';
-import { openPlayerModal } from '../components/openPlayer.js';
-import { openCastExplorerModal } from '../components/CastExplorerModal.js';
-import { showToast } from '../components/Toast.js';
+import { renderMediaCard, attachMediaCardEvents, isAnimeItem } from '../components/ui/MediaCard.js';
+import { openPlayerModal } from '../components/player/openPlayer.js';
+import { kaynaklariIsit } from '../services/kaynak/kaynakOnIsitma.js';
+import { openCastExplorerModal } from '../components/modals/CastExplorerModal.js';
+import { showToast } from '../components/ui/Toast.js';
 import { getNextEpisodeInfo } from '../services/icerik/tvmazeService.js';
 import { getBestBackdrop } from '../services/icerik/fanartService.js';
 import { puanMetni, imdbPuaniImdbId } from '../services/icerik/imdbRating.js';
 import '../styles/detail-stremio.css';
-import { openTrailerModal } from './TrailerModal.js';
+import { openTrailerModal } from '../components/modals/TrailerModal.js';
 import '../styles/detay-ui.css';
 import '../styles/detay-netflix.css';
 import '../styles/kaynak-tarama.css';
@@ -110,7 +112,9 @@ function detailTemizlikKaydet(gorev) {
 }
 
 export async function renderDetailView(typeOrObj = 'tv', maybeId) {
-  const type = (typeof typeOrObj === 'object' && typeOrObj !== null) ? (typeOrObj.type || 'tv') : (typeOrObj || 'tv');
+  const type = (typeof typeOrObj === 'object' && typeOrObj !== null)
+    ? (typeOrObj.type || typeOrObj.media_type || typeOrObj.mediaType || 'tv')
+    : (typeOrObj || 'tv');
   const id = (typeof typeOrObj === 'object' && typeOrObj !== null) ? typeOrObj.id : maybeId;
   let normalizedType = (type === 'series' || type === 'tv' || type === 'anime') ? 'tv' : ((type === 'movie') ? 'movie' : 'tv');
   let media = await fetchMediaDetails(normalizedType, id);
@@ -135,11 +139,26 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
 
   const isSeries = !!(media.seasons && media.seasons.length > 0) || normalizedType === 'tv';
   const effectiveType = isSeries ? 'tv' : 'movie';
-  const isAnime = isAnimeItem(media) || type === 'anime' || normalizedType === 'anime' || isRegisteredAnimeId(id);
+  const hasAnimGenre = Array.isArray(media.genres) && media.genres.some(g => Number(g?.id ?? g) === 16 || /anim/i.test(String(g?.name || '')));
+  if (!hasAnimGenre && isRegisteredAnimeId(id)) {
+    unregisterAnimeId(id);
+  }
+  const isAnime = hasAnimGenre && (isAnimeItem(media) || type === 'anime' || normalizedType === 'anime' || isRegisteredAnimeId(id));
   if (isAnime) registerAnimeId(id);
 
   const title = media.title || media.name || 'Detay';
   const originalTitle = media.original_title || media.original_name || '';
+  const year = (media.first_air_date || media.release_date || '').substring(0, 4);
+  try {
+    tmdbBilgiTohumla({
+      tmdbId: id,
+      imdbId: media.imdb_id || media.external_ids?.imdb_id || '',
+      baslik: title,
+      orijinal: originalTitle,
+      yil: year,
+      tur: effectiveType,
+    });
+  } catch (_) {}
   const backdropUrl = getImageUrl(media.backdrop_path, TMDB_IMAGE_SIZES.BACKDROP_ORIGINAL);
   const posterUrl = getImageUrl(media.poster_path, TMDB_IMAGE_SIZES.POSTER_MEDIUM);
   // TMDB puanı GERÇEK değeriyle gösterilir; uydurma varsayılan ('8.5') kalktı
@@ -148,7 +167,6 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
   // IMDb puanı gelmeyebilir (uç kapalı/ağ yok) → null. Eskiden doğrudan
   // .toFixed() yeniyordu ve DETAY EKRANININ TAMAMI çöküyordu.
   const imdbRating = puanMetni(media.imdbRating);
-  const year = (media.first_air_date || media.release_date || '').substring(0, 4);
   const overview = (media.overview && media.overview.trim().length > 15) ? media.overview : generateCinematicOverview(media, effectiveType);
   const genres = media.genres || [];
   const movieDurationSec = media.runtime ? (media.runtime * 60) : 6600;
@@ -744,6 +762,23 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
         });
       }
 
+      /* ISITMA (kullanıcı 2026-11-23: "hemen çıkmalı, bekleme olmamalı"):
+         detay sayfası açılır açılmaz kaynak taraması ARKA PLANDA başlar;
+         kullanıcı özeti/oyuncuları okurken biter. Oynatıcı açıldığında taze
+         önbellek anında ilk kareyi açar (bkz. kaynakOnIsitma.js). Isıtma
+         hatası yüzeye çıkmaz — oynatıcı her durumda kendi taramasını yapar. */
+      try {
+        const isitTur = effectiveType === 'movie' ? 'movie' : (isAnime ? 'anime' : effectiveType);
+        kaynaklariIsit({
+          type: isitTur,
+          tmdbId: id,
+          title,
+          originalTitle,
+          season: isitTur === 'movie' ? 1 : (lastWatchedEp?.season || 1),
+          episode: isitTur === 'movie' ? 1 : (lastWatchedEp?.episode || 1)
+        });
+      } catch (_) { /* ısıtma opsiyonel: akışı asla engellemez */ }
+
       const playMovieBtn = container.querySelector('#btn-play-movie');
       const openMovie = async () => {
         if (!playMovieBtn || playMovieBtn.disabled) return;
@@ -755,8 +790,9 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
             yatayGecisBaslat();
             const progress = getMediaProgress(id, 1, 1);
             await openPlayerModal({
-              type: isAnime ? 'anime' : 'movie',
+              type: 'movie',
               isAnime,
+              isSeries: false,
               tmdbId: id,
               title: title,
               seriesTitle: title,
@@ -1068,7 +1104,7 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
 
       // #15: paylaşım (bağlantı + QR).
       container.querySelector('#btn-share-detail')?.addEventListener('click', async () => {
-        const { openPaylasModal } = await import('../components/PaylasModal.js');
+        const { openPaylasModal } = await import('../components/modals/PaylasModal.js');
         openPaylasModal({ type: effectiveType, id, title });
       });
       if (halfwayBtn) {

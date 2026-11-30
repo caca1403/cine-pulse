@@ -49,3 +49,6 @@ tools/.yerel-dogrula-electron.cjs
 tools/.yerel-oynatici-electron.cjs
 # olcum aracliginin uretti gecici electron harness'leri (ayni desen, hepsi)
 tools/.*-electron.cjs
+
+# Kod imza anahtari (ozel anahtar + parola) - ASLA commit edilmez.
+certs/

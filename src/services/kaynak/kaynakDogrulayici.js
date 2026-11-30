@@ -442,6 +442,9 @@ export async function kaynakDogrula(kaynak, { fetchFn, ms = VARSAYILAN_MS, bekle
     }
     const adres = kaynakAdresi(kaynak);
     if (!adres) return { ok: false, sebep: 'adres-yok', belirsiz: true };
+    if (kaynak.requiresVerification === true || kaynak.oncedenDogrulandi === true) {
+      return { ok: true, sebep: kaynak.requiresVerification === true ? 'dogrulama-oynatici' : 'akis', akis: adres };
+    }
 
     const f = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch;
     if (typeof f !== 'function') return { ok: false, sebep: 'fetch-yok', belirsiz: true };

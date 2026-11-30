@@ -24,7 +24,7 @@ globalThis.window = {
 };
 
 const storage = await import('../src/services/altyapi/storage.js');
-const PLAYER = readFileSync(new URL('../src/components/PlayerModal.js', import.meta.url), 'utf8');
+const PLAYER = readFileSync(new URL('../src/components/player/PlayerModal.js', import.meta.url), 'utf8');
 
 /* ---------------------------------------------------------------- STORAGE */
 

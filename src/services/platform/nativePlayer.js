@@ -10,7 +10,7 @@
    Aynı yaklaşım Kodi eklentilerinde de geçerlidir (native oynatıcı).
    ========================================================================== */
 
-import { showToast } from '../../components/Toast.js';
+import { showToast } from '../../components/ui/Toast.js';
 import { motorOlayBaginiKopar } from './torrentYerel.js';
 
 /** Native oynatıcı APK'da var mı? (yoksa çağırma yapma) */
@@ -19,6 +19,46 @@ export function nativeOynaticiVar() {
     return Boolean(window.CinePulsePlayer && typeof window.CinePulsePlayer.play === 'function');
   } catch (_) {
     return false;
+  }
+}
+
+/**
+ * Android görünür reCAPTCHA doğrulama penceresi köprüsü (PlayerModal ile birebir sözleşme).
+ * @returns {object|null}
+ */
+export function androidDogrulamaKopru() {
+  try {
+    if (typeof window === 'undefined' || !window.CinePulsePlayer || typeof window.CinePulsePlayer.openVerificationPlayer !== 'function') {
+      return null;
+    }
+    return {
+      openVerificationPlayer: ({ requestId, url } = {}) => {
+        window.CinePulsePlayer.openVerificationPlayer(String(requestId || ''), String(url || ''));
+        return Promise.resolve({ ok: true });
+      },
+      positionVerificationPlayer: async () => ({ ok: true }),
+      closeVerificationPlayer: (requestId) => {
+        try { window.CinePulsePlayer?.closeVerificationPlayer?.(String(requestId || '')); } catch (_) {}
+        return Promise.resolve({ ok: true });
+      },
+      onVerificationPlayerResolved: (cb) => {
+        if (typeof cb !== 'function') return () => {};
+        const handler = (raw) => {
+          try {
+            const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (data && typeof data === 'object') cb(data);
+          } catch (_) {}
+        };
+        window.__cpNativeVerificationResolved = handler;
+        return () => {
+          if (window.__cpNativeVerificationResolved === handler) {
+            delete window.__cpNativeVerificationResolved;
+          }
+        };
+      },
+    };
+  } catch (_) {
+    return null;
   }
 }
 
@@ -94,6 +134,9 @@ export function nativeRotaDestekliMi(url) {
 
 export function nativeOynat(url, headers = null, altyazilar = null, startSaniye = 0, dilIpucu = '') {
   if (!url || !nativeOynaticiVar()) return false;
+  // blob:/data: adresleri tarayıcı belleğine bağlıdır; Java/ExoPlayer bunları
+  // URL olarak çözemez (MalformedURLException). WebView oynatıcıya bırak.
+  if (/^(blob:|data:)/i.test(String(url).trim())) return false;
   // Madde 4 (kullanıcı 2026-10-28): magnet/btih adresleri doğrudan yerel
   // torrent motoruna devredilir (Java otomatik oynatır); play()'e ham magnet
   // gitmez. Köprü yoksa okunabilir toast ile reddedilir.
@@ -218,6 +261,14 @@ export function nativeDevam() { const k = kopru(); try { k?.nativePlay?.(); } ca
 export function nativeBackdrop(url) {
   const k = kopru();
   try { k?.nativeBackdrop?.(String(url || '')); } catch (_) {}
+}
+export function nativeKaynakDurumuGonder(durum) {
+  const k = kopru();
+  try {
+    if (k && typeof k.nativeKaynakDurumu === 'function') {
+      k.nativeKaynakDurumu(JSON.stringify(durum || {}));
+    }
+  } catch (_) {}
 }
 export function nativeDuraklat() { const k = kopru(); try { k?.nativePause?.(); } catch (_) {} }
 export function nativeDurumDegistir() { const k = kopru(); try { k?.nativeToggle?.(); } catch (_) {} }

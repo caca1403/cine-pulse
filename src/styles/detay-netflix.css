@@ -382,3 +382,20 @@
 /* Sekmeler artık YAPIŞKAN DEĞİL (kullanıcı 2026-11-16: "menü beni takip
    ediyor"): akışla kayar, içeriğin üstüne binmez. */
 .dt-sekmeler { position: static; top: auto; }
+
+@media (max-width: 768px) {
+  .season-nav-arrow { display: none; }
+  .season-pills-track {
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    gap: 8px;
+    padding: 4px 2px;
+  }
+  .season-pill {
+    min-height: 40px;
+    padding: 0 14px;
+    scroll-snap-align: start;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}

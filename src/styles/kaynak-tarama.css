@@ -15,8 +15,9 @@ body.cp-landscape-gecis::after {
   inset: 0;
   z-index: 2147483000; /* her katmanın üstü: geçiş tek görsel gerçeklik */
   pointer-events: all; /* geçiş sırasında yanlış tıklamaları kes */
-  background: rgba(4, 6, 12, 0.88);
-  backdrop-filter: blur(6px);
+  background: rgba(4, 6, 12, 0.94);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   animation: cp-gecis-gir 0.18s ease-out;
 }
 

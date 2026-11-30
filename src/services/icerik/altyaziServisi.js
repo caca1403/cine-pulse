@@ -256,6 +256,84 @@ async function restAdaylari(params, timeoutMs = 4000) {
   return [...restSirala(tr, 'tr'), ...restSirala(en, 'en')];
 }
 
+/* ── Katman 2c: Subsource yedeği (TR bulunamadığında paralel) ──────────── */
+
+/**
+ * Subsource altyazı listesi JSON'unu ayrıştırır — saf, test edilebilir.
+ * { subs | subtitles | results } alanlarını okur, dili (tr/en) süzer,
+ * puan/indirme sayısına göre sıralayıp en fazla 2 aday döndürür.
+ */
+export function subsourceSonucAyikla(json, dil = 'tr') {
+  const kod = dil === 'en' ? 'en' : 'tr';
+  const etiket = kod === 'tr' ? 'Subsource · Türkçe' : 'Subsource · İngilizce';
+  const hamListe = Array.isArray(json)
+    ? json
+    : (json?.subs || json?.subtitles || json?.results);
+  if (!Array.isArray(hamListe) || hamListe.length === 0) return [];
+
+  const hedefDiller = kod === 'tr'
+    ? new Set(['turkish', 'tr', 'tur'])
+    : new Set(['english', 'en', 'eng']);
+
+  const dilEslesir = (s) => {
+    const raw = String(s?.lang ?? s?.language ?? s?.langName ?? s?.languageName ?? s?.iso639 ?? '')
+      .trim()
+      .toLowerCase();
+    return hedefDiller.has(raw);
+  };
+
+  const urlAl = (s) => {
+    const u = String(s?.url ?? s?.downloadUrl ?? s?.download_url ?? s?.link ?? '').trim();
+    if (!u) return '';
+    return u.startsWith('/') ? `https://api.subsource.net${u}` : u;
+  };
+
+  const puanAl = (s) => Number(s?.rating ?? s?.score ?? 0) || 0;
+  const indirmeAl = (s) => Number(s?.downloads ?? s?.downloadCount ?? s?.download_count ?? 0) || 0;
+
+  return hamListe
+    .filter(s => s && typeof s === 'object' && dilEslesir(s) && Boolean(urlAl(s)))
+    .sort((a, b) => (puanAl(b) - puanAl(a)) || (indirmeAl(b) - indirmeAl(a)))
+    .slice(0, 2)
+    .map(s => ({
+      dil: kod,
+      etiket,
+      url: urlAl(s),
+      ikili: true
+    }));
+}
+
+async function subsourceAdaylari({ imdbId, title, type = 'movie', season = 1, episode = 1 } = {}, timeoutMs = 3000) {
+  try {
+    const imdb = imdbKimligi(imdbId);
+    const q = imdb || String(title || '').trim();
+    if (!q) return [];
+    const params = new URLSearchParams();
+    if (imdb) params.set('imdb', imdb);
+    else params.set('query', q);
+    if (String(type) === 'tv') {
+      params.set('type', 'tvseries');
+      params.set('season', `season-${Number(season) || 1}`);
+      if (Number(episode) > 0) params.set('episode', String(Number(episode)));
+    } else {
+      params.set('type', 'movie');
+    }
+    const hedef = proxyHedefUrl(`https://api.subsource.net/api/getMovie?${params.toString()}`, publicApiUrl);
+    const res = await fetch(hedef, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return [];
+    const veri = await res.json();
+    return [
+      ...subsourceSonucAyikla(veri, 'tr'),
+      ...subsourceSonucAyikla(veri, 'en')
+    ];
+  } catch (_) {
+    return [];
+  }
+}
+
 async function sunucuAdaylari(params, timeoutMs = 4200) {
   try {
     const res = await fetch(sunucuAraUrl(params), {
@@ -318,13 +396,16 @@ export async function altyaziAdaylari({ imdbId, tmdbId, title, type = 'movie', s
   if ((!imdb || !trVar || !adaylar.some(a => a.dil === 'en')) && (imdb || tmdbId || title)) {
     const kalan = Math.max(2500, timeoutMs - 1000);
     const isDesktop = typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true;
-    const [ara, rest] = await Promise.all([
+    const [ara, rest, subsource] = await Promise.all([
       isDesktop
         ? Promise.resolve([])
         : sunucuAdaylari({ imdbId: imdb, tmdbId, title, type, season, episode }, Math.min(2500, kalan)),
-      restAdaylari({ imdbId: imdb, title, season, episode }, kalan)
+      restAdaylari({ imdbId: imdb, title, season, episode }, kalan),
+      !trVar
+        ? subsourceAdaylari({ imdbId: imdb, title, type, season, episode }, Math.min(3000, kalan))
+        : Promise.resolve([])
     ]);
-    const birlesik = altyaziBirlestir(adaylar, altyaziBirlestir(ara, rest));
+    const birlesik = altyaziBirlestir(adaylar, altyaziBirlestir(altyaziBirlestir(ara, rest), subsource));
     if (birlesik.length) kaynakOnbellek.set(anahtar, birlesik);
     return birlesik;
   }

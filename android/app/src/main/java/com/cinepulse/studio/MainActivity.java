@@ -16,6 +16,7 @@ import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.StatFs;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -27,6 +28,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 import com.getcapacitor.BridgeActivity;
 
@@ -50,10 +55,14 @@ public class MainActivity extends BridgeActivity {
         return bridge != null ? bridge.getWebView() : null;
     }
     private NativePlayerView nativePlayer;
+    private NativeVerificationView verificationView;
 
     /** APK güncelleme indirmesi: kimlik + tamamlanma alıcısı (otomatik kurulum). */
     private volatile long apkDownloadId = -1L;
     private boolean apkReceiverRegistered = false;
+    private volatile File lastDownloadedApkFile = null;
+    private final ScheduledExecutorService apkProgressExec = Executors.newSingleThreadScheduledExecutor();
+    private volatile ScheduledFuture<?> apkProgressTask = null;
 
     /** Sistem indirme tamamlandığında APK'yı otomatik açıp kurulum ekranını başlatır. */
     private final BroadcastReceiver apkDownloadReceiver = new BroadcastReceiver() {
@@ -78,15 +87,17 @@ public class MainActivity extends BridgeActivity {
 
     /** JS'in play öncesi verdiği dil ipucu ("dublaj"/"altyazili"); playAt'te native'a aktarılır. */
     String bekleyenDilIpucu = "";
+    private volatile String bekleyenKaynakDurumu = "";
 
     /** Native oynatıcı, yüzeyi WebView'in arkasına yerleştirmek için
      *  WebView'in konteynerini bulur. */
     com.getcapacitor.Bridge bridgeForPlayer() { return this.bridge; }
 
-    /** Geri tuşu: native oynatıcı açıksa önce onu kapat. */
+    /** Geri tuşu: doğrulama katmanı veya native oynatıcı açıksa önce onu kapat. */
     @Override
     public void onBackPressed() {
         try {
+            if (verificationView != null && verificationView.acikMi()) { verificationView.close(); return; }
             if (nativePlayer != null && nativePlayer.acikMi()) { nativePlayer.close(); return; }
         } catch (Exception ignored) {}
         super.onBackPressed();
@@ -99,9 +110,56 @@ public class MainActivity extends BridgeActivity {
         try {
             if (bridge != null && bridge.getWebView() != null) {
                 bridge.getWebView().setBackgroundColor(0x00000000);
-                bridge.getWebView().setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null);
+                // LAYER_TYPE_NONE (varsayılan): LAYER_TYPE_HARDWARE ekstra FBO tahsis
+                // ederek NativePlayerView üzerinde Chromium/Skia renderer çökmesine
+                // (SIGTRAP code 5) yol açabiliyordu.
+                bridge.getWebView().setLayerType(android.view.View.LAYER_TYPE_NONE, null);
             }
         } catch (Exception ignored) {}
+    }
+
+    private void attachRenderProcessGuard(final android.webkit.WebView wv) {
+        if (wv == null || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return;
+        try {
+            final android.webkit.WebViewClient delegate = wv.getWebViewClient();
+            if (delegate == null) return;
+            wv.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override
+                public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView view, android.webkit.WebResourceRequest request) {
+                    return delegate.shouldInterceptRequest(view, request);
+                }
+                @Override
+                public boolean shouldOverrideUrlLoading(android.webkit.WebView view, android.webkit.WebResourceRequest request) {
+                    return delegate.shouldOverrideUrlLoading(view, request);
+                }
+                @Override
+                public void onPageStarted(android.webkit.WebView view, String url, android.graphics.Bitmap favicon) {
+                    delegate.onPageStarted(view, url, favicon);
+                }
+                @Override
+                public void onPageFinished(android.webkit.WebView view, String url) {
+                    delegate.onPageFinished(view, url);
+                }
+                @Override
+                public void onReceivedError(android.webkit.WebView view, android.webkit.WebResourceRequest request, android.webkit.WebResourceError error) {
+                    delegate.onReceivedError(view, request, error);
+                }
+                @Override
+                public void onReceivedHttpError(android.webkit.WebView view, android.webkit.WebResourceRequest request, android.webkit.WebResourceResponse errorResponse) {
+                    delegate.onReceivedHttpError(view, request, errorResponse);
+                }
+                @Override
+                public void onReceivedSslError(android.webkit.WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
+                    delegate.onReceivedSslError(view, handler, error);
+                }
+                @Override
+                public boolean onRenderProcessGone(android.webkit.WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                    android.util.Log.w("CinePulseWebView", "Main WebView renderer gone (didCrash="
+                            + (detail != null && detail.didCrash()) + "); handled defensively.");
+                    return true;
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     /**
@@ -145,6 +203,9 @@ public class MainActivity extends BridgeActivity {
                         + " startSn=" + startSaniye + " başlık=" + (title == null ? "-" : title));
             } catch (Exception ignored) {}
             if (nativePlayer == null) nativePlayer = new NativePlayerView(MainActivity.this);
+            if (bekleyenKaynakDurumu != null && !bekleyenKaynakDurumu.isEmpty()) {
+                nativePlayer.kaynakDurumuGuncelle(bekleyenKaynakDurumu);
+            }
             nativePlayer.dilIpucuAyarla(bekleyenDilIpucu);
             nativePlayer.play(url, title, headersJson, altyaziJson, startSaniye);
         }
@@ -257,6 +318,50 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface public void nativeOran(String mod) {
             if (nativePlayer != null) nativePlayer.oran(mod);
         }
+        @JavascriptInterface public void nativeKaynakDurumu(String json) {
+            bekleyenKaynakDurumu = json == null ? "" : json;
+            if (nativePlayer != null) nativePlayer.kaynakDurumuGuncelle(bekleyenKaynakDurumu);
+        }
+
+        /** Görünür reCAPTCHA doğrulama penceresini açar (Android). */
+        @JavascriptInterface
+        public void openVerificationPlayer(final String requestId, final String url) {
+            runOnUiThread(() -> {
+                try {
+                    if (verificationView == null) {
+                        verificationView = new NativeVerificationView(MainActivity.this);
+                    }
+                    verificationView.open(requestId, url);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        /** Görünür doğrulama penceresini kapatır (Android). */
+        @JavascriptInterface
+        public void closeVerificationPlayer(final String requestId) {
+            runOnUiThread(() -> {
+                try {
+                    if (verificationView != null) {
+                        verificationView.close(requestId);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    /** Doğrulama katmanı doğrudan medya akışını yakaladığında ana WebView'a bildirir. */
+    void notifyVerificationResolved(final String json) {
+        try {
+            runOnUiThread(() -> {
+                try {
+                    if (bridge == null || bridge.getWebView() == null) return;
+                    String literal = JSONObject.quote(json == null ? "{}" : json);
+                    bridge.getWebView().evaluateJavascript(
+                            "window.__cpNativeVerificationResolved && window.__cpNativeVerificationResolved(" + literal + ");",
+                            null);
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -302,6 +407,7 @@ public class MainActivity extends BridgeActivity {
         // kontrolleri video görüntüsünün ÜSTÜNDE kalabilsin diye saydamlık
         // şart. Opaque WebView videoyu ve perdeyi örter (ses var, görüntü yok).
         webViewiSaydamYap();
+        attachRenderProcessGuard(this.bridge != null ? this.bridge.getWebView() : null);
         // #7: tema simgesi kaydını launcher durumuyla eşitle.
         temaSimgeOnar();
         // #13/#15: uygulama şemalı bağlantıyla (magnet:/cinepulse:) AÇILDIYSA yönlendir.
@@ -322,26 +428,33 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void resolvePage(String requestId, String url, int timeoutMs, boolean media, String referer) {
+            resolvePageWithHeaders(requestId, url, timeoutMs, media, referer, "");
+        }
+
+        @JavascriptInterface
+        public void resolvePageWithHeaders(String requestId, String url, int timeoutMs, boolean media, String referer, String headersJson) {
             final NativePageResolver resolver = pageResolver;
             if (resolver == null || url == null || url.trim().isEmpty()) return;
-            final String id = requestId;
-            resolver.resolve(id, url.trim(), timeoutMs, media, "", referer == null ? "" : referer.trim(), new NativePageResolver.Callback() {
-                @Override
-                public void onResult(final String requestId, final String json) {
-                    try {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (bridge == null || bridge.getWebView() == null) return;
-                                String literal = JSONObject.quote(json == null ? "" : json);
-                                bridge.getWebView().evaluateJavascript(
-                                    "window.__cinepulseWebViewResolve && window.__cinepulseWebViewResolve("
-                                        + JSONObject.quote(requestId) + "," + literal + ");", null);
-                            }
-                        });
-                    } catch (Exception ignored) {}
-                }
-            });
+            resolver.resolve(requestId, url.trim(), timeoutMs, media, "",
+                referer == null ? "" : referer.trim(),
+                headersJson == null ? "" : headersJson,
+                new NativePageResolver.Callback() {
+                    @Override
+                    public void onResult(final String id, final String json) {
+                        try {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (bridge == null || bridge.getWebView() == null) return;
+                                    String literal = JSONObject.quote(json == null ? "" : json);
+                                    bridge.getWebView().evaluateJavascript(
+                                        "window.__cinepulseWebViewResolve && window.__cinepulseWebViewResolve("
+                                            + JSONObject.quote(id) + "," + literal + ");", null);
+                                }
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                });
         }
     }
 
@@ -354,9 +467,28 @@ public class MainActivity extends BridgeActivity {
         arkaPlanZaman = System.currentTimeMillis();
     }
 
+    private void notifyJsPermissionsChanged() {
+        try {
+            runOnUiThread(() -> {
+                try {
+                    if (bridge == null || bridge.getWebView() == null) return;
+                    bridge.getWebView().evaluateJavascript(
+                        "window.__cpPermissionsChanged && window.__cpPermissionsChanged();", null);
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        notifyJsPermissionsChanged();
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        notifyJsPermissionsChanged();
         // #12: kilit ayarı açıksa ve uygulama 30 sn'den uzun süre arka planda
         // kaldıysa kilit ekranını yeniden göster (karar JS tarafında).
         if (kilitIstekli && arkaPlanZaman > 0
@@ -446,6 +578,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onDestroy() {
+        stopApkProgressPolling();
+        try { apkProgressExec.shutdownNow(); } catch (Exception ignored) {}
+        if (verificationView != null) verificationView.close();
         if (mediaGateway != null) mediaGateway.stop();
         if (pageResolver != null) pageResolver.close();
         if (torrentBridge != null) torrentBridge.close();
@@ -655,10 +790,75 @@ public class MainActivity extends BridgeActivity {
                 long id = enqueueDownload(url, null, null, "application/vnd.android.package-archive", true, hedefAd);
                 apkDownloadId = id;
                 apkTamamlanmaAlicisiEkle();
+                startApkProgressPolling(id);
                 return "OK:" + id;
             } catch (Exception error) {
                 android.util.Log.w("CinePulseUpdate", "APK indirilemedi: " + error);
+                notifyJsApkUpdateProgress("error", 0, 0, 0, error.getMessage() == null ? "APK indirilemedi" : error.getMessage());
                 return "ERR:" + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
+            }
+        }
+
+        @JavascriptInterface
+        public String getPermissionStatus() {
+            try {
+                boolean notifications = true;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    notifications = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+                }
+                boolean canInstallApk = true;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    canInstallApk = getPackageManager().canRequestPackageInstalls();
+                }
+                return new JSONObject()
+                    .put("sdkInt", Build.VERSION.SDK_INT)
+                    .put("notifications", notifications)
+                    .put("canInstallApk", canInstallApk)
+                    .toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean requestNotificationPermission() {
+            try {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION_REQUEST));
+                    return true;
+                }
+            } catch (Exception ignored) {}
+            notifyJsPermissionsChanged();
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean requestInstallPermission() {
+            if (Build.VERSION.SDK_INT < 26) return false;
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception ignored) {}
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean openPendingApkInstall() {
+            try {
+                File f = lastDownloadedApkFile;
+                if (f == null || !f.exists() || f.length() <= 0) return false;
+                if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                    requestInstallPermission();
+                    return false;
+                }
+                launchApkInstallIntent(MainActivity.this, f);
+                return true;
+            } catch (Exception e) {
+                return false;
             }
         }
 
@@ -946,6 +1146,74 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void notifyJsApkUpdateProgress(String status, int percent, long downloaded, long total, String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("status", status == null ? "" : status);
+            obj.put("percent", percent);
+            obj.put("downloadedBytes", downloaded);
+            obj.put("totalBytes", total);
+            obj.put("message", message == null ? "" : message);
+            final String literal = JSONObject.quote(obj.toString());
+            runOnUiThread(() -> {
+                try {
+                    if (bridge == null || bridge.getWebView() == null) return;
+                    bridge.getWebView().evaluateJavascript(
+                        "window.__cpApkUpdateProgress && window.__cpApkUpdateProgress(" + literal + ");", null);
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void stopApkProgressPolling() {
+        try {
+            if (apkProgressTask != null) {
+                apkProgressTask.cancel(false);
+                apkProgressTask = null;
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void startApkProgressPolling(final long id) {
+        stopApkProgressPolling();
+        notifyJsApkUpdateProgress("downloading", 0, 0, 0, "APK indirme hazırlanıyor...");
+        apkProgressTask = apkProgressExec.scheduleWithFixedDelay(() -> {
+            try {
+                if (apkDownloadId != id) {
+                    stopApkProgressPolling();
+                    return;
+                }
+                DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (manager == null) return;
+                Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(id));
+                if (cursor == null) return;
+                try {
+                    if (!cursor.moveToFirst()) return;
+                    int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    long dl = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                    long total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                    int pct = total > 0 ? (int) Math.min(99, Math.round((dl * 100.0) / total)) : 0;
+                    if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) {
+                        String msg = status == DownloadManager.STATUS_PENDING
+                            ? "İndirme sıraya alındı..."
+                            : (status == DownloadManager.STATUS_PAUSED ? "İndirme bekliyor..." : (total > 0 ? "%" + pct + " indiriliyor..." : "İndiriliyor..."));
+                        notifyJsApkUpdateProgress("downloading", pct, dl, total, msg);
+                    }
+                } finally {
+                    cursor.close();
+                }
+            } catch (Exception ignored) {}
+        }, 250, 350, TimeUnit.MILLISECONDS);
+    }
+
+    private void launchApkInstallIntent(Context context, File apkDosyasi) {
+        Uri contentUri = FileProvider.getUriForFile(context, getPackageName() + ".fileprovider", apkDosyasi);
+        Intent kurulum = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(contentUri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(kurulum);
+    }
+
     /**
      * İndirme bitti: başarılıysa APK'yı FileProvider üzerinden açıp sistem
      * kurulum ekranını OTOMATİK başlatır; başarısızsa kullanıcıya net hata
@@ -953,6 +1221,7 @@ public class MainActivity extends BridgeActivity {
      * önbelleğine kopyalar.
      */
     private void apkIndirmeyiTamamla(Context context, long id) {
+        stopApkProgressPolling();
         try {
             DownloadManager manager = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             if (manager == null) return;
@@ -972,7 +1241,8 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             if (status != DownloadManager.STATUS_SUCCESSFUL) {
-                String mesaj = "Güncelleme indirilemedi (kod " + reason + "). Ayarlar > Uygulamalar'dan indirme yöneticisine izin verin.";
+                String mesaj = "Güncelleme indirilemedi (kod " + reason + "). İndirme yöneticisine izin verip tekrar deneyin.";
+                notifyJsApkUpdateProgress("error", 0, 0, 0, mesaj);
                 Toast.makeText(context, mesaj, Toast.LENGTH_LONG).show();
                 return;
             }
@@ -996,15 +1266,27 @@ public class MainActivity extends BridgeActivity {
                 apkDosyasi = kopya;
             }
 
-            Uri contentUri = FileProvider.getUriForFile(context,
-                    getPackageName() + ".fileprovider", apkDosyasi);
-            Intent kurulum = new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(contentUri, "application/vnd.android.package-archive")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(kurulum);
+            lastDownloadedApkFile = apkDosyasi;
+            long len = apkDosyasi.length();
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                notifyJsApkUpdateProgress("needs-permission", 100, len, len, "APK indi; kurulum için bilinmeyen kaynak iznini onaylayın.");
+                runOnUiThread(() -> {
+                    try {
+                        Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                        permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(permIntent);
+                    } catch (Exception ignored) {}
+                });
+                return;
+            }
+
+            launchApkInstallIntent(context, apkDosyasi);
+            notifyJsApkUpdateProgress("ready", 100, len, len, "APK indirildi; kurulum ekranı açıldı.");
             Toast.makeText(context, "Güncelleme indirildi; kurulum ekranı açıldı.", Toast.LENGTH_LONG).show();
         } catch (Exception error) {
             android.util.Log.w("CinePulseUpdate", "APK açılamadı: " + error);
+            notifyJsApkUpdateProgress("error", 0, 0, 0, "Güncelleme indirildi ancak açılamadı. Tekrar açmayı deneyin.");
             Toast.makeText(context,
                     "Güncelleme indirildi ama açılamadı. İndirilenler klasöründen cinepulse.apk dosyasına dokun.",
                     Toast.LENGTH_LONG).show();

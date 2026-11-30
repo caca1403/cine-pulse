@@ -1,15 +1,17 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /* inject-desktop-hashes.mjs: release varlıklarının sha256'leri manifeste
    yazılmalı; istemci (electron/main.cjs) bu alanları zorunlu sayar. */
-const tmp = '/tmp/opencode/masaustu-onet-test';
+const tmp = path.join(os.tmpdir(), `masaustu-onet-test-${process.pid}`);
 rmSync(tmp, { recursive: true, force: true });
 mkdirSync(path.join(tmp, 'assets'), { recursive: true });
+after(() => rmSync(tmp, { recursive: true, force: true }));
 
 const exeIcerik = 'sahte-exe-' + 'x'.repeat(1000);
 const debIcerik = 'sahte-deb-' + 'y'.repeat(500);

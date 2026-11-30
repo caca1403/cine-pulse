@@ -1,4 +1,5 @@
 import { renderIcons } from '../services/kabuk/icons.js';
+import { showAppConfirm } from '../components/ui/AppDialog.js';
 /* ==========================================================================
    CinePulse Studio - Library & Watch Analytics View
    Displays in-progress continue watching, completed watch history,
@@ -26,12 +27,12 @@ import {
   clearStorageCache,
   syncHistoryAnimeStatus
 } from '../services/altyapi/storage.js';
-import { renderMediaCard, attachMediaCardEvents, upgradeLandscapeBackdrops, determineMediaType } from '../components/MediaCard.js';
+import { renderMediaCard, attachMediaCardEvents, upgradeLandscapeBackdrops, determineMediaType } from '../components/ui/MediaCard.js';
 import { prefetchBackdrops } from '../services/icerik/fanartService.js';
-import { openDataManagerModal } from '../components/DataManagerModal.js';
-import { showToast } from '../components/Toast.js';
+import { openDataManagerModal } from '../components/modals/DataManagerModal.js';
+import { showToast } from '../components/ui/Toast.js';
 import { getDownloadedMediaList, deleteOfflineMedia, getDownloadedPlaybackUrl, getOfflinePosterUrl, formatBytes } from '../services/kabuk/offlineManager.js';
-import { openPlayerModal } from '../components/openPlayer.js';
+import { openPlayerModal } from '../components/player/openPlayer.js';
 import { getImageUrl, SINEFLIX_POSTER_FALLBACK } from '../services/icerik/tmdbApi.js';
 import { isAppPlatform } from '../services/platform/platformBridge.js';
 
@@ -493,7 +494,15 @@ export function renderLibraryView() {
             finally { button.disabled = false; }
           };
           const deleteOfflineItem = async item => {
-            if (!item || !window.confirm(`“${item.title}” indirilenlerden silinsin mi?`)) return;
+            if (!item) return;
+            const ok = await showAppConfirm({
+              title: 'İndirilen İçeriği Sil',
+              message: `“${item.title}” indirilenlerden silinsin mi?`,
+              confirmText: 'Sil',
+              cancelText: 'Vazgeç',
+              danger: true
+            });
+            if (!ok) return;
             await deleteOfflineMedia(item.id, item.season, item.episode);
             offlineItems = offlineItems.filter(entry => String(entry.key) !== String(item.key));
             const badge = container.querySelector('#tab-count-downloads');
@@ -674,7 +683,7 @@ export function renderLibraryView() {
       const bindDeleteButtons = (scopeEl) => {
         if (!scopeEl) return;
         scopeEl.querySelectorAll('.btn-lib-delete').forEach(btn => {
-          btn.addEventListener('click', (e) => {
+          btn.addEventListener('click', async (e) => {
             e.stopPropagation();
             const wrapper = btn.closest('.library-card-item');
             if (!wrapper) return;
@@ -700,7 +709,14 @@ export function renderLibraryView() {
               confirmMsg = `"${title}" indirilmiş içerik cihazınızdan silinsin mi?`;
             }
 
-            if (window.confirm(confirmMsg)) {
+            const confirmed = await showAppConfirm({
+              title: 'Kaydı Sil',
+              message: confirmMsg,
+              confirmText: 'Sil',
+              cancelText: 'Vazgeç',
+              danger: true
+            });
+            if (confirmed) {
               if (tab === 'all-episodes') {
                 removeEpisodeFromHistory(id, season, episode);
               } else if (tab === 'continue' || tab === 'completed') {
@@ -773,7 +789,7 @@ export function renderLibraryView() {
 
       // Batch Clear Button Handler
       if (batchClearBtn) {
-        batchClearBtn.addEventListener('click', () => {
+        batchClearBtn.addEventListener('click', async () => {
           let confirmMsg = 'Bu listedeki tüm kayıtları silmek istediğinize emin misiniz?';
           if (currentTab === 'completed') {
             confirmMsg = 'Tamamlananlar listesindeki tüm kayıtlar temizlensin mi?';
@@ -783,7 +799,14 @@ export function renderLibraryView() {
             confirmMsg = 'Tüm bölüm izleme geçmişiniz sıfırlansın mı?';
           }
 
-          if (window.confirm(confirmMsg)) {
+          const confirmed = await showAppConfirm({
+            title: 'Listeyi Temizle',
+            message: confirmMsg,
+            confirmText: 'Temizle',
+            cancelText: 'Vazgeç',
+            danger: true
+          });
+          if (confirmed) {
             if (currentTab === 'completed') {
               clearCompletedHistory();
             } else if (currentTab === 'continue') {

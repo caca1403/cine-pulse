@@ -49,13 +49,21 @@ function installPlayerFrameLayout(contents, webFrameMain, { includeMainFrame = f
       }
       const hideDisabled = () => {
         for (const item of document.querySelectorAll('#alternatif .menu [data-id]')) {
-          if (/pixel|filemoon/i.test(item.textContent)) item.style.setProperty('display', 'none', 'important');
+          if (/filemoon/i.test(item.textContent)) item.style.setProperty('display', 'none', 'important');
         }
       };
       hideDisabled();
       const filterObserver = new MutationObserver(hideDisabled);
       filterObserver.observe(document.body, { childList:true, subtree:true });
-      const alternative = new URL(location.href).searchParams.get('cpAlternative');
+      const params = new URL(location.href).searchParams;
+      const alternative = params.get('cpAlternative');
+      const targetDil = params.get('cpDil');
+      if (/^[01]$/.test(targetDil || '')) {
+        const dilBtn = document.querySelector('#dilsec [data-dil="' + targetDil + '"]');
+        if (dilBtn && document.querySelector('#dilsec')?.dataset?.dil !== targetDil) {
+          dilBtn.click();
+        }
+      }
       if (!/^\\d+$/.test(alternative || '')) return;
       // Select the source the user chose in CinePulse through the site's own menu.
       // Challenge widgets remain untouched and require the user's interaction.
