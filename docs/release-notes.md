@@ -1,3 +1,9 @@
+## CinePulse v2.5.1 — Tam Ekran Düzeltmesi
+
+### 🚀 2.5.1 Değişiklikleri
+- **Android:** Çentikli cihazlarda yatay tam ekranda oynatıcının yanında kalan boşluk giderildi.
+- versionCode 251; mevcut kalıcı imzayla 2.5.0 üstüne güncellenir.
+
 ## CinePulse v2.5.0 — Aura Arayüzü & Kaynak Doğrulama Sürümü
 
 ### 🚀 2.5.0 Değişiklikleri
