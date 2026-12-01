@@ -783,6 +783,7 @@ final class NativePlayerView {
                 container.setLayoutParams(lp);
                 tamEkranMi = true;
                 activity.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+                cutoutKenarlariKullan(true);
             } else {
                 // TAM EKRAN → normal (eski dikdörtgene dön)
                 ViewGroup.LayoutParams lp = container.getLayoutParams();
@@ -796,6 +797,7 @@ final class NativePlayerView {
                 container.setLayoutParams(lp);
                 tamEkranMi = false;
                 yonelimiGeriAl();
+                cutoutKenarlariKullan(false);
             }
             // Tam ekranda WebView konumlandırmayı BIRAKIR (yoksa video küçük kalır).
             jsCalistir("window.__cpNativeTamEkran = " + tamEkranMi + ";");
@@ -808,6 +810,18 @@ final class NativePlayerView {
                             | View.SYSTEM_UI_FLAG_FULLSCREEN
                             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
                     : View.SYSTEM_UI_FLAG_VISIBLE);
+        } catch (Exception ignored) {}
+    }
+
+    /** Tam ekranda çentik/kamera kenarını da kullan (yatayda yan siyah şerit kalmasın). */
+    private void cutoutKenarlariKullan(boolean ac) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 28) return;
+            android.view.WindowManager.LayoutParams wlp = activity.getWindow().getAttributes();
+            wlp.layoutInDisplayCutoutMode = ac
+                    ? android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            activity.getWindow().setAttributes(wlp);
         } catch (Exception ignored) {}
     }
 
