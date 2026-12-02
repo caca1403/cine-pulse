@@ -35,17 +35,46 @@ export function getClientId() {
    sunucu köprüsüne (api/trakt_token.js) gider — sır orada env'den okunur.
    Özel secret girilmişse (kullanıcının kendi Trakt uygulaması) doğrudan
    Trakt'a gider; o sır zaten kullanıcıya ait, bundle'a gömülmez. */
-function traktAuthFetch(path, fields, signal) {
+const PUBLIC_TRAKT_TOKEN_URL = 'https://cinepulse.cinepulse.workers.dev/api/trakt_token';
+
+async function traktAuthFetch(path, fields, signal) {
   const customSecret = localStorage.getItem('cinepulse_trakt_custom_client_secret') || '';
-  const url = customSecret ? `${TRAKT_API_URL}${path}` : apiUrl('/api/trakt_token');
   const body = { ...fields };
-  if (customSecret) body.client_secret = customSecret;
-  return fetch(url, {
+  if (customSecret) {
+    body.client_secret = customSecret;
+    return fetch(`${TRAKT_API_URL}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(signal ? { signal } : {})
+    });
+  }
+  const primaryUrl = apiUrl('/api/trakt_token');
+  const send = (targetUrl) => fetch(targetUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     ...(signal ? { signal } : {})
   });
+  let res = null;
+  try {
+    res = await send(primaryUrl);
+    if (res && ![404, 501, 503].includes(res.status)) return res;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+  if (primaryUrl !== PUBLIC_TRAKT_TOKEN_URL) {
+    try {
+      const fb = await send(PUBLIC_TRAKT_TOKEN_URL);
+      if (fb) return fb;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (res) return res;
+      throw err;
+    }
+  }
+  if (res) return res;
+  throw new Error('Trakt token köprüsüne ulaşılamadı');
 }
 
 /**
@@ -203,12 +232,39 @@ export function pollDeviceToken(deviceCode, interval = 5, onStatusChange = () =>
   return new Promise((resolve, reject) => {
     const clientId = getClientId();
     let pollInterval = Math.max(interval, 5) * 1000;
+    let timerId = null;
+    let checking = false;
+    let settled = false;
+
+    const cleanup = () => {
+      if (timerId) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onReturnToApp);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onReturnToApp);
+      }
+    };
+
+    const scheduleNext = (delay = pollInterval) => {
+      if (settled || signal.aborted) return;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(checkToken, delay);
+    };
 
     const checkToken = async () => {
+      if (settled) return;
       if (signal.aborted) {
+        settled = true;
+        cleanup();
         reject(new Error('Auth polling cancelled'));
         return;
       }
+      if (checking) return;
+      checking = true;
 
       try {
         const res = await traktAuthFetch('/oauth/device/token', {
@@ -231,10 +287,14 @@ export function pollDeviceToken(deviceCode, interval = 5, onStatusChange = () =>
             console.warn('Could not fetch Trakt user profile:', e);
           }
 
-          window.dispatchEvent(new CustomEvent('cinepulse_trakt_auth_changed', {
-            detail: { connected: true, user: userProfile }
-          }));
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('cinepulse_trakt_auth_changed', {
+              detail: { connected: true, user: userProfile }
+            }));
+          }
 
+          settled = true;
+          cleanup();
           resolve(tokenData);
           return;
         }
@@ -242,7 +302,8 @@ export function pollDeviceToken(deviceCode, interval = 5, onStatusChange = () =>
         if (res.status === 400) {
           // Pending authorization
           onStatusChange({ status: 'pending', message: 'Kullanıcı onayı bekleniyor...' });
-          if (!signal.aborted) setTimeout(checkToken, pollInterval);
+          checking = false;
+          scheduleNext(pollInterval);
           return;
         }
 
@@ -261,20 +322,55 @@ export function pollDeviceToken(deviceCode, interval = 5, onStatusChange = () =>
         if (res.status === 429) {
           // Rate limited, increase interval
           pollInterval += 2000;
-          if (!signal.aborted) setTimeout(checkToken, pollInterval);
+          checking = false;
+          scheduleNext(pollInterval);
           return;
         }
 
+        if (res.status === 503 || res.status === 501) {
+          throw new Error('Trakt token köprüsü eksik (TRAKT_CLIENT_SECRET tanımlı değil). Ayarlardan özel Client ID/Secret girebilirsiniz.');
+        }
+
         const err = await res.text();
-        throw new Error(`Trakt auth failed: ${err}`);
+        throw new Error(`Trakt auth failed (${res.status}): ${err}`);
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted) {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(new Error('Auth polling cancelled'));
+          }
+          return;
+        }
+        settled = true;
+        cleanup();
         reject(err);
+      } finally {
+        checking = false;
       }
     };
 
+    const onReturnToApp = () => {
+      if (settled || signal.aborted) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      checkToken();
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onReturnToApp);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onReturnToApp);
+    }
+    signal.addEventListener('abort', () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Auth polling cancelled'));
+    }, { once: true });
+
     // First check after interval
-    setTimeout(checkToken, pollInterval);
+    scheduleNext(pollInterval);
   });
 }
 
@@ -607,6 +703,57 @@ export async function pushHistoryToTrakt(items) {
   return await res.json();
 }
 
+/**
+ * Sync: Push CinePulse in-progress (Continue Watching) items to Trakt Playback Progress
+ */
+export async function pushPlaybackToTrakt(items) {
+  const token = await getValidToken();
+  if (!token || !Array.isArray(items) || !items.length) return 0;
+
+  const candidates = items
+    .filter((item) => {
+      if (!item || item.completed || item.traktImported) return false;
+      const cur = Number(item.currentTime) || 0;
+      const dur = Number(item.duration) || 0;
+      const pct = Number.isFinite(Number(item.progressPercent))
+        ? Number(item.progressPercent)
+        : (dur > 0 ? Math.round((cur / dur) * 100) : 0);
+      return cur > 0 && pct >= 1 && pct < 90;
+    })
+    .sort((a, b) => (Number(b.lastWatchedAt) || 0) - (Number(a.lastWatchedAt) || 0))
+    .slice(0, 15);
+
+  let pushed = 0;
+  for (const item of candidates) {
+    const rawId = Number(item.tmdbId || item.id);
+    if (!rawId || Number.isNaN(rawId)) continue;
+    const cur = Number(item.currentTime) || 0;
+    const dur = Number(item.duration) || 0;
+    const pct = Math.min(89, Math.max(1, Number.isFinite(Number(item.progressPercent))
+      ? Math.round(Number(item.progressPercent))
+      : (dur > 0 ? Math.round((cur / dur) * 100) : 5)));
+    try {
+      const payload = buildTraktMediaPayload({
+        tmdbId: rawId,
+        id: rawId,
+        title: item.title || '',
+        seriesTitle: item.title || '',
+        isSeries: item.type === 'movie' ? false : Boolean(item.isSeries || item.type === 'tv' || item.type === 'anime'),
+        type: item.type === 'movie' ? 'movie' : 'tv',
+        season: item.season,
+        episode: item.episode
+      }, pct);
+      const res = await fetch(`${TRAKT_API_URL}/scrobble/pause`, {
+        method: 'POST',
+        headers: getApiHeaders(token),
+        body: JSON.stringify(payload)
+      });
+      if (res && res.ok) pushed += 1;
+    } catch (_) {}
+  }
+  return pushed;
+}
+
 const TMDB_API_KEY = '4e44d9029b1270a757cddc766a1bcb63';
 const tmdbInfoCache = new Map();
 
@@ -920,6 +1067,7 @@ export async function performFullSync(storageMethods) {
   const syncResult = {
     pushedMoviesCount: 0,
     pushedEpisodesCount: 0,
+    pushedPlaybackCount: 0,
     importedPlaybackCount: 0,
     importedHistoryCount: 0,
     errors: []
@@ -938,7 +1086,7 @@ export async function performFullSync(storageMethods) {
   }
 
   try {
-    // Push only completed local watches; partial progress belongs to scrobbling.
+    // Push completed local watches to Trakt History and in-progress watches to Trakt Playback.
     const localHistory = getWatchHistory ? getWatchHistory() : [];
     const validItems = localHistory.filter(h => h.completed && !h.traktImported);
 
@@ -953,6 +1101,8 @@ export async function performFullSync(storageMethods) {
         if (notFoundCount) syncResult.errors.push(`Trakt ${notFoundCount} içeriği katalogunda bulamadı`);
       }
     }
+
+    syncResult.pushedPlaybackCount = await pushPlaybackToTrakt(localHistory);
 
   } catch (err) {
     syncResult.errors.push(`Trakt'a gönderme: ${err.message || 'Senkronizasyon hatası'}`);

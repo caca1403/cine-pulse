@@ -128,31 +128,38 @@ async function sayfaAc(adres, { ref = '', ms = 9000, json = false, webview = tru
   }
 }
 
-async function postJson(adres, { body = '', ref = '', ms = 8000 } = {}) {
-  try {
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const t = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+async function postJson(adres, { body = '', ref = '', ms = 6000, deneme = 2 } = {}) {
+  for (let i = 0; i < deneme; i++) {
     try {
-      const yanit = await fetch(adres, {
-        method: 'POST',
-        headers: {
-          'User-Agent': UA,
-          Accept: 'application/json, text/plain, */*',
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'X-Requested-With': 'XMLHttpRequest',
-          ...(ref ? { Referer: ref } : {}),
-        },
-        body,
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (!yanit.ok) return null;
-      return await yanit.json();
-    } finally {
-      if (t) clearTimeout(t);
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const t = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+      try {
+        const yanit = await fetch(adres, {
+          method: 'POST',
+          headers: {
+            'User-Agent': UA,
+            Accept: 'application/json, text/plain, */*',
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(ref ? { Referer: ref } : {}),
+          },
+          body,
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!yanit.ok) {
+          if (yanit.status >= 500 && i < deneme - 1) continue;
+          return null;
+        }
+        return await yanit.json();
+      } finally {
+        if (t) clearTimeout(t);
+      }
+    } catch (_) {
+      if (i === deneme - 1) return null;
+      await new Promise((r) => setTimeout(r, 200));
     }
-  } catch (_) {
-    return null;
   }
+  return null;
 }
 
 function aramaKartlariAyristir(html, kok) {
@@ -181,10 +188,10 @@ async function icerikBul(adaylar, kok) {
   const adayMap = new Map();
   const normAdaylar = [...new Set(adaylar.map(norm).filter((t) => t.length >= 2))];
 
-  for (const soru of adaylar.slice(0, 4)) {
+  for (const soru of adaylar.slice(0, 3)) {
     const veri = await postJson(`${kok}/search?qr=${encodeURIComponent(soru)}`, {
       ref: `${kok}/`,
-      ms: 7000,
+      ms: 6000,
     });
     if (!veri?.success || !veri?.data) continue;
 
@@ -241,6 +248,22 @@ function bolumYoluBul(diziHtml, sNo, bNo, kok) {
   return '';
 }
 
+function kapatGitCoz(url, kok) {
+  const s = String(url || '');
+  if (!/\/vid\/kapat\//i.test(s)) return s;
+  try {
+    const u = new URL(s, kok);
+    const git = u.searchParams.get('git') || '';
+    if (!git) return s;
+    const parcalar = git.split(',').map((p) => p.trim()).filter(Boolean);
+    const gercek = parcalar.find((p) => !/^(?:https?:)?\/\/(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\b/i.test(p))
+      || parcalar[parcalar.length - 1];
+    return gercek ? mutlakUrl(gercek, kok) : s;
+  } catch (_) {
+    return s;
+  }
+}
+
 async function oynaticiAdaylari(epHtml, epUrl, kok) {
   const adaylar = [];
   const gorulen = new Set();
@@ -255,7 +278,8 @@ async function oynaticiAdaylari(epHtml, epUrl, kok) {
     const attr = m[1];
     const hhs = ilki(attr, /data-hhs=["']([^"']+)["']/i);
     if (!hhs) continue;
-    const url = mutlakUrl(hhs, kok);
+    const rawUrl = mutlakUrl(hhs, kok);
+    const url = kapatGitCoz(rawUrl, kok);
     if (!url || gorulen.has(url)) continue;
     gorulen.add(url);
     const baslik = ilki(attr, /title=["']([^"']+)["']/i) || m[2].replace(/<[^>]+>/g, ' ').trim();
@@ -273,7 +297,7 @@ async function oynaticiAdaylari(epHtml, epUrl, kok) {
         body: new URLSearchParams({ vid, eg_id: egId, room, type: 'get_stream' }).toString(),
       });
       if (veri?.success && veri?.uri) {
-        const url = mutlakUrl(veri.uri, kok);
+        const url = kapatGitCoz(mutlakUrl(veri.uri, kok), kok);
         if (url && !gorulen.has(url)) adaylar.push({ url, etiket: 'Tek Part' });
       }
     }
@@ -301,6 +325,7 @@ function tracksTopla(html, kok) {
       language: lang,
       title: label,
       url: subUrl,
+      src: subUrl,
     });
   };
 
@@ -313,8 +338,11 @@ function tracksTopla(html, kok) {
   return subs;
 }
 
-async function akisDogrula(akisUrl, ref) {
-  const mp4Mu = /\.mp4(\?|$)/i.test(akisUrl);
+async function akisDogrula(akisUrl, ref, mp4Ipucu = false) {
+  const mp4Mu = mp4Ipucu
+    || /\.mp4(\?|$)/i.test(akisUrl)
+    || /[?&]mime=video\/mp4/i.test(akisUrl)
+    || /googlevideo\.com\/videoplayback/i.test(akisUrl);
   if (!mp4Mu) {
     const pl = await metinAl(akisUrl, {
       ref,
@@ -332,11 +360,19 @@ async function akisDogrula(akisUrl, ref) {
     });
     if (r.ok || r.status === 206) return { mp4Mu: true, pl: '' };
   } catch (_) {}
+  try {
+    const r2 = await fetch(akisUrl, {
+      headers: { 'User-Agent': UA, Referer: ref, Range: 'bytes=0-15', Accept: '*/*' },
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(7000) : undefined,
+    });
+    if (r2.ok || r2.status === 206) return { mp4Mu: true, pl: '' };
+  } catch (_) {}
   return null;
 }
 
 async function oynaticiCoz(aday, epUrl, epHtml, ulke, kok) {
-  const ham = await sayfaAc(aday.url, { ref: epUrl, ms: 9000 });
+  const hedefUrl = kapatGitCoz(aday.url, kok);
+  const ham = await sayfaAc(hedefUrl, { ref: epUrl, ms: 9000 });
   if (!ham) return null;
 
   // Harici YouTube vb. doğrudan akış üretmeyen gömülüleri ele
@@ -344,10 +380,10 @@ async function oynaticiCoz(aday, epUrl, epHtml, ulke, kok) {
 
   let akisUrl = kacisCoz(
     ilki(ham, /sources\s*:\s*\[\s*\{\s*file\s*:\s*["']([^"']+)["']/i)
-    || ilki(ham, /\bfile\s*:\s*["'](https?:\/\/[^"']+(?:\.m3u8|\.mp4|\/master\.txt)[^"']*)["']/i)
+    || ilki(ham, /\bfile\s*:\s*["'](https?:\/\/[^"']+(?:\.m3u8|\.mp4|\/master\.txt|videoplayback)[^"']*)["']/i)
     || ilki(ham, /<source[^>]+src=["']([^"']+)["']/i)
   );
-  if (!akisUrl) akisUrl = sifreCoz(ham) || rplayerPaketiCoz(ham, aday.url) || sayfaKoduCoz(ham, { kok: aday.url }) || '';
+  if (!akisUrl) akisUrl = sifreCoz(ham) || rplayerPaketiCoz(ham, hedefUrl) || sayfaKoduCoz(ham, { kok: hedefUrl }) || '';
   if (!akisUrl) return null;
 
   akisUrl = mutlakUrl(akisUrl, kok);
@@ -355,13 +391,15 @@ async function oynaticiCoz(aday, epUrl, epHtml, ulke, kok) {
 
   // streambox.xyz master.txt URL'si master.m3u8'e çevrilince 404 veriyor; olduğu gibi doğrula.
   let origin = kok;
-  try { origin = new URL(aday.url).origin; } catch (_) {}
+  try { origin = new URL(hedefUrl).origin; } catch (_) {}
   const referer = `${kok}/`;
+  const mp4Ipucu = /sources\s*:\s*\[\s*\{\s*file\s*:[^}]+type\s*:\s*["']mp4["']/i.test(ham);
 
-  const dogrulanan = await akisDogrula(akisUrl, referer);
+  const dogrulanan = await akisDogrula(akisUrl, referer, mp4Ipucu);
   if (!dogrulanan) return null;
 
-  const kalite = dogrulanan.mp4Mu ? '1080p' : (kaliteEtiket(dogrulanan.pl) || '1080p');
+  const hamEtiket = ilki(ham, /sources\s*:\s*\[\s*\{[^}]*label\s*:\s*["'](\d{3,4}p|4k)["']/i);
+  const kalite = dogrulanan.mp4Mu ? (hamEtiket || '1080p') : (kaliteEtiket(dogrulanan.pl) || hamEtiket || '1080p');
   const subtitles = tracksTopla(ham, origin);
 
   const seslerM3u8 = String(dogrulanan.pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];

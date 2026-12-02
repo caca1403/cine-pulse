@@ -86,51 +86,59 @@ function rastgeleUuid() {
   });
 }
 
-async function nonceAl(kok) {
-  const simdi = Date.now();
-  if (_nonceCache.token && simdi - _nonceCache.ts < 55000) return _nonceCache.token;
-  try {
-    const r = await fetch(`${kok}/api/attest/nonce`, {
-      headers: { 'User-Agent': 'googleusercontent' },
-      signal: zamanAsimi(6000),
-    });
-    if (r.ok) {
-      const j = await r.json().catch(() => null);
-      if (j?.nonce) {
-        _nonceCache = { token: String(j.nonce), ts: simdi };
-        return _nonceCache.token;
-      }
+async function fetchDenemeli(url, secenekler = {}, { deneme = 3, ms = 9000 } = {}) {
+  for (let i = 0; i < deneme; i++) {
+    try {
+      return await fetch(url, { ...secenekler, signal: zamanAsimi(ms) });
+    } catch (_) {
+      if (i < deneme - 1) await new Promise((r) => setTimeout(r, 150 * (i + 1)));
     }
-  } catch (_) {}
-  return '';
+  }
+  return null;
+}
+
+async function nonceAl(kok) {
+  const r = await fetchDenemeli(`${kok}/api/attest/nonce`, {
+    headers: { 'User-Agent': 'googleusercontent' },
+  }, { deneme: 3, ms: 6000 });
+  if (!r || !r.ok) return '';
+  const j = await r.json().catch(() => null);
+  return j?.nonce ? String(j.nonce) : '';
 }
 
 async function imzaliJson(kok, path) {
   if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-  try {
-    const [authNonce, bodyHash] = await Promise.all([nonceAl(kok), sha256Hex('')]);
-    const ts = String(Math.floor(Date.now() / 1000));
-    const reqNonce = rastgeleUuid();
-    const sig = await hmacSha256Hex(HMAC_KEY, `GET\n${path}\n${ts}\n${reqNonce}\n${bodyHash}`);
-    const r = await fetch(`${kok}${path}`, {
-      headers: {
-        'User-Agent': 'googleusercontent',
-        Referer: 'https://twitter.com/',
-        'X-Timestamp': ts,
-        'X-Nonce': reqNonce,
-        'X-Signature': sig,
-        'X-App-Version': APP_VER,
-        'X-Client-Id': CLIENT_ID,
-        Accept: 'application/json',
-        ...(authNonce ? { Authorization: `Bearer ${authNonce}` } : {}),
-      },
-      signal: zamanAsimi(9000),
-    });
-    if (!r.ok) return null;
-    return await r.json().catch(() => null);
-  } catch (_) {
-    return null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const [authNonce, bodyHash] = await Promise.all([nonceAl(kok), sha256Hex('')]);
+      const ts = String(Math.floor(Date.now() / 1000));
+      const reqNonce = rastgeleUuid();
+      const sig = await hmacSha256Hex(HMAC_KEY, `GET\n${path}\n${ts}\n${reqNonce}\n${bodyHash}`);
+      const r = await fetchDenemeli(`${kok}${path}`, {
+        headers: {
+          'User-Agent': 'googleusercontent',
+          Referer: 'https://twitter.com/',
+          'X-Timestamp': ts,
+          'X-Nonce': reqNonce,
+          'X-Signature': sig,
+          'X-App-Version': APP_VER,
+          'X-Client-Id': CLIENT_ID,
+          Accept: 'application/json',
+          ...(authNonce ? { Authorization: `Bearer ${authNonce}` } : {}),
+        },
+      }, { deneme: 2, ms: 9000 });
+      if (!r) continue;
+      if (r.status === 403 && i < 2) {
+        await new Promise((r2) => setTimeout(r2, 150));
+        continue;
+      }
+      if (!r.ok) return null;
+      return await r.json().catch(() => null);
+    } catch (_) {
+      if (i < 2) await new Promise((r2) => setTimeout(r2, 150));
+    }
   }
+  return null;
 }
 
 function posterPuanla(poster, adaylarNorm, tur, hedefYil) {
@@ -204,8 +212,8 @@ async function kaynakDogrula(src, meta) {
 
   try {
     if (hls) {
-      const r = await fetch(url, { headers: AKIS_BASLIK, signal: zamanAsimi(7000) });
-      if (!r.ok) return null;
+      const r = await fetchDenemeli(url, { headers: AKIS_BASLIK }, { deneme: 2, ms: 8000 });
+      if (!r || !r.ok) return null;
       const body = await r.text();
       if (!/#EXTM3U/.test(body.slice(0, 400))) return null;
       const kal = kaliteCikar(src, body);
@@ -230,11 +238,10 @@ async function kaynakDogrula(src, meta) {
     }
 
     if (tip === 'mp4' || /\.mp4(?:[?&#]|$)/i.test(url)) {
-      const r = await fetch(url, {
+      const r = await fetchDenemeli(url, {
         headers: { ...AKIS_BASLIK, Range: 'bytes=0-1023' },
-        signal: zamanAsimi(7000),
-      });
-      if (!r.ok && r.status !== 206) return null;
+      }, { deneme: 2, ms: 8000 });
+      if (!r || (!r.ok && r.status !== 206)) return null;
       const ct = String(r.headers.get('content-type') || '').toLowerCase();
       if (ct.includes('text/html') || ct.includes('application/json')) return null;
       const kal = kaliteCikar(src);
@@ -263,8 +270,11 @@ async function kaynakDogrula(src, meta) {
 
 export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
   const normTur = String(tur || 'tv').toLowerCase() === 'movie' ? 'movie' : 'tv';
-  const bilgi = await tmdbBilgi(kimlik, normTur);
-  const hamBasliklar = bilgi ? adayBasliklar(bilgi) : [String(kimlik || '')];
+  let bilgi = await tmdbBilgi(kimlik, normTur);
+  if (!bilgi && /^\d+$/.test(String(kimlik || '').trim())) {
+    bilgi = await tmdbBilgi(kimlik, normTur);
+  }
+  const hamBasliklar = bilgi ? adayBasliklar(bilgi) : (/^\d+$/.test(String(kimlik || '').trim()) ? [] : [String(kimlik || '')]);
   const adaylarNorm = [...new Set(hamBasliklar.map(norm).filter((s) => s.length >= 2))];
   if (!adaylarNorm.length) return [];
 
@@ -300,7 +310,12 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
   };
 
   if (normTur === 'movie') {
-    for (const src of (Array.isArray(enIyi.sources) ? enIyi.sources : []).slice(0, 6)) {
+    let kaynakListesi = Array.isArray(enIyi.sources) && enIyi.sources.length ? enIyi.sources : null;
+    if (!kaynakListesi) {
+      const detay = await imzaliJson(kok, `/api/movie/by/${enIyi.id}/${SW_KEY}/`);
+      kaynakListesi = Array.isArray(detay?.sources) ? detay.sources : [];
+    }
+    for (const src of kaynakListesi.slice(0, 6)) {
       ekle(src, enIyi.title || '');
     }
   } else {

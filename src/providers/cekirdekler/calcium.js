@@ -70,10 +70,21 @@ function aramaKartlariCikar(html, kok) {
   return [...kartlar.values()];
 }
 
+async function fetchDenemeli(url, secenekler = {}, { deneme = 2, ms = 9000 } = {}) {
+  for (let i = 0; i < deneme; i++) {
+    try {
+      return await fetch(url, { ...secenekler, signal: zamanAsimi(ms) });
+    } catch (_) {
+      if (i < deneme - 1) await new Promise((r) => setTimeout(r, 200 * (i + 1)));
+    }
+  }
+  return null;
+}
+
 async function hlsDogrula(m3u8Url, headers) {
   try {
-    const mr = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!mr.ok) return null;
+    const mr = await fetchDenemeli(m3u8Url, { headers }, { deneme: 2, ms: 9000 });
+    if (!mr || !mr.ok) return null;
     const master = await mr.text();
     if (!/#EXTM3U/.test(master.slice(0, 300))) return null;
 
@@ -82,9 +93,9 @@ async function hlsDogrula(m3u8Url, headers) {
     if (/#EXT-X-STREAM-INF/i.test(master)) {
       const childRel = master.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
       if (!childRel) return null;
-      childUrl = new URL(childRel, m3u8Url).href;
-      const cr = await fetch(childUrl, { headers, signal: zamanAsimi(7000) });
-      if (!cr.ok) return null;
+      childUrl = new URL(childRel, mr.url || m3u8Url).href;
+      const cr = await fetchDenemeli(childUrl, { headers }, { deneme: 2, ms: 9000 });
+      if (!cr || !cr.ok) return null;
       childTxt = await cr.text();
       if (!/#EXTM3U/.test(childTxt.slice(0, 300))) return null;
     }
@@ -92,11 +103,10 @@ async function hlsDogrula(m3u8Url, headers) {
     const segRel = childTxt.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
     if (!segRel) return null;
     const segUrl = new URL(segRel, childUrl).href;
-    const sr = await fetch(segUrl, {
+    const sr = await fetchDenemeli(segUrl, {
       headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7000),
-    });
-    if (!sr.ok && sr.status !== 206) return null;
+    }, { deneme: 2, ms: 9000 });
+    if (!sr || (!sr.ok && sr.status !== 206)) return null;
     const ct = String(sr.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) return null;
 
@@ -113,7 +123,8 @@ async function vidmolyCoz(kok, vidId, refUrl) {
     const aspUrl = `${kok}/player/vidmoly.asp?v=${encodeURIComponent(vidId)}`;
     const aspHtml = await metinAl(aspUrl, {
       ref: refUrl,
-      ms: 7000,
+      ms: 9000,
+      deneme: 3,
       basliklar: { 'User-Agent': UA },
     });
     if (!aspHtml || engelMi(aspHtml)) return null;
@@ -125,7 +136,8 @@ async function vidmolyCoz(kok, vidId, refUrl) {
 
     const embedHtml = await metinAl(embedUrl, {
       ref: `${kok}/`,
-      ms: 8000,
+      ms: 9000,
+      deneme: 3,
       basliklar: { 'User-Agent': UA },
     });
     if (!embedHtml || engelMi(embedHtml)) return null;
@@ -150,7 +162,10 @@ async function vidmolyCoz(kok, vidId, refUrl) {
 export async function getStreams(tmdbId, mediaType = 'movie') {
   if (mediaType !== 'movie') return [];
   const kok = kokAl();
-  const bilgi = await tmdbBilgi(tmdbId, 'movie');
+  let bilgi = await tmdbBilgi(tmdbId, 'movie');
+  if (!bilgi && /^\d+$/.test(String(tmdbId || '').trim())) {
+    bilgi = await tmdbBilgi(tmdbId, 'movie');
+  }
   const adaylar = adayBasliklar(bilgi);
   if (!adaylar.length) return [];
 
@@ -158,7 +173,8 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
   for (const sorgu of adaylar.slice(0, 2)) {
     const html = await metinAl(`${kok}/filtre?a=${encodeURIComponent(sorgu)}`, {
       ref: `${kok}/`,
-      ms: 8000,
+      ms: 9000,
+      deneme: 3,
       basliklar: { 'User-Agent': UA },
     });
     if (!html || engelMi(html)) continue;
@@ -175,7 +191,7 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
       return { ...k, skor };
     })
     .filter((k) => k.skor >= 0.45)
-    .sort((a, b) => b.skor - a.skor)
+    .sort((a, b) => (b.skor - a.skor) || (b.dil - a.dil))
     .slice(0, 2);
 
   if (!eslesenler.length) return [];
@@ -195,7 +211,7 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
 
     let altJson = null;
     try {
-      const ar = await fetch(`${kok}/ajax/dataAlternatif3.asp`, {
+      const ar = await fetchDenemeli(`${kok}/ajax/dataAlternatif3.asp`, {
         method: 'POST',
         headers: {
           'User-Agent': UA,
@@ -205,9 +221,8 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
           Origin: kok,
         },
         body: `filmid=${encodeURIComponent(filmId)}&dil=${kart.dil}&s=&b=&bot=0`,
-        signal: zamanAsimi(7000),
-      });
-      if (ar.ok) altJson = await ar.json().catch(() => null);
+      }, { deneme: 3, ms: 9000 });
+      if (ar && ar.ok) altJson = await ar.json().catch(() => null);
     } catch (_) {}
 
     const altList = Array.isArray(altJson?.data) ? altJson.data : [];
@@ -216,7 +231,7 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
 
     let embedHtml = '';
     try {
-      const er = await fetch(`${kok}/ajax/dataEmbed.asp`, {
+      const er = await fetchDenemeli(`${kok}/ajax/dataEmbed.asp`, {
         method: 'POST',
         headers: {
           'User-Agent': UA,
@@ -226,9 +241,8 @@ export async function getStreams(tmdbId, mediaType = 'movie') {
           Origin: kok,
         },
         body: `id=${encodeURIComponent(vidmolyAlt.id)}`,
-        signal: zamanAsimi(7000),
-      });
-      if (er.ok) embedHtml = await er.text();
+      }, { deneme: 3, ms: 9000 });
+      if (er && er.ok) embedHtml = await er.text();
     } catch (_) {}
 
     const vmId = (embedHtml.match(/vidmoly\(\s*['"]([a-zA-Z0-9]+)['"]/i) || [])[1];

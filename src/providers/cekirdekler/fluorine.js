@@ -148,54 +148,66 @@ async function istekAt(url, { headers = {}, timeout = 10000, method = 'GET', rot
     birlesik.Cookie = [...cookieKovasi.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
   }
 
-  try {
-    const res = await fetch(hedef, {
-      method,
-      headers: birlesik,
-      redirect: 'follow',
-      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeout) : undefined,
-    });
+  for (let deneme = 0; deneme < 2; deneme++) {
+    try {
+      const res = await fetch(hedef, {
+        method,
+        headers: birlesik,
+        redirect: 'follow',
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeout) : undefined,
+      });
 
-    if (cookieKovasi && typeof res.headers?.getSetCookie === 'function') {
-      try {
-        for (const c of res.headers.getSetCookie()) {
-          const parca = String(c).split(';')[0];
-          const eq = parca.indexOf('=');
-          if (eq > 0) cookieKovasi.set(parca.slice(0, eq).trim(), parca.slice(eq + 1).trim());
-        }
-      } catch (_) {}
-    }
+      if (res.status >= 502 && deneme === 0 && (method === 'GET' || method === 'HEAD')) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
 
-    if (res.ok) {
-      if (method === 'GET' && hasNativeWebViewResolver()) {
-        const klon = await res.clone().text().catch(() => '');
-        if (cfEngeliMi(klon)) {
-          const cozum = await resolvePageInNativeWebView(url, { timeoutMs: 18000, media: false, referer: headers.Referer || '' });
-          if (cozum?.ok && !looksBlocked(cozum)) {
-            return new Response(cozum.html || cozum.text || '', {
-              status: 200,
-              headers: { 'Content-Type': 'text/html; charset=utf-8' },
-            });
+      if (cookieKovasi && typeof res.headers?.getSetCookie === 'function') {
+        try {
+          for (const c of res.headers.getSetCookie()) {
+            const parca = String(c).split(';')[0];
+            const eq = parca.indexOf('=');
+            if (eq > 0) cookieKovasi.set(parca.slice(0, eq).trim(), parca.slice(eq + 1).trim());
           }
-          return null;
+        } catch (_) {}
+      }
+
+      if (res.ok) {
+        if (method === 'GET' && hasNativeWebViewResolver()) {
+          const klon = await res.clone().text().catch(() => '');
+          if (cfEngeliMi(klon)) {
+            const cozum = await resolvePageInNativeWebView(url, { timeoutMs: 18000, media: false, referer: headers.Referer || '' });
+            if (cozum?.ok && !looksBlocked(cozum)) {
+              return new Response(cozum.html || cozum.text || '', {
+                status: 200,
+                headers: { 'Content-Type': 'text/html; charset=utf-8' },
+              });
+            }
+            return null;
+          }
+        }
+        return res;
+      }
+
+      if ((res.status === 403 || res.status === 503) && method === 'GET' && hasNativeWebViewResolver()) {
+        const cozum = await resolvePageInNativeWebView(url, { timeoutMs: 18000, media: false, referer: headers.Referer || '' });
+        if (cozum?.ok && !looksBlocked(cozum)) {
+          return new Response(cozum.html || cozum.text || '', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
         }
       }
-      return res;
-    }
-
-    if ((res.status === 403 || res.status === 503) && method === 'GET' && hasNativeWebViewResolver()) {
-      const cozum = await resolvePageInNativeWebView(url, { timeoutMs: 18000, media: false, referer: headers.Referer || '' });
-      if (cozum?.ok && !looksBlocked(cozum)) {
-        return new Response(cozum.html || cozum.text || '', {
-          status: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        });
+      return null;
+    } catch (_) {
+      if (deneme === 0 && (method === 'GET' || method === 'HEAD')) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
       }
+      return null;
     }
-    return null;
-  } catch (_) {
-    return null;
   }
+  return null;
 }
 
 /* Canlı akış doğrulama: HLS (#EXTM3U) veya MP4 (200/206 + HTML değil). */

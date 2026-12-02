@@ -20,24 +20,15 @@
    ========================================================================== */
 
 const SICIL_ANAHTARI = 'cp_kaynak_kapisi_v2';
-const TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 gün
+const TTL_MS = 10 * 60 * 1000; // Yalnız oturum içi yumuşak sicil (10 dk); kalıcı gizleme yok
 const SICIL_SINIRI = 400;
 
 function sicilYukle() {
   try {
     globalThis.localStorage?.removeItem?.('cp_kaynak_kapisi_v1');
-    const ham = globalThis.localStorage?.getItem?.(SICIL_ANAHTARI);
-    if (!ham) return {};
-    const veri = JSON.parse(ham);
-    if (!veri || typeof veri !== 'object' || Array.isArray(veri)) return {};
-    const simdi = Date.now();
-    for (const [k, v] of Object.entries(veri)) {
-      if (!v || typeof v.t !== 'number' || simdi - v.t > TTL_MS) delete veri[k];
-    }
-    return veri;
-  } catch (_) {
-    return {};
-  }
+    globalThis.localStorage?.removeItem?.(SICIL_ANAHTARI);
+  } catch (_) {}
+  return {};
 }
 
 let _sicil = null;
@@ -69,12 +60,20 @@ export function kapiAnahtari(item) {
   }
 }
 
-/** Satır kalıcı sicilde mi? (taramada hiç listelenmeyecek) */
+/** Satır oturum içi yumuşak sicilde mi? (gizlenmez, sona atılır) */
 export function sicildeMi(item) {
-  return sicil()[kapiAnahtari(item)] !== undefined;
+  const s = sicil();
+  const anahtar = kapiAnahtari(item);
+  const kayit = s[anahtar];
+  if (!kayit) return false;
+  if (typeof kayit.t !== 'number' || Date.now() - kayit.t > TTL_MS) {
+    delete s[anahtar];
+    return false;
+  }
+  return true;
 }
 
-/** ÖLÜ kanıtı sicile yazılır (kalıcı eleme — TTL boyunca liste dışı). */
+/** Oturum içi yumuşak sicile işlenir (kalıcı silme yerine düşük öncelik). */
 export function oluKaydet(anahtar) {
   if (!anahtar) return;
   const s = sicil();
@@ -83,7 +82,6 @@ export function oluKaydet(anahtar) {
   if (anahtarlar.length > SICIL_SINIRI) {
     for (const k of anahtarlar.sort((a, b) => (s[a]?.t || 0) - (s[b]?.t || 0)).slice(0, anahtarlar.length - SICIL_SINIRI)) delete s[k];
   }
-  try { globalThis.localStorage?.setItem?.(SICIL_ANAHTARI, JSON.stringify(s)); } catch (_) {}
 }
 
 /** Tek satırı denetler: 'canli' | 'olu' | 'belirsiz'.

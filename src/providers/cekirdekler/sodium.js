@@ -76,12 +76,39 @@ function engelMi(govde) {
   ].some((i) => kucuk.includes(i));
 }
 
+async function nodeCurlAl(adres, { ref = '', ms = 9000, ua = UA, basliklar = {} } = {}) {
+  if (typeof process === 'undefined' || !process.versions?.node) return '';
+  try {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const bin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sL', '--max-time', String(Math.max(3, Math.ceil(ms / 1000))), '-A', ua];
+    if (ref) args.push('-e', ref);
+    for (const [k, v] of Object.entries(basliklar || {})) {
+      if (!k || v == null || v === '') continue;
+      const lk = k.toLowerCase();
+      if (lk === 'user-agent' || lk === 'referer') continue;
+      args.push('-H', `${k}: ${v}`);
+    }
+    args.push(adres);
+    const { stdout } = await execFileAsync(bin, args, { maxBuffer: 6 * 1024 * 1024, timeout: ms + 2500 });
+    return String(stdout || '');
+  } catch (_) {
+    return '';
+  }
+}
+
 async function sayfaAc(adres, { ref = '', ms = 9000 } = {}) {
-  const govde = await metinAl(adres, {
+  let govde = await metinAl(adres, {
     ref: ref || undefined,
     ms,
     basliklar: { 'User-Agent': UA },
   });
+  if (engelMi(govde) && !hasNativeWebViewResolver()) {
+    const curlGovde = await nodeCurlAl(adres, { ref, ms, ua: UA });
+    if (!engelMi(curlGovde)) govde = curlGovde;
+  }
   if (!engelMi(govde)) return govde;
   if (!hasNativeWebViewResolver()) return '';
   try {
@@ -134,10 +161,18 @@ function paketAcSaf(metin) {
 /* ── Canlı yayın doğrulama ve dil çıkarımı ─────────────────────────────── */
 
 async function hlsDogrula(url, referer) {
-  const pl = await metinAl(url, {
+  let pl = await metinAl(url, {
     ms: 8000,
     basliklar: { 'User-Agent': UA, Accept: '*/*', Referer: referer },
   });
+  if (!/#EXTM3U/.test(String(pl).slice(0, 300))) {
+    pl = await nodeCurlAl(url, {
+      ref: referer,
+      ms: 8000,
+      ua: UA,
+      basliklar: { Accept: '*/*' },
+    });
+  }
   if (!/#EXTM3U/.test(String(pl).slice(0, 300))) return null;
   const kalite = kaliteEtiket(pl) || '720p';
   const sesSatirlari = String(pl).match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
@@ -249,7 +284,8 @@ async function diziBul(adaylar, kok) {
 
   if (sirali.length) return sirali.slice(0, 3);
 
-  const yedek = slugla(adaylar[0]);
+  const ilkAday = String(adaylar[0] || '').trim();
+  const yedek = /^\d+$/.test(ilkAday) ? '' : slugla(ilkAday);
   return yedek ? [`${kok}/dizi/${yedek}/`, `${kok}/diziler/${yedek}/`] : [];
 }
 

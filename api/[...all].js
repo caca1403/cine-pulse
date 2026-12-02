@@ -5,6 +5,45 @@ import { fetchLiveSourceChannels, fetchAllLiveSources, listLiveSources, isLiveSo
 import { Readable } from 'stream';
 import downloadApk from './download_apk.js';
 
+function safeDecode(deger) {
+  const s = String(deger || '');
+  try { return decodeURIComponent(s); } catch (_) { return s; }
+}
+
+async function dayanikliEdgeFetch(url, secenek = {}, ayar = {}) {
+  const deneme = Math.max(1, ayar.deneme || 2);
+  const timeoutMs = ayar.timeoutMs || 12000;
+  let sonHata;
+  for (let i = 0; i < deneme; i++) {
+    try {
+      const siny = secenek.signal || (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined);
+      const yanit = await fetch(url, { ...secenek, ...(siny ? { signal: siny } : {}) });
+      if (yanit && yanit.status >= 502 && i < deneme - 1 && (!secenek.method || secenek.method === 'GET' || secenek.method === 'HEAD')) {
+        await new Promise((r) => setTimeout(r, 120));
+        continue;
+      }
+      return yanit;
+    } catch (hata) {
+      sonHata = hata;
+      if (i === deneme - 1 || (secenek.method && secenek.method !== 'GET' && secenek.method !== 'HEAD')) throw hata;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+  throw sonHata;
+}
+
+function fastplayXSpUret(spSeed) {
+  const n = Math.floor(Date.now() / 1000);
+  const r = Math.floor(2176782336 * Math.random()).toString(36);
+  const str = `${spSeed}|${n}|${r}`;
+  let t = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    t ^= str.charCodeAt(i);
+    t = Math.imul(t, 16777619) >>> 0;
+  }
+  return `${n}.${r}.${t.toString(16)}`;
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -278,14 +317,25 @@ export default async function handler(req, res) {
         || customHeaderUa
         || (isRecTv ? 'okhttp/4.12.0' : (req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'));
 
+      let spSeed = String(req.headers['x-cp-sp-seed'] || '').trim();
       const upstreamHeaders = {};
       if (parsedCustomHeaders) {
         for (const [k, v] of Object.entries(parsedCustomHeaders)) {
+          const lower = k.toLowerCase();
+          if (lower === 'x-cp-sp-seed') {
+            if (!spSeed) spSeed = String(v || '').trim();
+            continue;
+          }
+          if (lower === 'x-sp') continue;
           upstreamHeaders[k] = v;
         }
       }
       setCIHeader(upstreamHeaders, 'User-Agent', ua);
-      if (rawXSp) {
+      let targetPathname = '';
+      try { targetPathname = new URL(decodedTarget).pathname; } catch (_) {}
+      if (spSeed && targetPathname.includes('/manifests/')) {
+        setCIHeader(upstreamHeaders, 'X-Sp', fastplayXSpUret(spSeed));
+      } else if (rawXSp && !spSeed) {
         setCIHeader(upstreamHeaders, 'X-Sp', rawXSp);
       }
       if (req.headers.range) {
@@ -298,9 +348,9 @@ export default async function handler(req, res) {
       const forcedOrigin = String(urlObj.searchParams.get('origin') || '').slice(0, 400);
       if (forcedOrigin) setCIHeader(upstreamHeaders, 'Origin', forcedOrigin);
 
-      const upstreamRes = await fetch(decodedTarget, {
+      const upstreamRes = await dayanikliEdgeFetch(decodedTarget, {
         headers: upstreamHeaders
-      });
+      }, { deneme: 2, timeoutMs: 12000 });
 
       const contentType = upstreamRes.headers.get('content-type') || '';
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -507,7 +557,7 @@ export default async function handler(req, res) {
   } else if (pathname.startsWith('/api/proxy')) {
     const rawTarget = urlObj.searchParams.get('url') || '';
     if (!rawTarget) return res.status(400).send('Missing url param');
-    targetUrl = decodeURIComponent(rawTarget);
+    targetUrl = safeDecode(rawTarget);
     if (!isSafePublicUrl(targetUrl)) return res.status(403).send('Target blocked');
 
     let targetOrigin = '';
@@ -523,7 +573,7 @@ export default async function handler(req, res) {
         ref = targetOrigin;
       }
     }
-    if (ref) customHeaders['Referer'] = decodeURIComponent(ref);
+    if (ref) customHeaders['Referer'] = safeDecode(ref);
     // Keep the upstream request browser-like. Several media hosts (including
     // FastPlay) reject an injected Origin header with 403; Referer is enough.
 
@@ -562,6 +612,8 @@ export default async function handler(req, res) {
 
     const tmdbIdParam = urlObj.searchParams.get('imdbId') || urlObj.searchParams.get('tmdbId');
     const directUrl = urlObj.searchParams.get('url');
+    const subRef = urlObj.searchParams.get('ref') || '';
+    const subHeadersRaw = urlObj.searchParams.get('headers') || '';
     const titleParam = urlObj.searchParams.get('title') || urlObj.searchParams.get('q');
     const season = urlObj.searchParams.get('season');
     const episode = urlObj.searchParams.get('episode');
@@ -633,7 +685,7 @@ export default async function handler(req, res) {
 
     // ── Kimlik çözümleme: imdb doğrudan gelir ya da TMDB external_ids/başlık ──
     let resolvedImdb = tmdbIdParam && String(tmdbIdParam).startsWith('tt') ? tmdbIdParam : null;
-    let resolvedTitle = titleParam ? decodeURIComponent(titleParam) : null;
+    let resolvedTitle = titleParam ? safeDecode(titleParam) : null;
 
     const rawTmdb = tmdbIdParam && !String(tmdbIdParam).startsWith('tt') ? tmdbIdParam : null;
     if (rawTmdb && (!resolvedImdb || !resolvedTitle)) {
@@ -822,7 +874,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ altyazilar: araSonuc });
     }
 
-    let downloadUrl = directUrl;
+    let downloadUrl = directUrl ? safeDecode(directUrl) : null;
     if (!downloadUrl && (tmdbIdParam || titleParam)) {
       try { downloadUrl = await indirilebilirAdres(dilKodu); } catch (_) {}
     }
@@ -835,10 +887,30 @@ export default async function handler(req, res) {
 
     try {
       const zlib = await import('zlib');
-      const subRes = await fetch(downloadUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Referer': downloadUrl },
-        signal: AbortSignal.timeout(7000)
-      });
+      const subHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      };
+      if (subHeadersRaw) {
+        try {
+          const parsedH = JSON.parse(subHeadersRaw);
+          const yasak = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+          for (const [k, v] of Object.entries(parsedH || {})) {
+            if (!k || typeof v !== 'string' || !v || yasak.has(k.toLowerCase())) continue;
+            subHeaders[k] = v;
+          }
+        } catch (_) {}
+      }
+      if (subRef) {
+        subHeaders['Referer'] = safeDecode(subRef);
+      } else if (!subHeaders['Referer'] && !subHeaders['referer']) {
+        try { subHeaders['Referer'] = new URL(downloadUrl).origin + '/'; } catch (_) { subHeaders['Referer'] = downloadUrl; }
+      }
+      const subRes = await dayanikliEdgeFetch(downloadUrl, {
+        headers: subHeaders
+      }, { deneme: 2, timeoutMs: 7000 });
+      if (!subRes.ok) {
+        return res.status(200).send('WEBVTT\n\n');
+      }
       const arrayBuf = await subRes.arrayBuffer();
       let rawBuffer = Buffer.from(arrayBuf);
       if (rawBuffer.length > 2 && rawBuffer[0] === 0x1f && rawBuffer[1] === 0x8b) {
@@ -894,11 +966,11 @@ export default async function handler(req, res) {
       }
     }
 
-    let upstreamRes = await fetch(targetUrl, {
+    let upstreamRes = await dayanikliEdgeFetch(targetUrl, {
       method: req.method,
       headers: customHeaders,
       body: body
-    }).catch(() => null);
+    }, { deneme: 2, timeoutMs: 12000 }).catch(() => null);
 
     if (!upstreamRes) {
       return res.status(502).json({ error: 'Upstream fetch failed' });

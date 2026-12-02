@@ -1,0 +1,191 @@
+name: Provider Health & Drift Monitor
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Opsiyonel element listesi (örn. Magnesium,Nickel)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: provider-health-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Run provider health and schema drift probe
+        id: probe
+        run: |
+          ONLY_FLAG=""
+          if [ -n "${{ inputs.only }}" ]; then
+            ONLY_FLAG="--only=${{ inputs.only }}"
+          fi
+          node tools/saglayici-nobetci.mjs $ONLY_FLAG --json-out health.json --md-out health.md --write-domains public/alanlar.json
+          cat health.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit and push updated domains if changed
+        run: |
+          if [ -n "$(git status --porcelain -- public/alanlar.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/alanlar.json
+            git commit -m "chore(providers): update domains in public/alanlar.json"
+            git push
+          else
+            echo "public/alanlar.json unchanged; skipping commit."
+          fi
+
+      - name: Alert via GitHub Issues on drift or breakage
+        id: alert
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const health = JSON.parse(fs.readFileSync('health.json', 'utf8'));
+            const md = fs.readFileSync('health.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const LABEL = 'provider-alert';
+
+            const acil = health.sonuclar.filter((s) =>
+              ['SCHEMA_DRIFT', 'DOMAIN_DEAD', 'UPSTREAM_403', 'CF_ACCESS', 'DEGRADED_SUBTITLE'].includes(s.durum)
+            );
+            const bozukAltyazi = health.altyaziServisleri.filter((a) => !a.ok);
+            const uyariListesi = [
+              ...acil.map((s) => `${s.id}:${s.durum}`),
+              ...bozukAltyazi.map((a) => `SUB:${a.ad}`),
+            ].sort();
+            const fingerprint = uyariListesi.join('|');
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const bodyWithMeta = `<!-- fingerprint:${fingerprint} -->\n${md}\n\n---\nOtomatik Nöbetçi Çalıştırması: ${runUrl}\n`;
+
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: LABEL });
+            } catch (e) {
+              if (e.status === 404) {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: LABEL,
+                  color: 'd93f0b',
+                  description: 'Otomatik sağlayıcı şema/alan/altyazı bozulma uyarısı',
+                });
+              }
+            }
+
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: 'open',
+              labels: LABEL,
+              per_page: 10,
+            });
+            const activeIssue = openIssues[0] || null;
+            let shouldNotifyWebhook = false;
+            let webhookMessage = '';
+
+            if (uyariListesi.length === 0) {
+              if (activeIssue) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: activeIssue.number,
+                  body: `Tüm aksiyon gerektiren sağlayıcı ve altyazı kontrolleri normale döndü.\n\nDoğrulama çalıştırması: ${runUrl}`,
+                });
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: activeIssue.number,
+                  state: 'closed',
+                  body: bodyWithMeta,
+                });
+              }
+              core.setOutput('notify_webhook', 'false');
+              return;
+            }
+
+            const title = `[Sağlayıcı Uyarısı] ${uyariListesi.length} kaynakta değişim/bozulma tespit edildi`;
+            if (!activeIssue) {
+              await github.rest.issues.create({
+                owner,
+                repo,
+                title,
+                body: bodyWithMeta,
+                labels: [LABEL],
+              });
+              shouldNotifyWebhook = true;
+              webhookMessage = `${title}: ${uyariListesi.join(', ')}`;
+            } else {
+              const prevMatch = String(activeIssue.body || '').match(/<!-- fingerprint:([^>]*) -->/);
+              const prevFp = prevMatch ? prevMatch[1] : '';
+              const prevSet = new Set(prevFp ? prevFp.split('|') : []);
+              const curSet = new Set(uyariListesi);
+              const yeniBozulan = uyariListesi.filter((x) => !prevSet.has(x));
+              const duzelen = [...prevSet].filter((x) => !curSet.has(x));
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: activeIssue.number,
+                title,
+                body: bodyWithMeta,
+              });
+
+              if (prevFp !== fingerprint) {
+                const deltaLines = [
+                  '### Değişim Özeti',
+                  yeniBozulan.length ? `- **Yeni bozulanlar:** ${yeniBozulan.join(', ')}` : '- **Yeni bozulan:** Yok',
+                  duzelen.length ? `- **Düzelenler:** ${duzelen.join(', ')}` : '- **Düzelen:** Yok',
+                  `- **Çalıştırma:** ${runUrl}`,
+                ];
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: activeIssue.number,
+                  body: deltaLines.join('\n'),
+                });
+                shouldNotifyWebhook = true;
+                webhookMessage = `${title} | ${deltaLines.slice(1, 3).join(' | ')}`;
+              }
+            }
+            core.setOutput('notify_webhook', shouldNotifyWebhook ? 'true' : 'false');
+            core.setOutput('webhook_message', webhookMessage);
+
+      - name: Send optional webhook notification
+        if: steps.alert.outputs.notify_webhook == 'true' && env.ALERT_WEBHOOK_URL != ''
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          WEBHOOK_MESSAGE: ${{ steps.alert.outputs.webhook_message }}
+        run: |
+          node -e "
+          fetch(process.env.ALERT_WEBHOOK_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: process.env.WEBHOOK_MESSAGE, text: process.env.WEBHOOK_MESSAGE })
+          }).then(r => console.log('Webhook status:', r.status)).catch(e => console.warn('Webhook skipped:', e.message));
+          "
+
+      - name: Upload health report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provider-health-report
+          path: |
+            health.json
+            health.md
+          retention-days: 14

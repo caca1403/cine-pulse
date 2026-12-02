@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('CinePulseDesktop', {
   // cozulmus HTML + cookie'leri dondurur.
   ghostResolve: (url, opts) =>
     ipcRenderer.invoke('cinepulse:ghost-resolve', url, opts || {}),
+  // Genel ag yakalama cozucusu: gizli pencerede m3u8/mpd/mp4 + basliklari yakalar.
+  sniffStream: (url, opts) =>
+    ipcRenderer.invoke('cinepulse:sniff-stream', url, opts || {}),
   // Chromium ag yigini ile fetch (Node proxy CF 403 aldiginda).
   netFetch: (url, opts) =>
     ipcRenderer.invoke('cinepulse:net-fetch', url, opts || {}),

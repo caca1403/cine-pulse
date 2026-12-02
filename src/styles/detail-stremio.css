@@ -206,8 +206,10 @@
 
 .cps-ozet {
   width: 100%;
-  max-width: 780px;
+  max-width: min(780px, 100%);
+  min-width: 0;
   margin: 0.85rem 0 0.7rem;
+  box-sizing: border-box;
 }
 
 .cps-ozet .detail-storyline {
@@ -215,6 +217,10 @@
   line-height: 1.55;
   color: rgba(255, 255, 255, 0.9);
   text-align: left;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Stremio: iki satır + "daha fazla" */
@@ -399,6 +405,11 @@
 }
 
 /* ── Kadro: küçük UPPERCASE etiket + yatay kayan isim çipleri ────────────── */
+.cps-kisi-grup {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .cps-kisi-grup + .cps-kisi-grup {
   margin-top: 1rem;
 }
@@ -418,6 +429,8 @@
   overflow-x: auto;
   overflow-y: hidden;
   flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
   padding-bottom: 0.15rem;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -455,6 +468,8 @@
 /* ── Bölüm içi ekler ─────────────────────────────────────────────────────── */
 .cps-bakis-izgara {
   margin-top: 1rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cps-daha-fazla {

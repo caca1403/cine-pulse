@@ -221,9 +221,16 @@ export async function getStreams(tmdbId, mediaType = 'tv', season = 1, episode =
     const verified = await akisDogrula(streamUrl, headers);
     if (!verified) continue;
 
+    const etiket = verified.trAltyazi ? 'Nickel · Türkçe Altyazı' : 'Nickel · Orijinal';
     out.push({
+      name: 'Nickel',
+      title: `${etiket} · ${verified.kalite || '1080p'}`,
       url: streamUrl,
+      quality: verified.kalite || '1080p',
       kalite: verified.kalite,
+      format: 'm3u8',
+      isHls: true,
+      isDirectVideo: true,
       headers,
       trSes: false,
       trAltyazi: verified.trAltyazi,

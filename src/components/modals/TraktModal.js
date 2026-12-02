@@ -160,6 +160,20 @@ export function openTraktModal() {
                 <i data-lucide="link" style="width: 18px; height: 18px;"></i>
                 <span>Trakt.tv Hesabını Bağla</span>
               </button>
+
+              <details id="trakt-custom-app-details" style="margin-top: 0.25rem; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 0.75rem 0.9rem;">
+                <summary style="cursor: pointer; font-size: 0.82rem; color: #cbd5e1; font-weight: 600;">Özel Trakt Uygulama Anahtarı (İsteğe Bağlı / Sunucusuz)</summary>
+                <p style="font-size: 0.76rem; color: #94a3b8; margin: 0.5rem 0 0.6rem; line-height: 1.45;">
+                  Varsayılan köprü sunucusunda gizli anahtar yoksa veya doğrudan kendi Trakt uygulamanla bağlanmak istiyorsan <strong>trakt.tv/oauth/applications</strong> üzerinden oluşturduğun Client ID ve Client Secret bilgilerini girebilirsin.
+                </p>
+                <div style="display: flex; flex-direction: column; gap: 0.5rem;">
+                  <input id="trakt-custom-client-id" type="text" placeholder="Client ID (boşsa varsayılan kullanılır)" value="${(localStorage.getItem('cinepulse_trakt_custom_client_id') || '').replace(/"/g, '&quot;')}" style="width: 100%; padding: 0.55rem 0.7rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.28); color: #fff; font-size: 0.82rem;" />
+                  <input id="trakt-custom-client-secret" type="password" placeholder="Client Secret (doğrudan bağlantı için)" value="${(localStorage.getItem('cinepulse_trakt_custom_client_secret') || '').replace(/"/g, '&quot;')}" style="width: 100%; padding: 0.55rem 0.7rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.28); color: #fff; font-size: 0.82rem;" />
+                  <div style="display: flex; gap: 0.5rem; justify-content: flex-end;">
+                    <button type="button" id="btn-save-trakt-custom" class="btn-secondary" style="padding: 0.4rem 0.8rem; font-size: 0.78rem;">Anahtarları Kaydet</button>
+                  </div>
+                </div>
+              </details>
             ` : `
               <!-- Connected Profile Card -->
               <div class="trakt-profile-card">
@@ -353,10 +367,23 @@ export function openTraktModal() {
         };
       }
     } else {
+      const saveCustomBtn = document.getElementById('btn-save-trakt-custom');
+      const saveCustomCredentials = (silent = false) => {
+        const cid = document.getElementById('trakt-custom-client-id')?.value?.trim() || '';
+        const csec = document.getElementById('trakt-custom-client-secret')?.value?.trim() || '';
+        if (cid) localStorage.setItem('cinepulse_trakt_custom_client_id', cid);
+        else localStorage.removeItem('cinepulse_trakt_custom_client_id');
+        if (csec) localStorage.setItem('cinepulse_trakt_custom_client_secret', csec);
+        else localStorage.removeItem('cinepulse_trakt_custom_client_secret');
+        if (!silent) showToast('Özel Trakt uygulama anahtarları kaydedildi.', 'success');
+      };
+      if (saveCustomBtn) saveCustomBtn.onclick = () => saveCustomCredentials(false);
+
       // Connect Button
       const connectBtn = document.getElementById('btn-start-trakt-connect');
       if (connectBtn) {
         connectBtn.onclick = async () => {
+          saveCustomCredentials(true);
           connectBtn.disabled = true;
           connectBtn.innerHTML = `<span>Kod alınıyor...</span>`;
           try {
@@ -378,6 +405,10 @@ export function openTraktModal() {
               if (err.message !== 'Auth polling cancelled') {
                 showToast(`Bağlantı hatası: ${err.message}`, 'error');
                 render('main');
+                if (/TRAKT_CLIENT_SECRET|köprü/i.test(err.message)) {
+                  const det = document.getElementById('trakt-custom-app-details');
+                  if (det) det.open = true;
+                }
               }
             });
 
@@ -408,7 +439,7 @@ export function openTraktModal() {
               resultBox.style.display = 'block';
               resultBox.innerHTML = `
                 <strong>${res.errors.length ? 'Senkronizasyon kısmen tamamlandı' : '✓ Karşılıklı senkronizasyon tamamlandı!'}</strong><br/>
-                • ${res.pushedMoviesCount} film & ${res.pushedEpisodesCount} dizi Trakt'a yüklendi<br/>
+                • ${res.pushedMoviesCount} film, ${res.pushedEpisodesCount} dizi ve ${res.pushedPlaybackCount || 0} devam eden içerik Trakt'a yüklendi<br/>
                 • ${res.importedPlaybackCount} yarım kalan & ${res.importedHistoryCount} izlenen Trakt'tan CinePulse'a aktarıldı
               `;
             }

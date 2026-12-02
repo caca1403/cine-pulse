@@ -5258,14 +5258,24 @@ html.lowfx .media-grid > .media-card {
 -------------------------------------------------------------------------- */
 .netflix-overview-pane-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 2.5rem;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.netflix-overview-main-col,
+.netflix-overview-specs-col {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 @media (max-width: 850px) {
   .netflix-overview-pane-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1.5rem;
   }
 }
@@ -5281,6 +5291,13 @@ html.lowfx .media-grid > .media-card {
   font-size: 0.95rem;
   line-height: 1.7;
   color: #cbd5e1;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
 }
 
 .netflix-specs-table {
@@ -5308,6 +5325,7 @@ html.lowfx .media-grid > .media-card {
 .spec-label {
   font-size: 0.84rem;
   color: #94a3b8;
+  min-width: 0;
 }
 
 .spec-val {
@@ -5315,6 +5333,9 @@ html.lowfx .media-grid > .media-card {
   font-weight: 600;
   color: #ffffff;
   text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* --------------------------------------------------------------------------
@@ -6415,8 +6436,13 @@ html.lowfx .media-grid > .media-card {
   font-size: 0.90rem;
   line-height: 1.6;
   color: #94a3b8;
-  max-width: 850px;
+  width: 100%;
+  max-width: min(850px, 100%);
+  min-width: 0;
   margin: 0.4rem 0 0 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  box-sizing: border-box;
 }
 
 .dizisol-meta-actions {
@@ -17790,8 +17816,8 @@ html.native-android #player-modal .player-modal-content {
 }
 
 /* Story / overview */
-.player-story-block { max-width: 100%; display: grid; gap: .82rem; }
-.dizisol-overview { max-width: 100%; margin: 0; color: #9ca3af; font-size: .98rem; line-height: 1.8; text-wrap: pretty; }
+.player-story-block { width: 100%; max-width: 100%; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .82rem; box-sizing: border-box; }
+.dizisol-overview { width: 100%; max-width: 100%; min-width: 0; margin: 0; color: #9ca3af; font-size: .98rem; line-height: 1.8; text-wrap: pretty; overflow-wrap: anywhere; word-break: break-word; box-sizing: border-box; }
 
 /* Why-match block — gold variant */
 .player-why-match {
@@ -17913,13 +17939,13 @@ html.native-android #player-modal .player-modal-content {
 }
 
 /* Dizi ana kolon: dizi hakkinda ozet (kisa bolum ozetlerinde bosluk doldurur) */
-.dizisol-series-about { margin-top: 1rem; }
+.dizisol-series-about { margin-top: 1rem; min-width: 0; max-width: 100%; box-sizing: border-box; }
 .dizisol-series-about-title {
   margin: 0 0 .5rem; font-size: .78rem; font-weight: 900;
   letter-spacing: .08em; color: #9ca3af; text-transform: uppercase;
   padding-bottom: .55rem; border-bottom: 1px solid rgba(223, 255, 118, .12);
 }
-.dizisol-series-about-text { margin: 0; color: #cbd5e1; font-size: .9rem; line-height: 1.7; }
+.dizisol-series-about-text { margin: 0; color: #cbd5e1; font-size: .9rem; line-height: 1.7; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 @media (max-width: 640px) {
   .dizisol-series-about-text { font-size: .85rem; }
 }
@@ -21130,6 +21156,47 @@ html.native-android body {
   padding-bottom: calc(85px + env(safe-area-inset-bottom, 0px)) !important;
 }
 
+/* Android APK & dar ekranlarda Genel Bakis / overview sagdan tasma korumasi */
+html.cp-android-exoplayer #cps-genel-bakis,
+html.native-android #cps-genel-bakis,
+html.cp-android-exoplayer .netflix-overview-pane-grid,
+html.native-android .netflix-overview-pane-grid,
+html.cp-android-exoplayer .netflix-overview-main-col,
+html.native-android .netflix-overview-main-col,
+html.cp-android-exoplayer .netflix-full-overview,
+html.native-android .netflix-full-overview,
+html.cp-android-exoplayer #dizisol-overview,
+html.native-android #dizisol-overview,
+html.cp-android-exoplayer .dizisol-overview,
+html.native-android .dizisol-overview,
+html.cp-android-exoplayer .dizisol-series-about-text,
+html.native-android .dizisol-series-about-text {
+  max-width: 100% !important;
+  min-width: 0 !important;
+  overflow-wrap: anywhere !important;
+  word-break: break-word !important;
+  box-sizing: border-box !important;
+}
+
+@media (max-width: 768px) {
+  #cps-genel-bakis,
+  .netflix-overview-pane-grid,
+  .netflix-overview-main-col,
+  .netflix-overview-specs-col,
+  .netflix-full-overview,
+  .player-story-block,
+  #player-modal .dizisol-cinema-body,
+  #player-modal .dizisol-overview,
+  #dizisol-overview,
+  .dizisol-series-about-text {
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    box-sizing: border-box;
+  }
+}
+
 html.mobile-web .navbar {
   top: 0;
   padding-top: max(0.85rem, env(safe-area-inset-top));
@@ -21325,7 +21392,7 @@ html.mobile-web .mobile-dynamic-dock {
 #player-modal .player-icon-action:hover,
 #player-modal .player-utility-action:hover { color: #e7f9b5; background: rgba(223, 255, 118,.10); }
 #player-modal .dizisol-genre-chips { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .8rem; }
-#player-modal .dizisol-overview { color: #9ca3b8; font-size: .95rem; line-height: 1.7; max-width: 900px; }
+#player-modal .dizisol-overview { color: #9ca3b8; font-size: .95rem; line-height: 1.7; width: 100%; max-width: min(900px, 100%); min-width: 0; overflow-wrap: anywhere; word-break: break-word; box-sizing: border-box; }
 
 /* --- Tek akilli bar: SES & DIL + YAYIN --- */
 #player-modal .player-smart-sources-bar {

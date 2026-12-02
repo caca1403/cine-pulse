@@ -71,10 +71,22 @@ function aramaKartlariCikar(html, kok) {
   return [...kartlar.values()];
 }
 
+async function guvenliFetch(url, opts = {}, denemeSayisi = 2) {
+  for (let i = 0; i < denemeSayisi; i++) {
+    try {
+      return await fetch(url, opts);
+    } catch (e) {
+      if (i === denemeSayisi - 1) throw e;
+      await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+    }
+  }
+  return null;
+}
+
 async function hlsDogrula(m3u8Url, headers) {
   try {
-    const mr = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!mr.ok) return null;
+    const mr = await guvenliFetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
+    if (!mr?.ok) return null;
     const master = await mr.text();
     if (!/#EXTM3U/.test(master.slice(0, 300))) return null;
 
@@ -84,8 +96,8 @@ async function hlsDogrula(m3u8Url, headers) {
       const childRel = master.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
       if (!childRel) return null;
       childUrl = new URL(childRel, m3u8Url).href;
-      const cr = await fetch(childUrl, { headers, signal: zamanAsimi(7000) });
-      if (!cr.ok) return null;
+      const cr = await guvenliFetch(childUrl, { headers, signal: zamanAsimi(7000) });
+      if (!cr?.ok) return null;
       childTxt = await cr.text();
       if (!/#EXTM3U/.test(childTxt.slice(0, 300))) return null;
     }
@@ -93,11 +105,13 @@ async function hlsDogrula(m3u8Url, headers) {
     const segRel = childTxt.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
     if (!segRel) return null;
     const segUrl = new URL(segRel, childUrl).href;
-    const sr = await fetch(segUrl, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
+    // Bazı CDN'ler (örn. dystream.com) segment isteğinde Origin başlığıyla ECONNRESET verebiliyor.
+    const { Origin: _o, origin: _o2, ...segHeaders } = headers || {};
+    const sr = await guvenliFetch(segUrl, {
+      headers: { ...segHeaders, Range: 'bytes=0-1023' },
       signal: zamanAsimi(7000),
     });
-    if (!sr.ok && sr.status !== 206) return null;
+    if (!sr || (!sr.ok && sr.status !== 206)) return null;
     const ct = String(sr.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) return null;
 
@@ -187,6 +201,11 @@ export async function getStreams(tmdbId, mediaType = 'tv', season = 1, episode =
   if (!adaylar.length) return [];
 
   const gorulenKart = new Map();
+  const kartPuanla = (k) => {
+    const ad = sadeles(k.baslik);
+    return Math.max(...adaylar.map((a) => slugPuani(a, ad))) + (yilUyar(k.yil, bilgi?.yil) ? 0.15 : 0);
+  };
+
   for (const sorgu of adaylar.slice(0, 2)) {
     const html = await metinAl(`${kok}/?s=${encodeURIComponent(sorgu)}`, {
       ref: `${kok}/`,
@@ -197,30 +216,33 @@ export async function getStreams(tmdbId, mediaType = 'tv', season = 1, episode =
     for (const kart of aramaKartlariCikar(html, kok)) {
       if (!gorulenKart.has(kart.url)) gorulenKart.set(kart.url, kart);
     }
-    if (gorulenKart.size > 0) break;
+    if ([...gorulenKart.values()].some((k) => kartPuanla(k) >= 0.8)) break;
   }
 
-  // Fallback: direct slug URL if search returned nothing
-  if (gorulenKart.size === 0) {
-    const slug = slugla(adaylar[0]);
-    if (slug) {
-      gorulenKart.set(`${kok}/${slug}/`, {
-        url: `${kok}/${slug}/`,
-        slug,
-        baslik: adaylar[0],
-        yil: bilgi?.yil || null,
-      });
-    }
-  }
-
-  const eslesen = [...gorulenKart.values()]
-    .map((k) => {
-      const ad = sadeles(k.baslik);
-      const skor = Math.max(...adaylar.map((a) => slugPuani(a, ad))) + (yilUyar(k.yil, bilgi?.yil) ? 0.15 : 0);
-      return { ...k, skor };
-    })
+  let eslesen = [...gorulenKart.values()]
+    .map((k) => ({ ...k, skor: kartPuanla(k) }))
     .filter((k) => k.skor >= 0.5)
     .sort((a, b) => b.skor - a.skor)[0];
+
+  // Fallback: arama sonuçları yalnızca menü/yan çubuk kartlarından oluştuysa doğrudan slug dene
+  if (!eslesen) {
+    const slugAdaylari = [];
+    for (const a of adaylar) {
+      const sl = slugla(a);
+      if (!sl) continue;
+      slugAdaylari.push(sl);
+      if (sl.startsWith('the-') && sl.length > 6) slugAdaylari.push(sl.slice(4));
+    }
+    const ilkSlug = [...new Set(slugAdaylari)][0];
+    if (ilkSlug) {
+      eslesen = {
+        url: `${kok}/${ilkSlug}/`,
+        slug: ilkSlug,
+        baslik: adaylar[0],
+        yil: bilgi?.yil || null,
+      };
+    }
+  }
 
   if (!eslesen) return [];
 

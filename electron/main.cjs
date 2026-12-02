@@ -1206,6 +1206,189 @@ ipcMain.handle('cinepulse:ghost-resolve', async (_e, url, opts) => {
   }
 });
 
+/* ---- Genel Ag Yakalama Cozucusu (sniffStream) ---- */
+const SNIFF_AD_TRACKER_RE = /(?:^|[./_-])(doubleclick\.net|googlesyndication\.com|google-analytics\.com|googletagmanager\.com|yandex\.ru|histats\.com|popads\.net|popcash\.net|exoclick\.com|juicyads\.com|propellerads\.com|adsterra\.com|trafficjunky\.net|adnxs\.com|taboola\.com|outbrain\.com|wargamings\.net|recaptcha|gstatic\.com\/recaptcha|videosample|preroll)(?:[/?#.]|$)|\/ads?\//i;
+const SNIFF_MEDIA_RE = /(?:\.(m3u8|mpd|mp4|m4s)(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt)(?:[?#].*)?$)/i;
+const sniffWins = new Set();
+const sniffHandlers = new Map(); // webContentsId -> { onRequestHeaders, referer, extraHeaders }
+let sniffHooksInstalled = false;
+
+function isSniffMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  if (SNIFF_AD_TRACKER_RE.test(rawUrl)) return false;
+  return SNIFF_MEDIA_RE.test(rawUrl);
+}
+
+function detectSniffFormat(rawUrl) {
+  const u = String(rawUrl || '').toLowerCase();
+  if (/\.mpd(?:[?#].*)?$/.test(u)) return 'mpd';
+  if (/\.m4s(?:[?#].*)?$/.test(u)) return 'm4s';
+  if (/\.mp4(?:[?#].*)?$/.test(u)) return 'mp4';
+  if (/\.m3u8(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt)(?:[?#].*)?$/.test(u)) return 'm3u8';
+  return 'm3u8';
+}
+
+function ensureSniffSessionHooks(ses) {
+  if (sniffHooksInstalled || !ses?.webRequest) return;
+  sniffHooksInstalled = true;
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    if (!sniffHandlers.has(details.webContentsId)) return cb({});
+    const u = String(details.url || '');
+    if (SNIFF_AD_TRACKER_RE.test(u) || details.resourceType === 'font') {
+      return cb({ cancel: true });
+    }
+    cb({});
+  });
+  ses.webRequest.onBeforeSendHeaders((details, cb) => {
+    const entry = sniffHandlers.get(details.webContentsId);
+    if (!entry) return cb({ requestHeaders: details.requestHeaders });
+    const reqHeaders = { ...(details.requestHeaders || {}) };
+    if (details.resourceType === 'mainFrame' && entry.referer && !reqHeaders.Referer && !reqHeaders.referer) {
+      reqHeaders.Referer = entry.referer;
+    }
+    if (details.resourceType === 'mainFrame' && entry.extraHeaders) {
+      for (const [k, v] of Object.entries(entry.extraHeaders)) {
+        const lk = k.toLowerCase();
+        if (!['host', 'content-length', 'connection'].includes(lk) && v) {
+          reqHeaders[k] = String(v);
+        }
+      }
+    }
+    try {
+      if (isSniffMediaUrl(details.url)) {
+        entry.onMatch(details.url, reqHeaders);
+      }
+    } catch (_) {}
+    cb({ requestHeaders: reqHeaders });
+  });
+}
+
+async function sniffStream(targetUrl, opts = {}) {
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    return { ok: false, error: 'bad-url' };
+  }
+  const timeoutMs = Math.max(4000, Math.min(35000, Number(opts.timeoutMs || opts.timeout) || 15000));
+  const referer = String(opts.referer || '');
+  const userAgent = String(opts.userAgent || REAL_UA);
+  const extraHeaders = (opts.headers && typeof opts.headers === 'object') ? opts.headers : null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let nudgeTimer = null;
+    let win = null;
+    let wcId = null;
+
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (nudgeTimer) { clearTimeout(nudgeTimer); nudgeTimer = null; }
+      if (wcId !== null) sniffHandlers.delete(wcId);
+      if (win) {
+        sniffWins.delete(win);
+        try { if (!win.isDestroyed()) win.destroy(); } catch (_) {}
+        win = null;
+      }
+    };
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(payload);
+    };
+
+    try {
+      win = new BrowserWindow({
+        show: false,
+        width: 1280,
+        height: 800,
+        webPreferences: {
+          partition: 'persist:cinepulse-sniff',
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          javascript: true,
+          autoplayPolicy: 'no-user-gesture-required'
+        }
+      });
+      sniffWins.add(win);
+      win.webContents.setAudioMuted(true);
+      win.webContents.setUserAgent(userAgent);
+      wcId = win.webContents.id;
+
+      const ses = win.webContents.session;
+      ensureSniffSessionHooks(ses);
+
+      sniffHandlers.set(wcId, {
+        referer,
+        extraHeaders,
+        onMatch: async (matchedUrl, reqHeaders) => {
+          if (settled) return;
+          const headers = {};
+          const ref = reqHeaders.Referer || reqHeaders.referer || referer || targetUrl;
+          if (ref) headers.Referer = String(ref);
+          const ua = reqHeaders['User-Agent'] || reqHeaders['user-agent'] || userAgent;
+          if (ua) headers['User-Agent'] = String(ua);
+          const origin = reqHeaders.Origin || reqHeaders.origin || '';
+          if (origin) headers.Origin = String(origin);
+          let cookie = reqHeaders.Cookie || reqHeaders.cookie || '';
+          if (!cookie && ses?.cookies?.get) {
+            try {
+              const list = await ses.cookies.get({ url: matchedUrl });
+              if (Array.isArray(list) && list.length) {
+                cookie = list.map((c) => `${c.name}=${c.value}`).join('; ');
+              }
+            } catch (_) {}
+          }
+          if (cookie) headers.Cookie = String(cookie);
+          finish({
+            ok: true,
+            streamUrl: matchedUrl,
+            format: detectSniffFormat(matchedUrl),
+            headers,
+            embedUrl: targetUrl
+          });
+        }
+      });
+
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      win.on('closed', () => finish({ ok: false, error: 'sniff-closed' }));
+      win.webContents.on('render-process-gone', () => finish({ ok: false, error: 'sniff-renderer-gone' }));
+      win.webContents.on('did-finish-load', () => {
+        if (settled || !win || win.isDestroyed()) return;
+        nudgeTimer = setTimeout(() => {
+          if (settled || !win || win.isDestroyed()) return;
+          win.webContents.executeJavaScript(
+            `(function(){try{var s=document.querySelectorAll('.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.play-button,#play,#playBtn,[aria-label*="Play" i],[aria-label*="Oynat" i]');for(var i=0;i<s.length&&i<3;i++){s[i].click();}}catch(_){}})()`,
+            true
+          ).catch(() => {});
+        }, 900);
+      });
+
+      timer = setTimeout(() => finish({ ok: false, error: 'sniff-timeout' }), timeoutMs);
+
+      const loadOpts = {};
+      if (referer) loadOpts.httpReferrer = referer;
+      if (userAgent) loadOpts.userAgent = userAgent;
+      win.loadURL(targetUrl, loadOpts).catch(() => {
+        // loadURL may reject if window was already destroyed on early match
+        if (!settled) finish({ ok: false, error: 'sniff-load-failed' });
+      });
+    } catch (err) {
+      finish({ ok: false, error: String((err && err.message) || err).slice(0, 200) });
+    }
+  });
+}
+
+ipcMain.handle('cinepulse:sniff-stream', async (_e, url, opts) => {
+  try {
+    return await sniffStream(url, opts || {});
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
 // Kalici magaza IPC (ayarlar + eklenti ac/kapa durumlari).
 ipcMain.handle('cinepulse:store-get', (_e, key, fallback = null) => {
   try {
@@ -2052,6 +2235,11 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   isQuitting = true;
   verificationPlayer.close();
+  for (const sw of Array.from(sniffWins)) {
+    try { if (sw && !sw.isDestroyed()) sw.destroy(); } catch (_) { }
+  }
+  sniffWins.clear();
+  sniffHandlers.clear();
   try {
     if (ghostWin && !ghostWin.isDestroyed()) ghostWin.destroy();
   } catch (_) { }

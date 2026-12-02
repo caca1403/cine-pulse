@@ -33,10 +33,25 @@ const OS_V3 = 'https://opensubtitles-v3.strem.io';
 const kaynakOnbellek = new Map();
 const metinOnbellek = new Map();
 
-function proxyHedefUrl(hedef, api = apiUrl) {
+function proxyHedefUrl(hedef, api = apiUrl, headers = null) {
   const endpoint = api('/api/proxy');
   const ayirac = endpoint.includes('?') ? '&' : '?';
-  return `${endpoint}${ayirac}url=${encodeURIComponent(hedef)}`;
+  let url = `${endpoint}${ayirac}url=${encodeURIComponent(hedef)}`;
+  if (headers && typeof headers === 'object') {
+    const yasak = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+    const temiz = {};
+    let ref = '';
+    for (const [k, v] of Object.entries(headers)) {
+      if (!k || typeof v !== 'string' || !v) continue;
+      const lower = k.toLowerCase();
+      if (yasak.has(lower)) continue;
+      if (lower === 'referer') ref = v;
+      temiz[k] = v;
+    }
+    if (ref) url += `&ref=${encodeURIComponent(ref)}`;
+    if (Object.keys(temiz).length) url += `&headers=${encodeURIComponent(JSON.stringify(temiz))}`;
+  }
+  return url;
 }
 
 /** "tt1234567" ya da gömülü imdb kimliğini ayıklar. */
@@ -334,6 +349,136 @@ async function subsourceAdaylari({ imdbId, title, type = 'movie', season = 1, ep
   }
 }
 
+/* ── Katman 2d: Wyzie Subs (anahtarsız) & SubDL (isteğe bağlı anahtar) ─── */
+
+export function wyzieSonucAyikla(json, dil = 'tr') {
+  const kod = dil === 'en' ? 'en' : 'tr';
+  const etiket = kod === 'tr' ? 'Wyzie · Türkçe' : 'Wyzie · İngilizce';
+  const liste = Array.isArray(json) ? json : (Array.isArray(json?.subtitles) ? json.subtitles : []);
+  if (!liste.length) return [];
+
+  const hedef = kod === 'tr'
+    ? new Set(['tr', 'tur', 'turkish', 'türkçe', 'turkce'])
+    : new Set(['en', 'eng', 'english', 'ingilizce']);
+
+  return liste
+    .filter((s) => {
+      if (!s || typeof s !== 'object' || !s.url) return false;
+      const raw = String(s.language || s.lang || s.display || '').trim().toLowerCase();
+      return hedef.has(raw);
+    })
+    .slice(0, 2)
+    .map((s) => ({
+      dil: kod,
+      etiket,
+      url: String(s.url).trim(),
+    }));
+}
+
+async function wyzieAdaylari({ imdbId, tmdbId, type = 'movie', season = 1, episode = 1 } = {}, timeoutMs = 3000) {
+  try {
+    const id = imdbKimligi(imdbId) || (tmdbId ? String(tmdbId).trim() : '');
+    if (!id) return [];
+    const params = new URLSearchParams({ id, language: 'tr,en' });
+    if (String(type) === 'tv' && Number(season) > 0 && Number(episode) > 0) {
+      params.set('season', String(Number(season)));
+      params.set('episode', String(Number(episode)));
+    }
+    const res = await fetch(`https://sub.wyzie.ru/search?${params.toString()}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const veri = await res.json();
+    return [
+      ...wyzieSonucAyikla(veri, 'tr'),
+      ...wyzieSonucAyikla(veri, 'en'),
+    ];
+  } catch (_) {
+    return [];
+  }
+}
+
+function subdlApiAnahtari() {
+  try {
+    if (typeof globalThis?.SUBDL_API_KEY === 'string' && globalThis.SUBDL_API_KEY.trim()) {
+      return globalThis.SUBDL_API_KEY.trim();
+    }
+    if (typeof process !== 'undefined' && process?.env?.SUBDL_API_KEY) {
+      return String(process.env.SUBDL_API_KEY).trim();
+    }
+    if (typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function') {
+      const k = window.localStorage.getItem('cinepulse_subdl_key') || window.localStorage.getItem('subdl_api_key');
+      if (k && k.trim()) return k.trim();
+    }
+  } catch (_) {
+    return '';
+  }
+  return '';
+}
+
+export function subdlSonucAyikla(json, dil = 'tr') {
+  const kod = dil === 'en' ? 'en' : 'tr';
+  const etiket = kod === 'tr' ? 'SubDL · Türkçe' : 'SubDL · İngilizce';
+  const liste = Array.isArray(json?.subtitles) ? json.subtitles : [];
+  if (!liste.length) return [];
+
+  const hedef = kod === 'tr'
+    ? new Set(['tr', 'tur', 'turkish', 'türkçe', 'turkce'])
+    : new Set(['en', 'eng', 'english', 'ingilizce']);
+
+  return liste
+    .filter((s) => {
+      if (!s || typeof s !== 'object' || !s.url) return false;
+      const raw = String(s.lang || s.language || '').trim().toLowerCase();
+      return hedef.has(raw);
+    })
+    .slice(0, 2)
+    .map((s) => {
+      const rawUrl = String(s.url).trim();
+      const fullUrl = rawUrl.startsWith('/') ? `https://dl.subdl.com${rawUrl}` : rawUrl;
+      return {
+        dil: kod,
+        etiket,
+        url: fullUrl,
+        ikili: true,
+      };
+    });
+}
+
+async function subdlAdaylari({ imdbId, title, type = 'movie', season = 1, episode = 1 } = {}, timeoutMs = 3000) {
+  try {
+    const apiKey = subdlApiAnahtari();
+    if (!apiKey) return [];
+    const imdb = imdbKimligi(imdbId);
+    if (!imdb && !title) return [];
+    const params = new URLSearchParams({
+      api_key: apiKey,
+      languages: 'TR,EN',
+      type: String(type) === 'tv' ? 'tv' : 'movie',
+    });
+    if (imdb) params.set('imdb_id', imdb);
+    else params.set('film_name', String(title).trim());
+    if (String(type) === 'tv' && Number(season) > 0 && Number(episode) > 0) {
+      params.set('season_number', String(Number(season)));
+      params.set('episode_number', String(Number(episode)));
+    }
+    const res = await fetch(`https://api.subdl.com/api/v1/subtitles?${params.toString()}`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const veri = await res.json();
+    if (veri?.status === false) return [];
+    return [
+      ...subdlSonucAyikla(veri, 'tr'),
+      ...subdlSonucAyikla(veri, 'en'),
+    ];
+  } catch (_) {
+    return [];
+  }
+}
+
 async function sunucuAdaylari(params, timeoutMs = 4200) {
   try {
     const res = await fetch(sunucuAraUrl(params), {
@@ -355,22 +500,38 @@ async function sunucuAdaylari(params, timeoutMs = 4200) {
  * saf, test edilebilir. Bağıl ve OpenSubtitles-yollu adresler ATLANIR
  * (OS kendi katmanından gelir; bağıl adres native köprüde çözülmez).
  */
+function altyaziDiliBelirle(hamDil, etiket = '') {
+  const d = String(hamDil || '').trim().toLowerCase();
+  if (d === 'en' || d === 'eng' || d === 'english' || d === 'ingilizce') return 'en';
+  if (d === 'tr' || d === 'tur' || d === 'turkish' || d === 'türkçe' || d === 'turkce') return 'tr';
+  const low = String(etiket || '').toLowerCase();
+  if (/\b(en|eng|english)\b|ingiliz/.test(low)) return 'en';
+  return 'tr';
+}
+
 export function kaynakAltyaziAdaylari(srv) {
   const liste = [];
-  const ekle = (url, etiket) => {
-    const s = String(url || '');
+  const ekle = (url, etiket, dil = 'tr', headers = null) => {
+    const s = String(url || '').trim();
     if (!/^https?:\/\//i.test(s)) return;
     if (/\/api\/subtitles/i.test(s)) return; // OS satırı — çift kopya olmasın
     if (liste.some(x => x.url === s)) return;
-    liste.push({ dil: 'tr', etiket: etiket || 'Kaynak altyazısı', url: s, kaynak: true });
+    liste.push({
+      dil: altyaziDiliBelirle(dil, etiket),
+      etiket: etiket || 'Kaynak altyazısı',
+      url: s,
+      kaynak: true,
+      ...(headers && typeof headers === 'object' ? { headers } : {}),
+    });
   };
   // dizisol vb. çekirdeklerin TR altyazı alanı — alan ADI TR iddia eder.
-  if (srv?.altyaziUrl) ekle(srv.altyaziUrl, 'Kaynak altyazısı (Türkçe)');
+  if (srv?.altyaziUrl) ekle(srv.altyaziUrl, 'Kaynak altyazısı (Türkçe)', 'tr', srv?.headers || null);
   for (const s of (Array.isArray(srv?.subtitles) ? srv.subtitles : [])) {
-    if (!s?.src) continue;
-    const lbl = String(s.label || '');
+    const subUrl = s?.src || s?.url || s?.file;
+    if (!subUrl) continue;
+    const lbl = String(s.label || s.name || s.title || '');
     if (/opensubtitles/i.test(lbl)) continue; // OS satırını kendi katmanı besler
-    ekle(s.src, lbl || 'Kaynak altyazısı');
+    ekle(subUrl, lbl || 'Kaynak altyazısı', s?.lang || s?.language || '', s?.headers || srv?.headers || null);
   }
   return liste;
 }
@@ -396,16 +557,19 @@ export async function altyaziAdaylari({ imdbId, tmdbId, title, type = 'movie', s
   if ((!imdb || !trVar || !adaylar.some(a => a.dil === 'en')) && (imdb || tmdbId || title)) {
     const kalan = Math.max(2500, timeoutMs - 1000);
     const isDesktop = typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true;
-    const [ara, rest, subsource] = await Promise.all([
+    const [ara, rest, wyzie, subdl] = await Promise.all([
       isDesktop
         ? Promise.resolve([])
         : sunucuAdaylari({ imdbId: imdb, tmdbId, title, type, season, episode }, Math.min(2500, kalan)),
       restAdaylari({ imdbId: imdb, title, season, episode }, kalan),
-      !trVar
-        ? subsourceAdaylari({ imdbId: imdb, title, type, season, episode }, Math.min(3000, kalan))
-        : Promise.resolve([])
+      wyzieAdaylari({ imdbId: imdb, tmdbId, type, season, episode }, Math.min(3000, kalan)),
+      subdlAdaylari({ imdbId: imdb, title, type, season, episode }, Math.min(3000, kalan))
     ]);
-    const birlesik = altyaziBirlestir(adaylar, altyaziBirlestir(altyaziBirlestir(ara, rest), subsource));
+    const yedekler = altyaziBirlestir(
+      altyaziBirlestir(ara, rest),
+      altyaziBirlestir(wyzie, subdl)
+    );
+    const birlesik = altyaziBirlestir(adaylar, yedekler);
     if (birlesik.length) kaynakOnbellek.set(anahtar, birlesik);
     return birlesik;
   }
@@ -434,29 +598,29 @@ function metinCoz(bayt) {
 
 /** Bir altyazı kaynağını indirir ve WebVTT metnine çevirir. */
 export async function altyaziVttMetni(kaynak, timeoutMs = 5000) {
-  const url = typeof kaynak === 'string' ? kaynak : kaynak?.url;
+  const url = typeof kaynak === 'string' ? kaynak : (kaynak?.url || kaynak?.src || kaynak?.file);
   if (!url) return null;
   if (metinOnbellek.has(url)) return metinOnbellek.get(url);
   try {
     // Çapraz-kaynak sağlayıcı/OS alt-yazıları CORS'suz olabilir → vekilden geçir.
     const ikili = !!(kaynak && typeof kaynak === 'object' && kaynak.ikili);
-    const hedef = (kaynak?.kaynak || ikili) && /^https?:\/\//i.test(url)
-      ? proxyHedefUrl(url)
+    const hdr = kaynak && typeof kaynak === 'object' ? kaynak.headers : null;
+    const hedef = (kaynak?.kaynak || ikili || hdr) && /^https?:\/\//i.test(url)
+      ? proxyHedefUrl(url, apiUrl, hdr)
       : url;
     const res = await fetch(hedef, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
-    if (ikili) {
+    let metin = '';
+    if (typeof res.arrayBuffer === 'function') {
       const ham = await acIkili(new Uint8Array(await res.arrayBuffer()));
       if (!ham) return null;
-      const metin = metinCoz(ham);
-      if (!metin || metin.length < 16) return null;
-      const vtt = srtToVtt(metin);
-      metinOnbellek.set(url, vtt);
-      return vtt;
+      metin = metinCoz(ham);
+    } else if (typeof res.text === 'function') {
+      metin = await res.text();
     }
-    const ham = await res.text();
-    if (!ham || ham.length < 16 || !/WEBVTT|\d{2}:\d{2}:\d{2}[,.]\d{2,3}/.test(ham.slice(0, 2000))) return null;
-    const vtt = srtToVtt(ham);
+    if (!metin || metin.length < 16) return null;
+    if (!ikili && !/WEBVTT|\d{1,2}:\d{2}:\d{2}[,.]\d{2,3}|\{\d+\}\{\d+\}/i.test(metin.slice(0, 2000))) return null;
+    const vtt = srtToVtt(metin);
     metinOnbellek.set(url, vtt);
     return vtt;
   } catch (_) {

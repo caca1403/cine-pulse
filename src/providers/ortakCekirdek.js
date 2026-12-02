@@ -24,34 +24,71 @@ export function zamanAsimi(ms) {
   }
 }
 
+function basliklariKur(varsayilanAccept, { ref = '', ua = '', govde = null, varsayilanCt = '', basliklar = {} } = {}) {
+  const out = { Accept: varsayilanAccept };
+  if (govde != null && varsayilanCt) out['Content-Type'] = varsayilanCt;
+  Object.assign(out, basliklar || {});
+  if (ua && !out['User-Agent'] && !out['user-agent']) out['User-Agent'] = ua;
+  if (ref && !out.Referer && !out.referer) out.Referer = ref;
+  return out;
+}
+
+async function denemeliFetch(adres, { method = 'GET', headers = {}, body = undefined, ms = 10000, deneme = 2 } = {}) {
+  for (let i = 0; i < Math.max(1, deneme); i++) {
+    try {
+      const yanit = await fetch(adres, {
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal: zamanAsimi(ms),
+      });
+      if (yanit && yanit.status >= 502 && i < deneme - 1 && (method === 'GET' || method === 'HEAD')) {
+        await new Promise((r) => setTimeout(r, 150));
+        continue;
+      }
+      return yanit;
+    } catch (hata) {
+      if (i >= deneme - 1 || hata?.name === 'AbortError' || (method !== 'GET' && method !== 'HEAD')) {
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  return null;
+}
+
 /** Basit düz-metin GET; hata boş string döner (çekirdekler denemeye devam eder). */
-export async function metinAl(adres, { ref = '', ms = 10000, basliklar = {} } = {}) {
+export async function metinAl(adres, { ref = '', ua = '', ms = 10000, basliklar = {}, deneme = 2 } = {}) {
   try {
-    const yanit = await fetch(adres, {
-      headers: { Accept: 'text/html,application/xhtml+xml,*/*', ...basliklar, ...(ref ? { Referer: ref } : {}) },
-      signal: zamanAsimi(ms),
+    const yanit = await denemeliFetch(adres, {
+      method: 'GET',
+      headers: basliklariKur('text/html,application/xhtml+xml,*/*', { ref, ua, basliklar }),
+      ms,
+      deneme,
     });
-    if (!yanit.ok) return '';
+    if (!yanit || !yanit.ok) return '';
     return await yanit.text();
   } catch (_) {
     return '';
   }
 }
 
-export async function jsonAl(adres, { ref = '', ms = 10000, govde = null, basliklar = {} } = {}) {
+export async function jsonAl(adres, { ref = '', ua = '', ms = 10000, govde = null, basliklar = {}, deneme = 2 } = {}) {
   try {
-    const yanit = await fetch(adres, {
+    const yanit = await denemeliFetch(adres, {
       method: govde == null ? 'GET' : 'POST',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        ...(govde != null ? { 'Content-Type': 'application/json' } : {}),
-        ...basliklar,
-        ...(ref ? { Referer: ref } : {}),
-      },
+      headers: basliklariKur('application/json, text/plain, */*', {
+        ref,
+        ua,
+        govde,
+        varsayilanCt: 'application/json',
+        basliklar,
+      }),
       body: govde == null ? undefined : (typeof govde === 'string' ? govde : JSON.stringify(govde)),
-      signal: zamanAsimi(ms),
+      ms,
+      deneme,
     });
-    if (!yanit.ok) return null;
+    if (!yanit || !yanit.ok) return null;
     return await yanit.json();
   } catch (_) {
     return null;
@@ -60,20 +97,22 @@ export async function jsonAl(adres, { ref = '', ms = 10000, govde = null, baslik
 
 /** CP-1254 gibi eski kodlamalı JSON'lar için bayt tabanlı okuma; UTF-8 bozuksa
  *  windows-1254 → latin1 ile tekrar çözer. */
-export async function jsonBayt(adres, { ref = '', ms = 10000, govde = null, basliklar = {} } = {}) {
+export async function jsonBayt(adres, { ref = '', ua = '', ms = 10000, govde = null, basliklar = {}, deneme = 2 } = {}) {
   try {
-    const yanit = await fetch(adres, {
+    const yanit = await denemeliFetch(adres, {
       method: govde == null ? 'GET' : 'POST',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-        ...(govde != null ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' } : {}),
-        ...basliklar,
-        ...(ref ? { Referer: ref } : {}),
-      },
+      headers: basliklariKur('application/json, text/plain, */*', {
+        ref,
+        ua,
+        govde,
+        varsayilanCt: 'application/x-www-form-urlencoded; charset=UTF-8',
+        basliklar,
+      }),
       body: govde == null ? undefined : govde,
-      signal: zamanAsimi(ms),
+      ms,
+      deneme,
     });
-    if (!yanit.ok) return null;
+    if (!yanit || !yanit.ok) return null;
     const bayt = new Uint8Array(await yanit.arrayBuffer());
     let metin;
     try {

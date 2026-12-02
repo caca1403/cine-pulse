@@ -56,7 +56,10 @@
   font-size: 0.81rem;
   font-weight: 600;
   letter-spacing: 0.02em;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   /* Metin sola dagilip genişlik akar */
 }
 

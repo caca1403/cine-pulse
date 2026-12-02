@@ -124,6 +124,25 @@ final class NativePageResolver {
         });
     }
 
+    void sniffStream(final String id, final String url, final int timeoutMs,
+                     final String userAgent, final String referer, final String headersJson,
+                     final Callback callback) {
+        final long queuedDeadline = System.currentTimeMillis() + (timeoutMs <= 0 ? 15000 : timeoutMs);
+        main.post(() -> {
+            jobs.add(() -> {
+                Callback done = (requestId, json) -> {
+                    callback.onResult(requestId, json);
+                    main.post(() -> { finish(); busy = false; drain(); });
+                };
+                final long remaining = queuedDeadline - System.currentTimeMillis();
+                if (remaining < 1000) { done.onResult(id, "{\"ok\":false,\"error\":\"sniff-queue-timeout\"}"); return; }
+                try { startSniff(id, url, (int) remaining, userAgent, referer, headersJson, done); }
+                catch (Throwable error) { done.onResult(id, errorJson(error)); }
+            });
+            drain();
+        });
+    }
+
     private void drain() {
         if (busy || jobs.isEmpty()) return;
         busy = true; jobs.remove().run();
@@ -681,5 +700,187 @@ final class NativePageResolver {
         } catch (Throwable ignored) {}
         holder = null;
         webView = null;
+    }
+
+    private static boolean isSniffAdOrTracker(String candidate) {
+        return candidate == null || candidate.matches(
+            "(?i).*(/ads?/|preroll|vast|doubleclick\\.net|googlesyndication\\.com|google-analytics\\.com|googletagmanager\\.com|videosample|popads|popcash|exoclick|adsterra|histats\\.com|yandex\\.ru|taboola|outbrain|recaptcha|gstatic\\.com/recaptcha).*"
+        );
+    }
+
+    private static boolean isSniffMediaUrl(String candidate) {
+        if (candidate == null || !candidate.matches("(?i)^https?://.+")) return false;
+        if (isSniffAdOrTracker(candidate)) return false;
+        return candidate.matches("(?i).*\\.(m3u8|mpd|mp4|m4s)([?#].*)?$")
+            || candidate.matches("(?i).*(/master\\.txt|/txt/master|/playlist\\.txt)([?#].*)?$");
+    }
+
+    private static String detectSniffFormat(String candidate) {
+        if (candidate == null) return "m3u8";
+        String low = candidate.toLowerCase(java.util.Locale.ROOT);
+        if (low.matches(".*\\.mpd([?#].*)?$")) return "mpd";
+        if (low.matches(".*\\.m4s([?#].*)?$")) return "m4s";
+        if (low.matches(".*\\.mp4([?#].*)?$")) return "mp4";
+        return "m3u8";
+    }
+
+    private void startSniff(final String id, final String url, final int timeoutMs,
+                            final String userAgent, final String referer, final String headersJson,
+                            final Callback callback) {
+        finish();
+        final java.util.concurrent.atomic.AtomicBoolean matched = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final String effectiveUa = (userAgent != null && !userAgent.isEmpty()) ? userAgent : CLEAN_UA;
+
+        WebView view = new WebView(activity);
+        view.setTag(id);
+        WebSettings settings = view.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setUserAgentString(effectiveUa);
+        settings.setDomStorageEnabled(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setUseWideViewPort(false);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        cookies.setAcceptThirdPartyCookies(view, true);
+
+        FrameLayout container = new FrameLayout(activity);
+        container.setLayoutParams(new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        container.setAlpha(0.01f);
+        container.addView(view, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        ViewGroup root = activity.findViewById(android.R.id.content);
+        if (root == null) throw new IllegalStateException("icerik kaplamasi bulunamadi");
+        root.addView(container, 0);
+        webView = view;
+        holder = container;
+
+        view.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                if (webView != v || matched.get()) return null;
+                String candidate = request.getUrl() != null ? request.getUrl().toString() : "";
+                if (isSniffMediaUrl(candidate) && matched.compareAndSet(false, true)) {
+                    try {
+                        JSONObject hdrs = new JSONObject();
+                        Map<String, String> reqHdrs = request.getRequestHeaders();
+                        if (reqHdrs != null) {
+                            for (Map.Entry<String, String> e : reqHdrs.entrySet()) {
+                                String k = e.getKey();
+                                if (k == null) continue;
+                                String lk = k.toLowerCase(java.util.Locale.ROOT);
+                                if ("host".equals(lk) || "content-length".equals(lk) || "connection".equals(lk)) continue;
+                                if (e.getValue() != null && !e.getValue().isEmpty()) {
+                                    hdrs.put(k, e.getValue());
+                                }
+                            }
+                        }
+                        if (!hdrs.has("Referer") && !hdrs.has("referer")) {
+                            hdrs.put("Referer", (referer != null && !referer.isEmpty()) ? referer : url);
+                        }
+                        if (!hdrs.has("User-Agent") && !hdrs.has("user-agent")) {
+                            hdrs.put("User-Agent", effectiveUa);
+                        }
+                        if (!hdrs.has("Cookie") && !hdrs.has("cookie")) {
+                            String ck = null;
+                            try { ck = CookieManager.getInstance().getCookie(candidate); } catch (Throwable ignored) {}
+                            if (ck == null || ck.isEmpty()) {
+                                try { ck = CookieManager.getInstance().getCookie(url); } catch (Throwable ignored) {}
+                            }
+                            if (ck != null && !ck.isEmpty()) hdrs.put("Cookie", ck);
+                        }
+                        JSONObject res = new JSONObject();
+                        res.put("ok", true);
+                        res.put("streamUrl", candidate);
+                        res.put("format", detectSniffFormat(candidate));
+                        res.put("headers", hdrs);
+                        res.put("embedUrl", url);
+                        final String payload = res.toString();
+                        main.post(() -> callback.onResult(id, payload));
+                    } catch (Throwable err) {
+                        main.post(() -> callback.onResult(id, errorJson(err)));
+                    }
+                }
+                return super.shouldInterceptRequest(v, request);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                return false;
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail detail) {
+                if (matched.compareAndSet(false, true)) {
+                    main.post(() -> callback.onResult(id, "{\"ok\":false,\"error\":\"sniff-renderer-gone\"}"));
+                } else {
+                    close();
+                }
+                return true;
+            }
+        });
+
+        final long deadline = System.currentTimeMillis() + timeoutMs;
+        final Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8");
+        if (referer != null && !referer.isEmpty()) headers.put("Referer", referer);
+        if (headersJson != null && !headersJson.isEmpty()) {
+            try {
+                JSONObject extra = new JSONObject(headersJson);
+                java.util.Iterator<String> keys = extra.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String lk = k.toLowerCase(java.util.Locale.ROOT);
+                    if ("host".equals(lk) || "cookie".equals(lk) || "user-agent".equals(lk)
+                        || "referer".equals(lk) || "content-length".equals(lk)) continue;
+                    String val = extra.optString(k, "");
+                    if (!val.isEmpty()) headers.put(k, val);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        pollTask = new Runnable() {
+            private int nudges = 0;
+            @Override
+            public void run() {
+                if (webView != view || matched.get()) return;
+                if (System.currentTimeMillis() >= deadline) {
+                    if (matched.compareAndSet(false, true)) {
+                        callback.onResult(id, "{\"ok\":false,\"error\":\"sniff-timeout\"}");
+                    }
+                    return;
+                }
+                if (nudges < 2) {
+                    nudges++;
+                    try {
+                        view.evaluateJavascript(NUDGE_JS, raw -> {
+                            try {
+                                JSONObject sar = new JSONObject("{\"v\":" + raw + "}");
+                                JSONObject j = new JSONObject(sar.getString("v"));
+                                JSONObject w = j.optJSONObject("w");
+                                if (w != null) tapWidget(view, w.getDouble("x"), w.getDouble("y"));
+                            } catch (Throwable ignored) {}
+                        });
+                    } catch (Throwable ignored) {}
+                }
+                main.postDelayed(this, 1200);
+            }
+        };
+
+        try {
+            view.loadUrl(url, headers);
+        } catch (Throwable error) {
+            if (matched.compareAndSet(false, true)) {
+                callback.onResult(id, errorJson(error));
+            }
+            return;
+        }
+        main.postDelayed(pollTask, 1200);
     }
 }

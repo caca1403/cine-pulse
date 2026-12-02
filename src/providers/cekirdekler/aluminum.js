@@ -124,6 +124,29 @@ function mutlakUrl(yol, kok) {
   return `${kok}${ham.startsWith('/') ? '' : '/'}${ham}`;
 }
 
+async function nodeCurlAl(adres, { ref = '', ms = 9000, ua = UA, basliklar = {} } = {}) {
+  if (typeof process === 'undefined' || !process.versions?.node) return '';
+  try {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const bin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sL', '--max-time', String(Math.max(3, Math.ceil(ms / 1000))), '-A', ua];
+    if (ref) args.push('-e', ref);
+    for (const [k, v] of Object.entries(basliklar || {})) {
+      if (!k || v == null || v === '') continue;
+      const lk = k.toLowerCase();
+      if (lk === 'user-agent' || lk === 'referer') continue;
+      args.push('-H', `${k}: ${v}`);
+    }
+    args.push(adres);
+    const { stdout } = await execFileAsync(bin, args, { maxBuffer: 6 * 1024 * 1024, timeout: ms + 2500 });
+    return String(stdout || '');
+  } catch (_) {
+    return '';
+  }
+}
+
 async function sayfaAc(adres, { ref = '', ms = 10000, webview = true, dogrudanWebview = false, media = false, cerez = false, ua = UA } = {}) {
   const wvHeaders = cerez ? { Cookie: DBX_CEREZ } : undefined;
   if (dogrudanWebview && webview && hasNativeWebViewResolver()) {
@@ -140,7 +163,7 @@ async function sayfaAc(adres, { ref = '', ms = 10000, webview = true, dogrudanWe
   }
 
   const etkinMs = hasNativeWebViewResolver() && webview ? Math.max(ms, 26000) : ms;
-  const govde = await metinAl(adres, {
+  let govde = await metinAl(adres, {
     ref: ref || undefined,
     ms: etkinMs,
     basliklar: {
@@ -149,6 +172,18 @@ async function sayfaAc(adres, { ref = '', ms = 10000, webview = true, dogrudanWe
       ...(cerez ? { Cookie: DBX_CEREZ } : {}),
     },
   });
+  if (engelMi(govde) && !hasNativeWebViewResolver()) {
+    const curlGovde = await nodeCurlAl(adres, {
+      ref,
+      ms: etkinMs,
+      ua,
+      basliklar: {
+        Accept: 'text/html,application/xhtml+xml,*/*',
+        ...(cerez ? { Cookie: DBX_CEREZ } : {}),
+      },
+    });
+    if (!engelMi(curlGovde)) govde = curlGovde;
+  }
   if (!engelMi(govde)) return govde;
   if (!webview || !hasNativeWebViewResolver()) return '';
 
@@ -231,8 +266,9 @@ async function icerikBul(adaylar, hedefYil, kok) {
     .map((x) => x.url);
   if (sirali.length) return sirali.slice(0, 2);
 
-  // Deterministik slug yedeği
-  const sl = slugla(adaylar[0]);
+  // Deterministik slug yedeği (sayısal TMDB kimliği ile geçersiz URL üretme)
+  const ilkAday = String(adaylar[0] || '').trim();
+  const sl = /^\d+$/.test(ilkAday) ? '' : slugla(ilkAday);
   return sl ? [`${kok}/diziler/${sl}/`, `${kok}/${sl}/`] : [];
 }
 
@@ -481,6 +517,15 @@ async function iframeCoz(iframeUrl, referer, etiket, kok) {
         ms: 8000,
         basliklar: { 'User-Agent': aktifUa, Accept: '*/*' },
       });
+    }
+    if (!/#EXTM3U/.test(String(pl).slice(0, 300))) {
+      const curlPl = await nodeCurlAl(akisUrl, {
+        ref: hamSonuc.referer || `${kok}/`,
+        ms: 8000,
+        ua: aktifUa,
+        basliklar: { Accept: '*/*' },
+      });
+      if (/#EXTM3U/.test(String(curlPl).slice(0, 300))) pl = curlPl;
     }
     if (!/#EXTM3U/.test(String(pl).slice(0, 300))) return null;
   }

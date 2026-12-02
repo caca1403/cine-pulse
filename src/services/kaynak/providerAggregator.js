@@ -13,6 +13,7 @@
 import { fetchDramaDizilerimEpisodeSources } from './dramaDizilerimScraper.js';
 import { fetchDramalarEpisodeSources } from './dramalarScraper.js';
 import { dogrulanmislariAyir } from './kaynakDogrulayici.js';
+import { torrentKaynaklariBul } from './torrentKaynak.js';
 import { kaynakTara, gercekKaynakEtiketi, oynatmaAdresi } from '../../providers/vekil.js';
 import { kapiAnahtari, sicildeMi, oluKaydet } from './kaynakKapisi.js';
 import { anahtarOlustur, kimlikOlustur, onbellekYaz } from './kaynakOnbellek.js';
@@ -338,11 +339,27 @@ function isValidStream(s) {
 /** Kısa dizi hatları kendi CDN'inden gelir; sıralama doğrudan yayında kalite
  *  sırasına göre yapılır (1080p → 720p → 480p). */
 function siralamaSkoru(s) {
+  if (s?.sicilli || s?.dogrulanamadi) return 50;
   if (s?.requiresVerification) return 10;
   const hay = `${s.displayName || s.name || ''} ${s.streamUrl || s.url || ''}`.toLowerCase();
   const kalite = /\b(?:4k|2160p)\b/.test(hay) ? 0 : /\b1080p\b/.test(hay) ? 1 : /\b720p\b/.test(hay) ? 2 : /\b480p\b/.test(hay) ? 3 : 1;
-  const dogrudan = /\.(m3u8|mp4|mkv|webm|m4s)(\?|#|$)/i.test(hay) || hay.includes('/api/hls_proxy') ? 0 : 5;
+  const dogrudan = /\.(m3u8|mp4|mkv|webm|m4s|mpd)(\?|#|$)/i.test(hay) || hay.includes('/api/hls_proxy') ? 0 : 5;
   return kalite + dogrudan;
+}
+
+const DOGRUDAN_AKIS_RE = /\.(m3u8|mp4|mkv|webm|m4s|mpd)([?&#]|$)/i;
+function dogrudanAkisMi(item) {
+  if (!item) return false;
+  if (item.gomulu === true || item.isIframe || item.type === 'embed' || item.isSayfa || item.isPageEmbed) {
+    return false;
+  }
+  let u = String(item.hamAdres || item.streamUrl || item.url || '');
+  for (let i = 0; i < 3; i += 1) {
+    const m = u.match(/[?&]url=([^&]+)/i);
+    if (!m) break;
+    try { u = decodeURIComponent(m[1]); } catch (_) { break; }
+  }
+  return DOGRUDAN_AKIS_RE.test(u);
 }
 
 /* TÜM KAYNAKLAR — GERÇEK ses/altyazı izi tespiti (kullanıcı 2026-10-18: "isDual
@@ -752,26 +769,33 @@ export async function getStreamingServersProgressive({
         // `streamUrl||url` olduğu için boş adresli satır dedup'a giremez ve her
         // partide yeniden listelenebilirdi — aggregator kapısında elenir.
         if (!(item.streamUrl || item.url)) continue;
-        // KALICI SİCİL: daha önce KESİN ölü kanıtlanmış kaynak hiç listelenmez;
-        // fail-open için geride tutulur (liste boş kalırsa geri açılır).
-        if (!item.oncedenDogrulandi && !item.requiresVerification && sicildeMi(item)) { gizlenen.push({ item, category }); continue; }
+        // OTURUM İÇİ YUMUŞAK SİCİL: geçici 403/timeout yüzünden sağlam kaynaklar
+        // kalıcı silinmez; yalnız düşük öncelikle sona atılır.
+        if (!item.oncedenDogrulandi && !item.requiresVerification && sicildeMi(item)) {
+          item.sicilli = true;
+          item.dogrulanamadi = true;
+        }
         const key = `${(item.id || '').split('_').slice(0, 2).join('_')}||${(item.streamUrl || '').toLowerCase()}`;
         if (seenUrls[category].has(key)) continue;
         seenUrls[category].add(key);
-        // Önceden doğrulanmış akışlar (oncedenDogrulandi: true) KAPIYI ATLAR,
-        // arayüze ANINDA yayınlanır — "Direkt İzle" anında kaynak listesi için.
-        if (item.oncedenDogrulandi === true || item.requiresVerification === true) {
+        // Doğrudan akışlar (m3u8/mp4/mkv/webm/m4s/mpd) ve önceden doğrulanmış akışlar
+        // doğrulamaKuyrugu'nu beklemeden ANINDA listeye girip yayinlaKismi() ile verilir.
+        if (item.oncedenDogrulandi === true || item.requiresVerification === true || dogrudanAkisMi(item)) {
           oncedenDogrulanmis.push(item);
         } else {
           added.push(item);
         }
       }
-      // Önceden doğrulanmış akışlar: kapıyı atla, ANINDA yayınla
+      // Doğrudan ve önceden doğrulanmış akışlar: kapıyı beklemeden ANINDA yayınla
       if (oncedenDogrulanmis.length) {
         const hedef = category === 'subtitled' ? currentSubtitled : currentDubbed;
         for (const item of oncedenDogrulanmis) {
           if (!hedef.some((x) => x.anahtar && x.anahtar === item.anahtar)) hedef.push(item);
         }
+        hedef.sort((a, b) => {
+          const e = (a.sicilli || a.dogrulanamadi ? 1 : 0) - (b.sicilli || b.dogrulanamadi ? 1 : 0);
+          return e !== 0 ? e : siralamaSkoru(a) - siralamaSkoru(b);
+        });
         if (!derin) {
           const karsiKategori = category === 'dubbed' ? 'subtitled' : 'dubbed';
           const kopyalar = ciftDilKopyalari(oncedenDogrulanmis, karsiKategori);
@@ -870,6 +894,9 @@ export async function getStreamingServersProgressive({
 
     await Promise.allSettled([
       kahramanTaramasi,
+      // Torrent yedek kaynakları (YTS / EZTV / apibay) — paralel, 6 sn timeout, subtitled havuzuna
+      !kisaDizi && (imdbId || targetTitle) && torrentKaynaklariBul({ type, imdbId, title: targetTitle, season, episode, signal })
+        .then(res => addStreams(res, 'subtitled')).catch(() => []),
       // Dora — kesintisiz CDN 1080p HLS
       // (.catch(()=>[]) dönüş değeri AYNI; hata artık saglayiciHatasi'nda kodlanır — D-2)
       kisaDizi && fetchDramalarEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })

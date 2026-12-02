@@ -1,3 +1,12 @@
+## CinePulse v2.5.2 — Hız, Genel Çözücü, TR Dublaj ve Trakt/Altyazı Güncellemesi
+
+### 🚀 2.5.2 Değişiklikleri
+- **Anında Açılış & Tier-1 Hızlandırma:** Oynatma önündeki seri doğrulama blokajı kaldırıldı; hızlı Tier-1 çekirdekler öne alınıp masaüstü havuzu 18 paralel çalışmaya çıkarıldı, kalıcı eleme oturum içi yumuşak sicile çevrildi.
+- **Genel Ağ Yakalama Çözücüsü & Otomatik Alanlar:** Electron ve Android WebView üzerinden doğrudan `.m3u8`/`.mpd`/`.mp4` + başlık/cookie yakalayan genel çözücü eklendi; 6 saatlik GitHub Actions nöbetçisi ile `public/alanlar.json` otomatik güncellenir.
+- **Türkçe Dublaj & Ücretsiz Torrent/Altyazı:** Sağlayıcı çekirdekleri onarılarak canlı TR dublaj kapasitesi genişletildi (`Zinc`, `Calcium`, `Chromium`, `Lithium`, `Scandium`, `Magnesium`, `Boron`, `Neon`, `Iron`, `Silicon`, `Potassium`, `Sulfur`, `Manganese`, `Argon`); eklentisiz ücretsiz YTS (`yts.lt`/`yts.mx`) + EZTV + `apibay` torrent ve Wyzie/SubDL + `windows-1254` → WebVTT altyazı boru hattı eklendi.
+- **APK Genel Bakış, Player & Trakt:** Dar ekran/APK'da Genel Bakış metninin sağdan taşması giderildi; oynatıcı içinden bölüm değiştirilince **İzlemeye Devam Et** listesine anında kayıt düşer; Trakt OAuth odak dönüşü, özel anahtar seçeneği ve devam eden içerik aktarımı eklendi.
+- versionCode 252; mevcut kalıcı imzayla 2.5.1 üstüne güncellenir.
+
 ## CinePulse v2.5.1 — Tam Ekran Düzeltmesi
 
 ### 🚀 2.5.1 Değişiklikleri

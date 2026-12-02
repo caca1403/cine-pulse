@@ -5,9 +5,11 @@ import android.webkit.CookieManager;
 import fi.iki.elonen.NanoHTTPD;
 import java.io.*;
 import java.net.*;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.*;
+import java.util.zip.GZIPInputStream;
 import org.json.*;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
@@ -60,6 +62,9 @@ final class NativeMediaGateway extends NanoHTTPD {
             }
             String route = path.split("/", 2)[0];
             Map<String, String> params = session.getParms();
+            if (route.equals("subtitles")) {
+                return handleLocalSubtitleProxy(session, params);
+            }
             if (route.equals("resolve")) {
                 synchronized (Python.class) {
                     if (!Python.isStarted()) Python.start(new AndroidPlatform(activity));
@@ -220,7 +225,7 @@ final class NativeMediaGateway extends NanoHTTPD {
                     reqHeaders.putAll(headers);
                     reqHeaders.put("X-Sp", mintFastplayXSp(spSeed));
                 }
-                HttpURLConnection deneme = connect(aday, session.getMethod().name(), reqHeaders, body);
+                HttpURLConnection deneme = connectWithRetry(aday, session.getMethod().name(), reqHeaders, body);
                 int denemeDurum = deneme.getResponseCode();
                 String denemeMime = deneme.getContentType();
                 if (denemeDurum < 500 || sonAday) {
@@ -299,6 +304,166 @@ final class NativeMediaGateway extends NanoHTTPD {
             t *= 0x01000193;
         }
         return n + "." + r + "." + Integer.toHexString(t);
+    }
+
+    private String resolveOpenSubtitlesUrl(Map<String, String> params) {
+        try {
+            String imdbId = params.getOrDefault("imdbId", "").trim();
+            String tmdbId = params.getOrDefault("tmdbId", "").trim();
+            String season = params.getOrDefault("season", "").trim();
+            String episode = params.getOrDefault("episode", "").trim();
+            String rawType = params.getOrDefault("type", "").trim();
+            String mediaType = rawType.isEmpty() ? (season.isEmpty() ? "movie" : "tv") : ("movie".equalsIgnoreCase(rawType) ? "movie" : "tv");
+            String dilKodu = "en".equalsIgnoreCase(params.getOrDefault("dil", "tr").trim()) ? "eng" : "tur";
+
+            String lookupTmdb = !tmdbId.isEmpty() ? tmdbId : (!imdbId.isEmpty() && !imdbId.startsWith("tt") ? imdbId : "");
+            if (!imdbId.startsWith("tt") && !lookupTmdb.isEmpty()) {
+                String[] tmdbKeys = {"4e44d9029b1270a757cddc766a1bcb63", "844dba0bfd8f3a4f3799f6130ef9e335"};
+                for (String key : tmdbKeys) {
+                    String extUrl = "https://api.themoviedb.org/3/" + mediaType + "/" + enc(lookupTmdb) + "/external_ids?api_key=" + key;
+                    String extJson = fetchSmallUtf8(extUrl);
+                    if (extJson != null && extJson.startsWith("{")) {
+                        String candidateImdb = new JSONObject(extJson).optString("imdb_id", "").trim();
+                        if (candidateImdb.startsWith("tt")) {
+                            imdbId = candidateImdb;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (!imdbId.startsWith("tt")) return "";
+            String stremioUrl = (!season.isEmpty() && !episode.isEmpty())
+                ? "https://opensubtitles-v3.strem.io/subtitles/series/" + enc(imdbId) + ":" + enc(season) + ":" + enc(episode) + ".json"
+                : "https://opensubtitles-v3.strem.io/subtitles/movie/" + enc(imdbId) + ".json";
+            String metaJson = fetchSmallUtf8(stremioUrl);
+            if (metaJson == null || !metaJson.trim().startsWith("{")) return "";
+            org.json.JSONArray subs = new JSONObject(metaJson).optJSONArray("subtitles");
+            if (subs == null) return "";
+            String fallbackUrl = "";
+            for (int i = 0; i < subs.length(); i++) {
+                JSONObject item = subs.optJSONObject(i);
+                if (item == null) continue;
+                if (!dilKodu.equalsIgnoreCase(item.optString("lang", "").trim())) continue;
+                String candidate = item.optString("url", "").trim();
+                if (!candidate.startsWith("http")) continue;
+                if (item.optString("subtitleFileName", "").toLowerCase(Locale.ROOT).endsWith(".srt")) {
+                    return candidate;
+                }
+                if (fallbackUrl.isEmpty()) fallbackUrl = candidate;
+            }
+            return fallbackUrl;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private String fetchSmallUtf8(String target) {
+        try {
+            Map<String, String> hdrs = new HashMap<>(Collections.singletonMap(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ));
+            HttpURLConnection conn = connectWithRetry(target, "GET", hdrs, null);
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 400) {
+                conn.disconnect();
+                return null;
+            }
+            byte[] rawBytes;
+            try (InputStream in = conn.getInputStream()) {
+                rawBytes = readLimited(in, MAX_PLAYLIST_BYTES);
+            } finally {
+                conn.disconnect();
+            }
+            if (rawBytes.length > 2 && (rawBytes[0] & 0xff) == 0x1f && (rawBytes[1] & 0xff) == 0x8b) {
+                try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(rawBytes))) {
+                    rawBytes = readLimited(gz, MAX_PLAYLIST_BYTES);
+                } catch (Exception ignored) {}
+            }
+            return new String(rawBytes, StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Response handleLocalSubtitleProxy(IHTTPSession session, Map<String, String> params) {
+        try {
+            String rawUrl = params.get("url");
+            String target = rawUrl == null ? "" : rawUrl.trim();
+            if (target.isEmpty()) {
+                target = resolveOpenSubtitlesUrl(params);
+            }
+            if (target.isEmpty()) {
+                return reply(newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", "WEBVTT\n\n"));
+            }
+            String ref = params.getOrDefault("ref", "");
+            Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+            headers.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
+            String encodedHeaders = params.get("headers");
+            if (encodedHeaders != null && encodedHeaders.length() < 16384) {
+                JSONObject supplied = new JSONObject(encodedHeaders);
+                for (Iterator<String> it = supplied.keys(); it.hasNext();) {
+                    String name = it.next();
+                    String low = name.toLowerCase(Locale.ROOT);
+                    if (!Arrays.asList("host", "connection", "content-length", "accept-encoding").contains(low)) {
+                        headers.put(name, supplied.getString(name));
+                    }
+                }
+            }
+            if (!ref.isEmpty()) headers.put("Referer", ref);
+            else if (!headers.containsKey("Referer")) {
+                try {
+                    URL u = new URL(target);
+                    headers.put("Referer", u.getProtocol() + "://" + u.getAuthority() + "/");
+                } catch (Exception ignored) {}
+            }
+            HttpURLConnection conn = connectWithRetry(target, "GET", headers, null);
+            int status = conn.getResponseCode();
+            if (status < 200 || status >= 400) {
+                conn.disconnect();
+                return reply(newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", "WEBVTT\n\n"));
+            }
+            byte[] rawBytes;
+            try (InputStream in = conn.getInputStream()) {
+                rawBytes = readLimited(in, MAX_PLAYLIST_BYTES);
+            } finally {
+                conn.disconnect();
+            }
+            if (rawBytes.length > 2 && (rawBytes[0] & 0xff) == 0x1f && (rawBytes[1] & 0xff) == 0x8b) {
+                try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(rawBytes))) {
+                    rawBytes = readLimited(gz, MAX_PLAYLIST_BYTES);
+                } catch (Exception ignored) {}
+            }
+            String text = new String(rawBytes, StandardCharsets.UTF_8);
+            if (text.indexOf('\uFFFD') >= 0) {
+                try { text = new String(rawBytes, Charset.forName("windows-1254")); } catch (Exception ignored) {}
+            }
+            String vtt = convertSrtToVtt(text);
+            return reply(newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", vtt));
+        } catch (Exception ignored) {
+            return reply(newFixedLengthResponse(Response.Status.OK, "text/vtt; charset=utf-8", "WEBVTT\n\n"));
+        }
+    }
+
+    private static String convertSrtToVtt(String rawText) {
+        String text = (rawText == null ? "" : rawText).replace("\uFEFF", "").replace("\r\n", "\n").replace("\r", "\n").trim();
+        if (text.startsWith("WEBVTT")) return text;
+        text = text.replaceAll("(?im)^.*(?:OpenSubtitles|osdb\\.link|ai\\.OpenSubtitles|VIP\\s*üyelik).*\\n?", "");
+        text = text.replaceAll("(\\d{1,2}:\\d{2}:\\d{2})[,.](\\d{3})", "$1.$2");
+        text = text.replaceAll("(?m)^(\\d):(\\d{2}:\\d{2}\\.\\d{3})", "0$1:$2");
+        return "WEBVTT\n\n" + text.trim() + "\n";
+    }
+
+    private HttpURLConnection connectWithRetry(String target, String method, Map<String, String> headers, byte[] body) throws Exception {
+        boolean canRetry = "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+        try {
+            return connect(target, method, headers, body);
+        } catch (IOException firstError) {
+            if (!canRetry) throw firstError;
+            try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+            return connect(target, method, headers, body);
+        }
     }
 
     private HttpURLConnection connect(String target, String method, Map<String, String> headers, byte[] body) throws Exception {

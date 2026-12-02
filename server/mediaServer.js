@@ -104,9 +104,184 @@ if (!_ffmpegBin) {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-/* Geçici ağ hatalarında yeniden deneyen fetch. ÖLÇÜLDÜ (2026-10-16): bu ağda
-   bir sürecin İLK dış TLS bağlantısı ~7 sn asılıp ECONNRESET verebiliyor;
-   sonrasında ~0.2 sn. Köprü isteği tek denemede düşerse kaynak kayboluyordu. */
+const _dohCache = new Map();
+const _cfCookieJar = new Map();
+const CF_COOKIE_TTL_MS = 25 * 60 * 1000;
+
+function isPrivateIpv4(ip) {
+  const m = String(ip || '').trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return true;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+async function dohCoz(hostname) {
+  const host = String(hostname || '').trim().toLowerCase();
+  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return '';
+  const cached = _dohCache.get(host);
+  if (cached && Date.now() - cached.zaman < 600000) return cached.ip;
+  for (const tpl of [
+    `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=A`,
+    `https://dns.google/resolve?name=${encodeURIComponent(host)}&type=A`
+  ]) {
+    try {
+      const r = await fetch(tpl, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) });
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => null);
+      const kayit = (j && Array.isArray(j.Answer) ? j.Answer : []).find((a) => a.type === 1 && a.data && !isPrivateIpv4(a.data));
+      if (kayit) {
+        _dohCache.set(host, { ip: kayit.data, zaman: Date.now() });
+        if (_dohCache.size > 200) _dohCache.delete(_dohCache.keys().next().value);
+        return kayit.data;
+      }
+    } catch (_) {}
+  }
+  return '';
+}
+
+function jarCookieAl(urlStr) {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    const rec = _cfCookieJar.get(host);
+    if (!rec) return '';
+    if (Date.now() - rec.ts > CF_COOKIE_TTL_MS) {
+      _cfCookieJar.delete(host);
+      return '';
+    }
+    return rec.cookie || '';
+  } catch (_) { return ''; }
+}
+
+function jarCookieKaydet(urlStr, cookieHeader) {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    const val = String(cookieHeader || '').trim();
+    if (!host || !val) return;
+    _cfCookieJar.set(host, { cookie: val, ts: Date.now() });
+    if (_cfCookieJar.size > 150) _cfCookieJar.delete(_cfCookieJar.keys().next().value);
+  } catch (_) {}
+}
+
+function jarSetCookieYakala(urlStr, headers) {
+  try {
+    const setCookies = typeof headers?.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : (headers?.get?.('set-cookie') ? [headers.get('set-cookie')] : []);
+    const cfPairs = [];
+    for (const raw of setCookies) {
+      const pair = String(raw || '').split(';')[0].trim();
+      if (/^cf_clearance=/i.test(pair) || /^__cf_bm=/i.test(pair)) cfPairs.push(pair);
+    }
+    if (cfPairs.length) jarCookieKaydet(urlStr, cfPairs.join('; '));
+  } catch (_) {}
+}
+
+function sniResponseOlustur(status, rawHeaders, bodyBuf) {
+  const hdrs = new Headers();
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    if (Array.isArray(v)) {
+      for (const item of v) if (item != null) hdrs.append(k, String(item));
+    } else if (v != null) {
+      hdrs.set(k, String(v));
+    }
+  }
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: hdrs,
+    arrayBuffer: async () => bodyBuf.buffer.slice(bodyBuf.byteOffset, bodyBuf.byteOffset + bodyBuf.byteLength),
+    text: async () => bodyBuf.toString('utf8'),
+  };
+}
+
+async function sniHttpsFetch(url, secenek = {}, timeoutMs = 10000, ip = '') {
+  const u = new URL(url);
+  if (u.protocol !== 'https:') throw new Error('sni-yalniz-https');
+  const hedefIp = ip || await dohCoz(u.hostname);
+  if (!hedefIp || isPrivateIpv4(hedefIp)) throw new Error('doh-cozulemedi');
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      host: hedefIp,
+      port: u.port ? Number(u.port) : 443,
+      path: `${u.pathname}${u.search}`,
+      method: secenek.method || 'GET',
+      servername: u.hostname,
+      headers: { ...(secenek.headers || {}), Host: u.host },
+      timeout: timeoutMs,
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(sniResponseOlustur(res.statusCode || 502, res.headers, Buffer.concat(chunks))));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('sni-timeout')));
+    req.on('error', reject);
+    if (secenek.body) req.write(secenek.body);
+    req.end();
+  });
+}
+
+async function curlFallbackFetch(url, secenek = {}, timeoutMs = 10000, resolveIp = '') {
+  const u = new URL(url);
+  const method = String(secenek.method || 'GET').toUpperCase();
+  const maxSec = Math.max(4, Math.ceil(timeoutMs / 1000));
+  const args = ['-sS', '-L', '-4', '--connect-timeout', '5', '--max-time', String(maxSec), '--tlsv1.2', '--compressed', '-i'];
+  if (method === 'HEAD') args.push('-I');
+  else if (method !== 'GET') args.push('-X', method);
+  if (resolveIp && !isPrivateIpv4(resolveIp)) {
+    const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+    args.push('--resolve', `${u.hostname}:${port}:${resolveIp}`);
+  }
+  const hdrs = secenek.headers || {};
+  for (const [k, v] of Object.entries(hdrs)) {
+    const low = k.toLowerCase();
+    if (low === 'host' || low === 'content-length' || low === 'connection' || low === 'accept-encoding') continue;
+    args.push('-H', `${k}: ${v}`);
+  }
+  if (secenek.body && method !== 'GET' && method !== 'HEAD') {
+    args.push('--data-binary', typeof secenek.body === 'string' ? secenek.body : Buffer.from(secenek.body).toString('utf8'));
+  }
+  args.push(url);
+  const { stdout } = await execFileAsync('curl', args, { timeout: timeoutMs + 2000, encoding: 'buffer', maxBuffer: 12 * 1024 * 1024 });
+  const raw = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || '');
+  // Split final HTTP response headers from body (handle 3xx redirect header blocks)
+  let offset = 0;
+  let finalStatus = 200;
+  let finalHeaders = {};
+  let bodyStart = 0;
+  while (offset < raw.length) {
+    let sep = raw.indexOf('\r\n\r\n', offset);
+    let sepLen = 4;
+    if (sep < 0) { sep = raw.indexOf('\n\n', offset); sepLen = 2; }
+    if (sep < 0) break;
+    const headStr = raw.subarray(offset, sep).toString('latin1');
+    if (!/^HTTP\/\d/i.test(headStr)) break;
+    const lines = headStr.split(/\r?\n/);
+    const statusMatch = lines[0].match(/^HTTP\/\S+\s+(\d{3})/);
+    finalStatus = statusMatch ? Number(statusMatch[1]) : 200;
+    const parsedH = {};
+    for (let i = 1; i < lines.length; i++) {
+      const idx = lines[i].indexOf(':');
+      if (idx > 0) parsedH[lines[i].slice(0, idx).trim()] = lines[i].slice(idx + 1).trim();
+    }
+    finalHeaders = parsedH;
+    bodyStart = sep + sepLen;
+    if (finalStatus >= 300 && finalStatus < 400 && raw.subarray(bodyStart, bodyStart + 5).toString('latin1').startsWith('HTTP/')) {
+      offset = bodyStart;
+      continue;
+    }
+    break;
+  }
+  const bodyBuf = raw.subarray(bodyStart);
+  return sniResponseOlustur(finalStatus, finalHeaders, bodyBuf);
+}
+
+/* Geçici ağ hatalarında yeniden deneyen fetch (+ DoH/SNI + curl TLS yedeği). */
 async function dayanikliFetch(url, secenek = {}, ayar = {}) {
   const deneme = Math.max(1, ayar.deneme || 3);
   const timeoutMs = ayar.timeoutMs || 12000;
@@ -116,16 +291,48 @@ async function dayanikliFetch(url, secenek = {}, ayar = {}) {
       const kontrol = new AbortController();
       const zaman = setTimeout(() => kontrol.abort(), timeoutMs);
       try {
-        return await fetch(url, { ...secenek, signal: secenek.signal || kontrol.signal });
+        const res = await fetch(url, { ...secenek, signal: secenek.signal || kontrol.signal });
+        if (ayar.curlFallback && (res.status === 403 || res.status === 503)) {
+          const ct = String(res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            const low = buf.subarray(0, 4096).toString('utf8').toLowerCase();
+            if (low.includes('just a moment') || low.includes('challenge-platform') || low.includes('cf-chl')) {
+              try {
+                const curlRes = await curlFallbackFetch(url, secenek, timeoutMs);
+                if (curlRes && curlRes.status < 400) return curlRes;
+              } catch (_) {}
+            }
+            return sniResponseOlustur(res.status, Object.fromEntries(res.headers.entries()), buf);
+          }
+        }
+        return res;
       } finally {
         clearTimeout(zaman);
       }
     } catch (hata) {
       sonHata = hata;
       const kod = hata?.cause?.code || hata?.code || '';
+      if (ayar.dohFallback && (kod === 'ENOTFOUND' || kod === 'EAI_AGAIN' || /getaddrinfo/i.test(String(hata?.message || '')))) {
+        try {
+          const host = new URL(url).hostname;
+          const ip = await dohCoz(host);
+          if (ip) {
+            try { return await sniHttpsFetch(url, secenek, timeoutMs, ip); } catch (_) {}
+            if (ayar.curlFallback) {
+              try { return await curlFallbackFetch(url, secenek, timeoutMs, ip); } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
       const gecici = ['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET', 'ABORT_ERR'].includes(kod)
         || /fetch failed|socket hang up|network/i.test(String(hata?.message || ''));
-      if (!gecici || i === deneme - 1) throw hata;
+      if (!gecici || i === deneme - 1) {
+        if (ayar.curlFallback) {
+          try { return await curlFallbackFetch(url, secenek, timeoutMs); } catch (_) {}
+        }
+        throw hata;
+      }
       await new Promise((r) => setTimeout(r, 120 * (i + 1)));
     }
   }
@@ -627,40 +834,16 @@ async function getTorrentVideoFile(infoHashOrMagnet) {
 // node'da getaddrinfo ENOTFOUND) adresi DoH'dan al, TLS'i o IP'ye servername=gerçek
 // ad ile kur — sertifika yine gerçek ada karşı doğrulanır (Node bunu sunucudaki SNI
 // ile yapar). Yalnız GET JSON uçları için; m3u8/video akışı bu yoldan geçirilmez.
-let _dzsIpCache = { ip: '', zaman: 0 };
 async function dzsTemizIp() {
-  if (_dzsIpCache.ip && Date.now() - _dzsIpCache.zaman < 600000) return _dzsIpCache.ip;
-  for (const u of [
-    'https://cloudflare-dns.com/dns-query?name=dizisol.com&type=A',
-    'https://dns.google/resolve?name=dizisol.com&type=A'
-  ]) {
-    try {
-      const r = await fetch(u, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(5000) });
-      if (!r.ok) continue;
-      const j = await r.json().catch(() => null);
-      const kayit = (j && Array.isArray(j.Answer) ? j.Answer : []).find((a) => a.type === 1 && a.data);
-      if (kayit) { _dzsIpCache = { ip: kayit.data, zaman: Date.now() }; return kayit.data; }
-    } catch (_) { /* sonraki DoH sağlayıcısına düş */ }
-  }
-  return '';
+  return dohCoz('dizisol.com');
 }
 
 function dzsIpGetir(pathWithQuery, basliklar) {
   return new Promise(async (resolve) => {
     try {
-      const ip = await dzsTemizIp();
-      if (!ip) return resolve(null);
-      const req = https.request({
-        host: ip, port: 443, path: pathWithQuery, method: 'GET',
-        servername: 'dizisol.com', headers: basliklar, timeout: 9000
-      }, (res) => {
-        let buf = '';
-        res.on('data', (c) => { buf += c; });
-        res.on('end', () => resolve({ durum: res.statusCode, govde: buf, tip: res.headers['content-type'] || 'application/json' }));
-      });
-      req.on('timeout', () => req.destroy(new Error('dzs-ip-zamanasimi')));
-      req.on('error', () => resolve(null));
-      req.end();
+      const res = await sniHttpsFetch(`https://dizisol.com${pathWithQuery}`, { method: 'GET', headers: basliklar }, 9000);
+      if (!res) return resolve(null);
+      return resolve({ durum: res.status, govde: await res.text(), tip: res.headers.get('content-type') || 'application/json' });
     } catch (_) { resolve(null); }
   });
 }
@@ -765,6 +948,26 @@ const server = http.createServer(async (req, res) => {
     } catch (error) {
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ error: String((error && error.message) || error), sources: [] }));
+    }
+    return;
+  }
+
+  // ============ Host CF Cookie Jar Update ============
+  if (reqUrl.pathname === '/api/cf_cookie' && req.method === 'POST') {
+    try {
+      const bodyStr = await new Promise((resolve) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        req.on('error', () => resolve(''));
+      });
+      const parsed = JSON.parse(bodyStr || '{}');
+      if (parsed?.url && parsed?.cookie) jarCookieKaydet(String(parsed.url), String(parsed.cookie));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    } catch (_) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end('{"ok":false}');
     }
     return;
   }
@@ -907,8 +1110,9 @@ const server = http.createServer(async (req, res) => {
       let targetOrigin = '';
       try { targetOrigin = new URL(decodedTarget).origin + '/'; } catch (_) {}
 
+      const isJsonApi = /(?:yts\.mx|yts\.lt|eztv\.re|apibay\.org|themoviedb\.org|sub\.wyzie\.ru|api\.subdl\.com)/i.test(decodedTarget);
       let ref = reqUrl.searchParams.get('ref') || req.headers['x-proxy-referer'];
-      if (!ref) {
+      if (!ref && !isJsonApi) {
         if (decodedTarget.includes('ag2m4') || decodedTarget.includes('dizibal')) {
           ref = 'https://dizibal.org/';
         } else if (decodedTarget.includes('vidmoly')) {
@@ -924,7 +1128,7 @@ const server = http.createServer(async (req, res) => {
 
       const customHeaders = {
         'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+        'Accept': req.headers['accept'] || (isJsonApi ? 'application/json, text/plain, */*' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
       };
       if (ref) customHeaders['Referer'] = ref;
       if (req.headers['range']) customHeaders['Range'] = req.headers['range'];
@@ -967,11 +1171,20 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      if (!customHeaders['Cookie'] || !/cf_clearance=/i.test(customHeaders['Cookie'])) {
+        const jarC = jarCookieAl(decodedTarget);
+        if (jarC) customHeaders['Cookie'] = [customHeaders['Cookie'], jarC].filter(Boolean).join('; ');
+      }
+      if (customHeaders['Cookie'] && /cf_clearance=/i.test(customHeaders['Cookie'])) {
+        jarCookieKaydet(decodedTarget, customHeaders['Cookie']);
+      }
+
       const upstreamRes = await dayanikliFetch(decodedTarget, {
         method: req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? req.method : 'GET',
         headers: customHeaders,
         body: body && body.length ? body : undefined
-      }, { deneme: 3, timeoutMs: 12000 });
+      }, { deneme: 2, timeoutMs: 7000, dohFallback: true, curlFallback: false });
+      jarSetCookieYakala(decodedTarget, upstreamRes.headers);
       res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, OPTIONS');
       const arrayBuf = await upstreamRes.arrayBuffer();
       if (!res.headersSent) {
@@ -1002,6 +1215,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     const subUrl = reqUrl.searchParams.get('url');
+    const subRef = reqUrl.searchParams.get('ref') || '';
+    const subHeadersRaw = reqUrl.searchParams.get('headers') || '';
     const imdbId = reqUrl.searchParams.get('imdbId');
     const tmdbId = reqUrl.searchParams.get('tmdbId');
     const titleParam = reqUrl.searchParams.get('title') || reqUrl.searchParams.get('q');
@@ -1012,7 +1227,10 @@ const server = http.createServer(async (req, res) => {
     // track'i gerçek EN içeriğe bağlanır, boş Türkçe VTT'ye değil).
     const dilKodu = String(reqUrl.searchParams.get('dil') || 'tr').toLowerCase() === 'en' ? 'eng' : 'tur';
 
-    let targetUrl = subUrl ? decodeURIComponent(subUrl) : null;
+    let targetUrl = null;
+    if (subUrl) {
+      try { targetUrl = decodeURIComponent(subUrl); } catch (_) { targetUrl = subUrl; }
+    }
     let explicitEncoding = null;
 
     function secToVttTime(seconds) {
@@ -1231,13 +1449,28 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      const subRes = await fetch(targetUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-          'Referer': targetUrl
-        },
-        signal: AbortSignal.timeout(8000)
-      });
+      const subHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      };
+      if (subHeadersRaw) {
+        try {
+          const parsedH = JSON.parse(subHeadersRaw);
+          const yasak = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+          for (const [k, v] of Object.entries(parsedH || {})) {
+            if (!k || typeof v !== 'string' || !v || yasak.has(k.toLowerCase())) continue;
+            subHeaders[k] = v;
+          }
+        } catch (_) {}
+      }
+      if (subRef) {
+        subHeaders['Referer'] = subRef;
+      } else if (!subHeaders['Referer'] && !subHeaders['referer']) {
+        try { subHeaders['Referer'] = new URL(targetUrl).origin + '/'; } catch (_) { subHeaders['Referer'] = targetUrl; }
+      }
+
+      const subRes = await dayanikliFetch(targetUrl, {
+        headers: subHeaders
+      }, { deneme: 2, timeoutMs: 8000 });
 
       if (!subRes.ok) {
         res.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/vtt; charset=utf-8' });
@@ -2037,58 +2270,32 @@ const server = http.createServer(async (req, res) => {
       let upstreamStatus = 200;
       let finalUpstreamUrl = fetchUrl;
 
-      // 1. For playlists (.m3u8), prioritize curl with HTTP/2 & TLS1.2 for instant response & no ECONNRESET
-      if (isPlaylist) {
-        try {
-          const curlArgs = ['-s', '-L', '-4', '--connect-timeout', '3', '--max-time', '6', '--tlsv1.2'];
-          if (ua) curlArgs.push('-A', ua);
-          if (ref) curlArgs.push('-e', ref);
-          if (forcedOrigin) curlArgs.push('-H', `Origin: ${forcedOrigin}`);
-          if (effectiveXSp) curlArgs.push('-H', `X-Sp: ${effectiveXSp}`);
-          for (const [hk, hv] of Object.entries(extraHeaders)) {
-            const hl = hk.toLowerCase();
-            if (hl === 'user-agent' || hl === 'referer' || hl === 'origin' || hl === 'x-sp' || hl === 'x-cp-sp-seed') continue;
-            curlArgs.push('-H', `${hk}: ${hv}`);
-          }
-          const effectiveUrlMarker = '__CINEPULSE_EFFECTIVE_URL__:';
-          curlArgs.push('-w', `\n${effectiveUrlMarker}%{url_effective}\n`);
-          curlArgs.push(fetchUrl);
-          const { stdout } = await execFileAsync('curl', curlArgs, { timeout: 8000, maxBuffer: 10 * 1024 * 1024 });
-          const marker = `\n${effectiveUrlMarker}`;
-          const markerIndex = stdout.lastIndexOf(marker);
-          const playlistText = markerIndex >= 0 ? stdout.slice(0, markerIndex) : stdout;
-          if (markerIndex >= 0) {
-            const effectiveUrl = stdout.slice(markerIndex + marker.length).trim();
-            if (/^https?:\/\//i.test(effectiveUrl)) finalUpstreamUrl = effectiveUrl;
-          }
-          if (playlistText && playlistText.includes('#EXTM3U')) {
-            text = playlistText;
-            isHls = true;
-            upstreamStatus = 200;
-            contentType = 'application/vnd.apple.mpegurl';
-          }
-        } catch (_) {}
-      }
-
-      // 2. Fallback to native fetch if curl didn't handle it.
+      // 1. Doğrudan Node fetch / DoH+SNI (Windows curl.exe TLS blokajı kaldırıldı)
+      // 2. Fallback to native fetch.
       // DIKKAT: text() govdeyi tuketir ve ikili video parcalarini (ornegin
       // text/plain donen MPEG-TS veya .txt uzantili AES segmentleri) UTF-8
       // EF BF BD ile bozar. Bu yuzden ham bayt arrayBuffer olarak okunur ve
       // yalnizca ilk 64 baytta #EXTM3U gorulurse liste sayilir.
       let bodyConsumed = false;
+      if (!upstreamHeaders['Cookie'] || !/cf_clearance=/i.test(upstreamHeaders['Cookie'])) {
+        const jarC = jarCookieAl(fetchUrl);
+        if (jarC) upstreamHeaders['Cookie'] = [upstreamHeaders['Cookie'], jarC].filter(Boolean).join('; ');
+      }
       if (!isHls) {
         try {
-          upstreamRes = await fetch(fetchUrl, {
+          const isDirectSegmentUrl = !isPlaylist && /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s|mp4|webm|mkv)(?:[?#]|$)/i.test(fetchUrl);
+          const fetchTimeoutMs = isDirectSegmentUrl ? 25000 : 8000;
+          upstreamRes = await dayanikliFetch(fetchUrl, {
             method: req.method === 'HEAD' ? 'HEAD' : 'GET',
             headers: upstreamHeaders,
-            signal: AbortSignal.timeout(8000)
-          });
+            signal: AbortSignal.timeout(fetchTimeoutMs)
+          }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
           upstreamStatus = upstreamRes.status;
           contentType = upstreamRes.headers.get('content-type') || '';
           finalUpstreamUrl = (upstreamRes.url && upstreamRes.url.startsWith('http')) ? upstreamRes.url : fetchUrl;
 
           const ctLower = contentType.toLowerCase();
-          if (isPlaylist || ctLower.includes('mpegurl') || ctLower.includes('text/plain')) {
+          if (isPlaylist || ctLower.includes('mpegurl') || (ctLower.includes('text/plain') && !isDirectSegmentUrl)) {
             rawBodyBuffer = Buffer.from(await upstreamRes.arrayBuffer());
             bodyConsumed = true;
             const prefix = rawBodyBuffer.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
@@ -2200,7 +2407,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (upstreamRes && upstreamRes.body && !bodyConsumed) {
         const isMkv = contentType.includes('matroska') || decodedTarget.includes('.mkv');
-        const finalContentType = isMkv ? 'video/mp4' : (contentType || 'video/mp2t');
+        const ctLow = contentType.toLowerCase();
+        const isSpoofedTxtSeg = ctLow.includes('text/plain') && /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s)(?:[?#]|$)/i.test(fetchUrl);
+        const finalContentType = isMkv ? 'video/mp4' : (isSpoofedTxtSeg ? 'video/mp2t' : (contentType || 'video/mp2t'));
         const headers = {
           'Content-Type': finalContentType,
           'Access-Control-Allow-Origin': '*',

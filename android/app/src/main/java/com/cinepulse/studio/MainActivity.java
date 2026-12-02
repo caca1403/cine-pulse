@@ -446,9 +446,35 @@ public class MainActivity extends BridgeActivity {
                                 @Override
                                 public void run() {
                                     if (bridge == null || bridge.getWebView() == null) return;
+                            String literal = JSONObject.quote(json == null ? "" : json);
+                            bridge.getWebView().evaluateJavascript(
+                                "window.__cinepulseWebViewResolve && window.__cinepulseWebViewResolve("
+                                    + JSONObject.quote(id) + "," + literal + ");", null);
+                        }
+                    });
+                } catch (Exception ignored) {}
+            }
+        });
+        }
+
+        @JavascriptInterface
+        public void sniffStream(String requestId, String url, int timeoutMs, String referer, String headersJson) {
+            final NativePageResolver resolver = pageResolver;
+            if (resolver == null || url == null || url.trim().isEmpty()) return;
+            resolver.sniffStream(requestId, url.trim(), timeoutMs, "",
+                referer == null ? "" : referer.trim(),
+                headersJson == null ? "" : headersJson,
+                new NativePageResolver.Callback() {
+                    @Override
+                    public void onResult(final String id, final String json) {
+                        try {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (bridge == null || bridge.getWebView() == null) return;
                                     String literal = JSONObject.quote(json == null ? "" : json);
                                     bridge.getWebView().evaluateJavascript(
-                                        "window.__cinepulseWebViewResolve && window.__cinepulseWebViewResolve("
+                                        "window.__cinepulseSniffStream && window.__cinepulseSniffStream("
                                             + JSONObject.quote(id) + "," + literal + ");", null);
                                 }
                             });

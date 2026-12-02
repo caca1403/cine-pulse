@@ -80,10 +80,21 @@ function aramaKartlariCikar(html, kok) {
   return [...kartlar.values()];
 }
 
+async function fetchDenemeli(url, secenekler = {}, { deneme = 2, ms = 9000 } = {}) {
+  for (let i = 0; i < deneme; i++) {
+    try {
+      return await fetch(url, { ...secenekler, signal: zamanAsimi(ms) });
+    } catch (_) {
+      if (i < deneme - 1) await new Promise((r) => setTimeout(r, 200 * (i + 1)));
+    }
+  }
+  return null;
+}
+
 async function hlsDogrula(m3u8Url, headers) {
   try {
-    const mr = await fetch(m3u8Url, { headers, signal: zamanAsimi(8000) });
-    if (!mr.ok) return null;
+    const mr = await fetchDenemeli(m3u8Url, { headers }, { deneme: 2, ms: 9000 });
+    if (!mr || !mr.ok) return null;
     const master = await mr.text();
     if (!/#EXTM3U/.test(master.slice(0, 300))) return null;
 
@@ -102,8 +113,8 @@ async function hlsDogrula(m3u8Url, headers) {
       const childRel = master.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
       if (!childRel) return null;
       childUrl = new URL(childRel, mr.url || m3u8Url).href;
-      const cr = await fetch(childUrl, { headers, signal: zamanAsimi(8000) });
-      if (!cr.ok) return null;
+      const cr = await fetchDenemeli(childUrl, { headers }, { deneme: 2, ms: 9000 });
+      if (!cr || !cr.ok) return null;
       mediaPlaylist = await cr.text();
       if (!/#EXTM3U/.test(mediaPlaylist.slice(0, 300))) return null;
     }
@@ -111,8 +122,8 @@ async function hlsDogrula(m3u8Url, headers) {
     const segRel = mediaPlaylist.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
     if (!segRel) return null;
     const segUrl = new URL(segRel, childUrl).href;
-    const sr = await fetch(segUrl, { headers: { ...headers, Range: 'bytes=0-1023' }, signal: zamanAsimi(8000) });
-    if (!sr.ok && sr.status !== 206) return null;
+    const sr = await fetchDenemeli(segUrl, { headers: { ...headers, Range: 'bytes=0-1023' } }, { deneme: 2, ms: 9000 });
+    if (!sr || (!sr.ok && sr.status !== 206)) return null;
 
     return { kalite, trSes, hasOrigAudio };
   } catch (_) {
@@ -123,8 +134,11 @@ async function hlsDogrula(m3u8Url, headers) {
 export async function getStreams(kimlik, tur = 'movie', _sezon = 1, _bolum = 1) {
   if (String(tur || 'movie').toLowerCase() !== 'movie') return [];
 
-  const bilgi = await tmdbBilgi(kimlik, 'movie');
-  const adaylar = bilgi ? adayBasliklar(bilgi) : [String(kimlik || '').trim()];
+  let bilgi = await tmdbBilgi(kimlik, 'movie');
+  if (!bilgi && /^\d+$/.test(String(kimlik || '').trim())) {
+    bilgi = await tmdbBilgi(kimlik, 'movie');
+  }
+  const adaylar = bilgi ? adayBasliklar(bilgi) : (/^\d+$/.test(String(kimlik || '').trim()) ? [] : [String(kimlik || '').trim()]);
   if (!adaylar.length) return [];
 
   const kok = kokAl();
@@ -132,7 +146,8 @@ export async function getStreams(kimlik, tur = 'movie', _sezon = 1, _bolum = 1) 
   for (const soru of adaylar.slice(0, 2)) {
     const html = await metinAl(`${kok}/?s=${encodeURIComponent(soru)}`, {
       ref: `${kok}/`,
-      ms: 8000,
+      ms: 9000,
+      deneme: 3,
       basliklar: { 'User-Agent': UA },
     });
     if (!html || engelMi(html)) continue;

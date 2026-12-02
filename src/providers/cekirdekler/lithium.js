@@ -84,7 +84,7 @@ async function byseCoz(embedUrl) {
     if (!code || typeof crypto === 'undefined' || !crypto.subtle) return null;
     const v = await jsonAl(`${u.origin}/api/videos/${encodeURIComponent(code)}`, {
       ref: embedUrl,
-      ms: 6000,
+      ms: 10000,
       basliklar: { 'User-Agent': UA },
     });
     const pb = v?.playback;
@@ -202,7 +202,7 @@ async function formPost(url, body, referer) {
         Referer: referer,
       },
       body,
-      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(7000) : undefined,
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(9000) : undefined,
     });
     const text = await r.text().catch(() => '');
     return { ok: r.ok, status: r.status, text };

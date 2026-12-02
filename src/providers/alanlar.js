@@ -18,7 +18,7 @@ export const ALANLAR = Object.freeze({
   "Boron": "https://www.fullhdfilmizlesene.now",
   "Nitrogen": "https://dizibal.org",
   "Oxygen": "https://animecix.tv",
-  "Fluorine": "https://dramadizilerim.com",
+  "Fluorine": "https://dramadizilerim1.com",
   "Neon": "https://dizifilmizle.to",
   "Sodium": "https://dizipod.com",
   "Magnesium": "https://tvdiziler.tv",
@@ -154,6 +154,8 @@ const SITE_KODLARI = {
   dizi79: ['Spider-Woman'],
 };
 
+const UZAK_ALANLAR_URL = 'https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/alanlar.json';
+const YEREL_ALANLAR_URL = '/alanlar.json';
 const ALAN_LISTESI_URL = 'https://raw.githubusercontent.com/patr0nq/veriler/main/siteurl.txt';
 // v2 (2026-10-25): v1 önbellekleri bayat patr0nq değerleriyle (ölü dizipal
 // aynaları, Iron-Man'in Hulk alanına kaçması) çalışan alanları eziyordu.
@@ -194,6 +196,17 @@ const SATICI_TAKMA = {
   'Wonder-Woman': 'doflamingo', 'Zatanna': 'hiriluk', 'Scarlet-Witch': 'vegapunk',
   // Birinci taraf çekirdekler (vendor alan ailelerini kazırlar)
   'Green-Arrow': 'dragon', 'Cat-Woman': 'kalgara', 'Raven': 'sakazuki', 'Hydrogen': 'kizaru',
+  // Canlı element çekirdekleri → vendor konsorsiyum takma adları
+  'Lithium': 'kizaru',
+  'Boron': 'xebec',
+  'Nitrogen': 'kalgara',
+  'Oxygen': 'fujitora',
+  'Sodium': 'katakuri',
+  'Silicon': 'joyboy',
+  'Sulfur': 'dragon',
+  'Argon': 'garling',
+  'Titanium': 'shiki',
+  'Iron': 'shanks',
 };
 
 /** Sabit harita + canlı güncelleme katmanı (çalışma anında değişebilir). */
@@ -214,6 +227,17 @@ const ADAYLAR = new Map(); // kod → ['https://origin', ...] (birincil ilk sır
    şemaları kullandığı için BİLİNÇLİ olarak eklenmedi. */
 const AYNI_AILE = [
   ['Iron-Fist', 'Winter-Soldier', 'Raven', 'Moon-Knight'],
+  ['Scandium', 'Wolverine'],
+  ['Iron', 'Loki'],
+  ['Titanium', 'Hawkeye'],
+  ['Lithium', 'Robin'],
+  ['Sulfur', 'Shazam', 'Green-Arrow'],
+  ['Nitrogen', 'Falcon', 'Cat-Woman'],
+  ['Boron', 'Hulk'],
+  ['Silicon', 'Iron-Man'],
+  ['Oxygen', 'Harley-Quinn'],
+  ['Sodium', 'Daredevil'],
+  ['Argon', 'Cyborg'],
 ];
 
 /** URL'yi origin'e indirger (yol/sorgu yok); geçersizse null. */
@@ -345,14 +369,28 @@ export function kayitliAlanlariUygula() {
   } catch (_) { return 0; }
 }
 
-/** Adres ayakta mı? Köprüden durum kodu okunabilir (503/CF ölçülür);
+/** Adres ayakta mı? Köprüden gerçek durum + gövde okunur (403 CF, 0-byte, CF Access elenir);
  *  köprü yoksa (test/çevrimdışı) ağ-seviyesi no-cors yeterli sayılır. */
 async function erisilebilirMi(url, f) {
   try {
     try {
       const { apiUrl } = await import('../services/altyapi/apiOrigin.js');
       const r = await f(apiUrl('/api/proxy?url=' + encodeURIComponent(url + '/')), { signal: AbortSignal.timeout?.(6000) });
-      if (r && typeof r.status === 'number') return r.status > 0 && r.status < 500;
+      if (r && typeof r.status === 'number') {
+        if (r.status < 200 || r.status >= 400) return false;
+        if (typeof r.url === 'string' && /cloudflareaccess\.com/i.test(r.url)) return false;
+        if (typeof r.headers?.get === 'function' && /challenge/i.test(String(r.headers.get('cf-mitigated') || ''))) return false;
+        if (typeof r.text === 'function') {
+          const body = await r.text().catch(() => null);
+          if (body !== null) {
+            const trimmed = body.trim();
+            // 204/3xx yanıtlarında boş gövde normaldir; 200 OK boş gövde ise ölü/engelli sayılır.
+            if (!trimmed.length && r.status !== 204 && r.status < 300) return false;
+            if (/just a moment|challenge-platform|cf-chl|cloudflareaccess\.com/i.test(trimmed.slice(0, 4000))) return false;
+          }
+        }
+        return true;
+      }
     } catch (_) { /* köprü yok → aşağıya düş */ }
     await f(url + '/', { mode: 'no-cors', signal: AbortSignal.timeout?.(6000) });
     return true;
@@ -382,6 +420,31 @@ export async function canliAlanlariYenile(fetchFn, { aktifKodlar = null } = {}) 
       if (!adaylar.has(kod)) adaylar.set(kod, new Set());
       adaylar.get(kod).add(origin);
     };
+
+    /* Kaynak 0: Kendi statik/canlı alanlar.json haritamız (GitHub Raw en taze,
+       yerel /alanlar.json dağıtım yedeği). En öncelikli adaydır; yeni APK/EXE
+       derlemeden domain değişimleri buradan iyileşir. */
+    for (const kaynakUrl of [UZAK_ALANLAR_URL, YEREL_ALANLAR_URL]) {
+      try {
+        const r = await f(kaynakUrl, { signal: AbortSignal.timeout?.(8000) });
+        if (r && r.ok) {
+          const j = await r.json();
+          const dom = (j && j.domains && typeof j.domains === 'object') ? j.domains : null;
+          if (dom) {
+            for (const [kod, bilgi] of Object.entries(dom)) {
+              if (typeof bilgi === 'string') {
+                ekle(kod, bilgi);
+              } else if (bilgi && typeof bilgi === 'object') {
+                if (bilgi.primary) ekle(kod, bilgi.primary);
+                if (Array.isArray(bilgi.mirrors)) {
+                  for (const m of bilgi.mirrors) ekle(kod, m);
+                }
+              }
+            }
+          }
+        }
+      } catch (_) { /* kaynak erişilemez → diğerine devam */ }
+    }
 
     /* Kaynak 1: patr0nq siteurl.txt (SITE_KODLARI, KESİN eşleşme). */
     try {

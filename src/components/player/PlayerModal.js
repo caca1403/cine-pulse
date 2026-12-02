@@ -144,6 +144,7 @@ import {
 } from '../../services/kabuk/offlineManager.js';
 import { apiUrl, mediaPlaybackProxyUrl } from '../../services/altyapi/apiOrigin.js';
 import { frameUrlFor, sandboxFor, isPageEmbed, desktopFrameUrl } from '../../services/oynatici/playerFrame.js';
+import { genelAkisCoz } from '../../providers/genelCozucu.js';
 import { isNativeAndroidApp, isAppPlatform, isDesktopApp } from '../../services/platform/platformBridge.js';
 import '../../styles/player-polish.css';
 import '../../styles/player-shine.css';
@@ -2956,6 +2957,45 @@ export async function openPlayerModal({
     // artık sessizce bekletilmez.
 
     const currentSrv = activeServers[currentServerIndex];
+    if (!isOfflinePlayback && currentSrv && !currentSrv._genelCozumDenendi && !currentSrv.isTorrent && !currentSrv.requiresVerification) {
+      const embedAday = currentSrv.originalEmbedUrl || currentSrv.embedUrl || (!currentSrv.isDirectVideo && !currentSrv.isHls ? currentSrv.url : '');
+      if (embedAday && /^https?:\/\//i.test(String(embedAday))) {
+        currentSrv._genelCozumDenendi = true;
+        genelAkisCoz(String(embedAday), {
+          referer: currentSrv.referer || '',
+          headers: currentSrv.headers || undefined,
+          cache: false,
+          timeoutMs: 12000
+        }).then((cozuldu) => {
+          if (closed || activeServers[currentServerIndex] !== currentSrv) return;
+          if (cozuldu?.streamUrl) {
+            currentSrv.failed = false;
+            currentSrv.originalEmbedUrl = currentSrv.originalEmbedUrl || String(embedAday);
+            currentSrv.url = cozuldu.streamUrl;
+            currentSrv.streamUrl = cozuldu.streamUrl;
+            currentSrv.format = cozuldu.format || 'm3u8';
+            currentSrv.isHls = currentSrv.format === 'm3u8';
+            currentSrv.isDirectVideo = true;
+            currentSrv.isIframe = false;
+            currentSrv.gomulu = false;
+            currentSrv.isPageEmbed = false;
+            currentSrv.genelCozuldu = true;
+            if (cozuldu.headers && Object.keys(cozuldu.headers).length) {
+              currentSrv.headers = { ...(currentSrv.headers || {}), ...cozuldu.headers };
+            }
+            updateActiveSourceLabel();
+            updatePlayerContainer();
+            return;
+          }
+          triggerAutoFailover(reason);
+        }).catch(() => {
+          if (!closed && activeServers[currentServerIndex] === currentSrv) {
+            triggerAutoFailover(reason);
+          }
+        });
+        return;
+      }
+    }
     if (currentSrv) {
       currentSrv.failed = true;
       currentSrv.failReason = reason;
@@ -3106,47 +3146,94 @@ export async function openPlayerModal({
     }).join('');
   }
 
+  function altyaziProxyYolu(rawUrl, headers = null) {
+    const u = String(rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(u)) return u;
+    let yol = `/api/subtitles?url=${encodeURIComponent(u)}`;
+    if (headers && typeof headers === 'object') {
+      const yasak = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+      const temiz = {};
+      let ref = '';
+      for (const [k, v] of Object.entries(headers)) {
+        if (!k || typeof v !== 'string' || !v) continue;
+        const lower = k.toLowerCase();
+        if (yasak.has(lower)) continue;
+        if (lower === 'referer') ref = v;
+        temiz[k] = v;
+      }
+      if (ref) yol += `&ref=${encodeURIComponent(ref)}`;
+      if (Object.keys(temiz).length) yol += `&headers=${encodeURIComponent(JSON.stringify(temiz))}`;
+    }
+    return yol;
+  }
+
+  function formatSubtitleTrackSrc(rawSrc, headers = null) {
+    let safeSrc = String(rawSrc || '').trim();
+    if (!safeSrc) return '';
+    if (/^https?:\/\//i.test(safeSrc)) {
+      safeSrc = altyaziProxyYolu(safeSrc, headers);
+    }
+    if (safeSrc.startsWith('/api/')) {
+      safeSrc = apiUrl(safeSrc);
+    }
+    return safeSrc;
+  }
+
   function resolveEffectiveSubtitles(srv) {
     const list = [];
     const isDesktop = window.CinePulseDesktop?.isDesktop === true;
-    // KATMAN 0 — kaynağın KENDİ Türkçe altyazısı (ör. dizisol subtitleTr).
-    // Sunucu ucu url=… ile ham SRT'yi indirir, kodlar (windows-1254→UTF-8)
-    // ve WebVTT'ye çevirir; sağlayıcı altyazısı artık oynatıcıya ulaşır.
-    if (!isDesktop && srv?.altyaziUrl && /^https?:\/\//i.test(String(srv.altyaziUrl))) {
-      list.push({ label: 'Kaynak altyazısı (Türkçe)', src: `/api/subtitles?url=${encodeURIComponent(String(srv.altyaziUrl))}` });
+    // Masaüstünde tüm altyazılar (sağlayıcı + OpenSubtitles) attachSubtitleControls
+    // içinde nativeAltyazilariHazirla tarafından indirilir, windows-1254 çözülüp
+    // WebVTT Blob olarak takılır; ham /api/proxy <track> elemanı bağlanmaz.
+    if (isDesktop) return list;
+
+    const kaynakEkle = (sub, fallbackHeaders = null) => {
+      const raw = String(sub?.src || sub?.url || sub?.file || '').trim();
+      if (!raw) return;
+      const lbl = String(sub?.label || sub?.name || sub?.title || 'Altyazı').trim();
+      if (/opensubtitles/i.test(lbl) && !/\/api\/subtitles/i.test(raw)) return;
+      const proxied = /^https?:\/\//i.test(raw)
+        ? altyaziProxyYolu(raw, sub?.headers || fallbackHeaders)
+        : raw;
+      if (!list.some((x) => x.src === proxied || (x.label && x.label === lbl))) {
+        list.push({
+          label: lbl || 'Altyazı',
+          src: proxied,
+          ...(sub?.lang || sub?.language ? { lang: sub.lang || sub.language } : {}),
+        });
+      }
+    };
+
+    // KATMAN 0 — kaynağın KENDİ altyazısı (srv.altyaziUrl / srv.subtitles).
+    // /api/subtitles üzerinden başlıkları taşıyıp windows-1254 → UTF-8 ve
+    // SRT → WebVTT dönüşümü yapar.
+    if (srv?.altyaziUrl && /^https?:\/\//i.test(String(srv.altyaziUrl))) {
+      kaynakEkle({ label: 'Kaynak altyazısı (Türkçe)', src: String(srv.altyaziUrl), lang: 'tr' }, srv?.headers || null);
     }
     if (Array.isArray(srv?.subtitles) && srv.subtitles.length > 0) {
-      list.push(...srv.subtitles.filter((sub) => !(
-        isDesktop && /\/api\/subtitles(?:\?|$)/i.test(String(sub?.src || ''))
-      )));
+      srv.subtitles.forEach((sub) => kaynakEkle(sub, srv?.headers || null));
     }
     const pool = [...(activeServers || []), ...(categorizedServers?.subtitled || []), ...(categorizedServers?.dubbed || [])];
-    const found = pool.find(s => Array.isArray(s.subtitles) && s.subtitles.length > 0);
-    if (found && Array.isArray(found.subtitles) && found.subtitles.length > 0) {
-      found.subtitles.forEach(s => {
-        if (isDesktop && /\/api\/subtitles(?:\?|$)/i.test(String(s?.src || ''))) return;
-        if (!list.some(x => x.src === s.src || (x.label && x.label === s.label))) {
-          list.push(s);
-        }
-      });
+    for (const s of pool) {
+      if (Array.isArray(s?.subtitles) && s.subtitles.length > 0) {
+        s.subtitles.forEach((sub) => kaynakEkle(sub, s?.headers || null));
+      }
     }
 
     // Always provide OpenSubtitles Turkish WebVTT support for dubbed and direct streams
     const cleanMediaTitle = seriesTitle || title || originalTitle || '';
-    if (!isDesktop) {
-      const subUrl = (type === 'movie')
-        ? `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&type=movie`
-        : `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&season=${currentSeason}&episode=${currentEpisode}&type=tv`;
+    const subUrl = (type === 'movie')
+      ? `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&type=movie`
+      : `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&season=${currentSeason}&episode=${currentEpisode}&type=tv`;
 
-      const hasOpenSub = list.some(s => (s.label || '').toLowerCase().includes('opensubtitles') || s.src?.includes('/api/subtitles'));
-      if (!hasOpenSub) {
-        list.push({ label: 'OpenSubtitles (Türkçe)', src: subUrl });
-      }
-      // EN yedeği yalnız gerçek bir sunucu altyazı ucu üzerinden eklenir.
-      const hasOsEn = list.some(s => /ingiliz/i.test((s.label || '').toLocaleLowerCase('tr')) || (s.src || '').includes('dil=en'));
-      if (!hasOsEn) {
-        list.push({ label: 'OpenSubtitles (İngilizce)', src: `${subUrl}&dil=en` });
-      }
+    const hasOpenSub = list.some(s => (s.label || '').toLowerCase().includes('opensubtitles') || s.src?.includes('/api/subtitles'));
+    if (!hasOpenSub) {
+      list.push({ label: 'OpenSubtitles (Türkçe)', src: subUrl, lang: 'tr' });
+    }
+    // EN yedeği yalnız gerçek bir sunucu altyazı ucu üzerinden eklenir.
+    const hasOsEn = list.some(s => /ingiliz/i.test((s.label || '').toLocaleLowerCase('tr')) || (s.src || '').includes('dil=en'));
+    if (!hasOsEn) {
+      list.push({ label: 'OpenSubtitles (İngilizce)', src: `${subUrl}&dil=en`, lang: 'en' });
     }
 
     return list;
@@ -3255,17 +3342,13 @@ export async function openPlayerModal({
     // Check if tracks are already mounted
     if (videoEl.querySelectorAll('track').length === 0) {
       subs.forEach((sub, idx) => {
-        let safeSrc = sub.src;
-        if (safeSrc && /^https?:\/\//i.test(safeSrc)) {
-          safeSrc = `${apiUrl('/api/proxy')}?url=${encodeURIComponent(safeSrc)}`;
-        } else if (safeSrc?.startsWith('/api/')) {
-          safeSrc = apiUrl(safeSrc);
-        }
+        const safeSrc = formatSubtitleTrackSrc(sub.src || sub.url || sub.file, sub.headers || srv?.headers || null);
+        if (!safeSrc) return;
         const track = document.createElement('track');
         track.kind = 'subtitles';
         track.label = sub.label || 'Altyazı';
         track.src = safeSrc;
-        track.srclang = (sub.label || '').toLowerCase().includes('türk') ? 'tr' : 'en';
+        track.srclang = sub.lang === 'en' ? 'en' : ((sub.label || '').toLowerCase().includes('türk') ? 'tr' : (sub.lang || 'tr'));
         if (currentCategory === 'subtitled' && idx === pickDefaultSubIndex(localStorage.getItem('cp_default_sub_lang'), subs, currentCategory)) track.default = true;
         videoEl.appendChild(track);
       });
@@ -3408,19 +3491,15 @@ export async function openPlayerModal({
       );
 
       const tracksHTML = effectiveSubtitles.map((sub, idx) => {
-        let safeSrc = sub.src;
-        if (safeSrc && /^https?:\/\//i.test(safeSrc)) {
-          safeSrc = `${apiUrl('/api/proxy')}?url=${encodeURIComponent(safeSrc)}`;
-        } else if (safeSrc?.startsWith('/api/')) {
-          safeSrc = apiUrl(safeSrc);
-        }
-        const isTr = (sub.label || '').toLowerCase().includes('türk') || (sub.label || '').toLowerCase().includes('tr');
+        const safeSrc = formatSubtitleTrackSrc(sub.src || sub.url || sub.file, sub.headers || srv?.headers || null);
+        if (!safeSrc) return '';
+        const isEn = sub.lang === 'en' || /ingiliz|\benglish\b/i.test(sub.label || '');
         return `
           <track 
             kind="subtitles" 
             label="${sub.label || 'Altyazı'}" 
             src="${safeSrc}" 
-            srclang="${isTr ? 'tr' : 'en'}" 
+            srclang="${isEn ? 'en' : 'tr'}" 
             ${idx === defaultSubIndex ? 'default' : ''}>
         `;
       }).join('');
@@ -3712,6 +3791,16 @@ export async function openPlayerModal({
     const dogrulamaKoprusu = window.CinePulseDesktop?.openVerificationPlayer ? window.CinePulseDesktop : androidDogrulamaKopru();
     if (srv.requiresVerification && dogrulamaKoprusu) {
       return '<div class="native-verification-placeholder" role="status" style="display:grid;place-items:center;height:100%;color:var(--text-muted)">Doğrulama alanı açılıyor…</div>';
+    }
+    if (srv && !srv.requiresVerification && !srv._genelCozumDenendi && !srv.isTorrent && /^https?:\/\//i.test(srv.url || srv.streamUrl || srv.originalEmbedUrl || '')) {
+      return `
+        <div class="player-loading-overlay" id="cp-genel-cozucu-loading">
+          <div class="player-loader-text" style="text-align:center;max-width:420px;">
+            <div class="spinner" style="margin:0 auto .8rem;"></div>
+            <h3 style="margin:0 0 .35rem;">Yayın akışı yakalanıyor…</h3>
+            <p class="player-loader-sub" style="margin:0;">Oynatıcı akışı ağ trafiğinden çözülüyor</p>
+          </div>
+        </div>`;
     }
     // ANDROID KULLANICI KURALI (2026-10-25): cihaz oynatıcı (ExoPlayer) varken
     // site sayfası / tarayıcı oynatıcı (iframe·srcdoc) ASLA gösterilmez. Dürüst
@@ -7961,6 +8050,38 @@ export async function openPlayerModal({
         initCustomPlayerControls(videoEl, srv);
         configureMediaSession(videoEl);
       }
+    } else if (srv && !srv.requiresVerification && !srv._genelCozumDenendi && !srv.isTorrent && /^https?:\/\//i.test(srv.url || srv.streamUrl || srv.originalEmbedUrl || '')) {
+      srv._genelCozumDenendi = true;
+      const targetEmbed = srv.originalEmbedUrl || srv.url || srv.streamUrl;
+      try {
+        const cozuldu = await genelAkisCoz(targetEmbed, {
+          referer: srv.referer || '',
+          headers: srv.headers || undefined,
+          timeoutMs: 14000
+        });
+        if (closed || playbackRun !== playbackGeneration) return;
+        if (cozuldu?.streamUrl) {
+          srv.originalEmbedUrl = srv.originalEmbedUrl || targetEmbed;
+          srv.url = cozuldu.streamUrl;
+          srv.streamUrl = cozuldu.streamUrl;
+          srv.format = cozuldu.format || 'm3u8';
+          srv.isHls = srv.format === 'm3u8';
+          srv.isDirectVideo = true;
+          srv.isIframe = false;
+          srv.gomulu = false;
+          srv.isPageEmbed = false;
+          srv.genelCozuldu = true;
+          if (cozuldu.headers && Object.keys(cozuldu.headers).length) {
+            srv.headers = { ...(srv.headers || {}), ...cozuldu.headers };
+          }
+          updateActiveSourceLabel();
+          updatePlayerContainer();
+          return;
+        }
+      } catch (_) { }
+      if (closed || playbackRun !== playbackGeneration) return;
+      updatePlayerContainer();
+      return;
     } else if (nativeOynaticiVar() && srv) {
       // KULLANICI KURALI (2026-10-25): oynatılabilir olmayan (embed) kaynak Android'de
       // tarayıcıda açılmaz — dürüst durum renderPlayerContent'te yazılır, geçiş burada.
@@ -8462,6 +8583,35 @@ export async function openPlayerModal({
       lastProgressSaveTimestamp = 0;
       // Kaynak taramasını HEMEN başlat; recap kartı taramayı bekletmesin.
       startServerDiscovery({ isEpisodeSwitch: true });
+
+      // Player içinden bölüm değiştirildiğinde yeni bölümü hemen "İzlemeye Devam Et"
+      // listesine yaz; kaynak geç açılsa veya kullanıcı hemen çıksa bile bölüm düşsün.
+      if (!isOfflinePlayback && tmdbId) {
+        const kaynakTarifi = kaynakTercihTarifi(activeServers[currentServerIndex]) || tercihliKaynak || null;
+        saveWatchProgress({
+          id: tmdbId,
+          title: cleanSeriesName,
+          posterPath,
+          backdropPath,
+          type: effectiveIsAnime ? 'anime' : 'tv',
+          isAnime: effectiveIsAnime,
+          isSeries: true,
+          season: currentSeason,
+          episode: currentEpisode,
+          currentTime: Math.max(1, Math.round(Number(initialTime) || 0)),
+          duration: estimatedDuration,
+          completed: Boolean(isWatched),
+          ...(kaynakTarifi ? { preferredSource: kaynakTarifi } : {})
+        });
+        try {
+          window.dispatchEvent(new CustomEvent('cinepulse_data_changed', {
+            detail: { action: 'episode_switch', id: tmdbId, season: currentSeason, episode: currentEpisode }
+          }));
+          window.dispatchEvent(new CustomEvent('sineflix_data_changed', {
+            detail: { action: 'episode_switch', id: tmdbId, season: currentSeason, episode: currentEpisode }
+          }));
+        } catch (_) {}
+      }
 
       // Recap kartı: önceki bölüm özeti (tarama arka planda sürerken)
       if (isSeries && tmdbId && !isOfflinePlayback) {

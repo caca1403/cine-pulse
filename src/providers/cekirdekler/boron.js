@@ -57,6 +57,29 @@ function engelMi(govde) {
   ].some((i) => kucuk.includes(i));
 }
 
+async function nodeCurlAl(adres, { ref = '', ms = 9000, ua = UA, basliklar = {} } = {}) {
+  if (typeof process === 'undefined' || !process.versions?.node) return '';
+  try {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const bin = process.platform === 'win32' ? 'curl.exe' : 'curl';
+    const args = ['-sL', '--max-time', String(Math.max(3, Math.ceil(ms / 1000))), '-A', ua];
+    if (ref) args.push('-e', ref);
+    for (const [k, v] of Object.entries(basliklar || {})) {
+      if (!k || v == null || v === '') continue;
+      const lk = k.toLowerCase();
+      if (lk === 'user-agent' || lk === 'referer') continue;
+      args.push('-H', `${k}: ${v}`);
+    }
+    args.push(adres);
+    const { stdout } = await execFileAsync(bin, args, { maxBuffer: 6 * 1024 * 1024, timeout: ms + 2500 });
+    return String(stdout || '');
+  } catch (_) {
+    return '';
+  }
+}
+
 async function sayfaAc(adres, { ref = '', ms = 10000, json = false, webview = true, dogrudanWebview = false, ua = UA } = {}) {
   const wvHeaders = json ? { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json, text/plain, */*' } : undefined;
   if (dogrudanWebview && webview && hasNativeWebViewResolver()) {
@@ -82,9 +105,16 @@ async function sayfaAc(adres, { ref = '', ms = 10000, json = false, webview = tr
 
   let govde = await govdeAl();
   if (engelMi(govde) && !hasNativeWebViewResolver()) {
-    await new Promise((r) => setTimeout(r, 250));
-    const ikinci = await govdeAl();
-    if (!engelMi(ikinci)) govde = ikinci;
+    const curlGovde = await nodeCurlAl(adres, {
+      ref,
+      ms: etkinMs,
+      ua,
+      basliklar: {
+        ...(json ? { 'X-Requested-With': 'XMLHttpRequest' } : {}),
+        Accept: json ? 'application/json, text/plain, */*' : 'text/html,application/xhtml+xml,*/*',
+      },
+    });
+    if (!engelMi(curlGovde)) govde = curlGovde;
   }
   if (!engelMi(govde)) return govde;
   if (!webview || !hasNativeWebViewResolver()) return '';
@@ -621,6 +651,14 @@ export async function getStreams(kimlik, tur = 'movie', _sezon = 1, _bolum = 1) 
           basliklar: { 'User-Agent': cozum.headers?.['User-Agent'] || OKHTTP_UA, Accept: '*/*' },
         }) || '';
       } catch (_) { m3u8Metin = ''; }
+      if (!/#EXTM3U/.test(m3u8Metin)) {
+        m3u8Metin = await nodeCurlAl(cozum.url, {
+          ref: cozum.headers?.Referer || `${base}/`,
+          ms: 6000,
+          ua: cozum.headers?.['User-Agent'] || OKHTTP_UA,
+          basliklar: { Accept: '*/*' },
+        }) || m3u8Metin;
+      }
       if (/#EXTM3U/.test(m3u8Metin)) dogrulandi = true;
       else return null; // ölü/geçersiz HLS akışını ele
     } else {

@@ -337,6 +337,29 @@ function gercekFetch() {
    çözücü sessizce null döner → davranış değişmez (test/ölçüm güvenli). */
 const CF_KODLARI = new Set([403, 429, 503]);
 
+const CF_COOKIE_JAR = new Map();
+const CF_COOKIE_TTL_MS = 25 * 60 * 1000;
+
+function cfJarAl(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const rec = CF_COOKIE_JAR.get(host);
+    if (!rec) return '';
+    if (Date.now() - rec.ts > CF_COOKIE_TTL_MS) { CF_COOKIE_JAR.delete(host); return ''; }
+    return rec.cookie || '';
+  } catch (_) { return ''; }
+}
+
+function cfJarKaydet(url, cookie) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const val = String(cookie || '').trim();
+    if (!host || !val) return;
+    CF_COOKIE_JAR.set(host, { cookie: val, ts: Date.now() });
+    if (CF_COOKIE_JAR.size > 150) CF_COOKIE_JAR.delete(CF_COOKIE_JAR.keys().next().value);
+  } catch (_) {}
+}
+
 async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasliklar, referer, fetchImpl }) {
   let cevap = null;
   try { cevap = await istek; } catch (e) { throw e; }
@@ -411,6 +434,7 @@ async function cfGerekirseDüzelt(istek, { hamUrl, opts, istekBasliklari, ekBasl
           const existingCookie = forwardedHeaders.Cookie || forwardedHeaders.cookie || '';
           forwardedHeaders.Cookie = [existingCookie, ...cookies].filter(Boolean).join('; ');
           delete forwardedHeaders.cookie;
+          cfJarKaydet(hamUrl, forwardedHeaders.Cookie);
         }
 
         const retryUrl = kopruAdresi(hamUrl, referer, forwardedHeaders);
@@ -590,6 +614,10 @@ async function kopruFetchIc(girdi, secenek = {}) {
     }
   }
   if (kurabiye) ekBasliklar.Cookie = kurabiye;
+  const jarKurabiye = cfJarAl(hamUrl);
+  if (jarKurabiye && !/cf_clearance=/i.test(String(ekBasliklar.Cookie || ''))) {
+    ekBasliklar.Cookie = [ekBasliklar.Cookie, jarKurabiye].filter(Boolean).join('; ');
+  }
 
   const tekIstek = (adres, siny) => tabii(kopruAdresi(adres, referer, ekBasliklar), {
     ...opts,
@@ -643,14 +671,15 @@ async function kopruFetchIc(girdi, secenek = {}) {
     let cevap = null;
     try { cevap = await tekIstek(hamUrl, siny); }
     catch (hata) { throw hata; }
-    if (!cevap || cevap.status >= 500) {
-      /* YEDEK ALAN (2026-11-13): birincil hat düştüyse aynı yolu aynı ailenin
-         ölçülmüş aynasında dene; çalışan hat alanlar.js'te öne alınır. Yanıt
-         aynı isteğe ŞEFFAF döner (çekirdek farkı görmez). */
-      for (const yedek of alanYedekAdresleri(hamUrl).slice(0, 3)) {
+    if (!cevap || cevap.status >= 500 || cevap.status === 403 || cevap.status === 429) {
+      /* YEDEK ALAN (2026-11-13): birincil hat düştüyse veya CF/rate-limit aldıysa
+         aynı yolu aynı ailenin ölçülmüş aynasında dene; çalışan hat alanlar.js'te
+         öne alınır. 403/429'da en fazla 1 ayna denenir (3 ayna seri bekleme yapmasın). */
+      const maxYedek = (cevap && (cevap.status === 403 || cevap.status === 429)) ? 1 : 3;
+      for (const yedek of alanYedekAdresleri(hamUrl).slice(0, maxYedek)) {
         try {
           const yedekCevap = await tekIstek(yedek.url, siny);
-          if (yedekCevap && yedekCevap.status < 500) {
+          if (yedekCevap && yedekCevap.status >= 200 && yedekCevap.status < 400) {
             alanYedekOnayla(yedek.kod, yedek.url);
             return yedekCevap;
           }
@@ -704,13 +733,17 @@ async function kopruFetchIc(girdi, secenek = {}) {
 
   /* 4) CF worker yedeği (Eylül 6baa792). Yalnız `?url=` taşır: worker CORS'a
      açıktır; çekirdeğin özel başlıkları burada gönderilmez (ön kontrolü
-     düşürürdü). Adres env/global ile ezilebilir. */
-  const k4 = await katmanDene('CF worker', (siny) => tabii(
-    `${cfWorkerTaban()}?url=${encodeURIComponent(hamUrl)}`,
-    { method: opts.method || 'GET', signal: siny }
-  ));
-  if (k4.cevap) sonYanit = k4.cevap;
-  if (k4.durdu) { kopruBasarisi(); return k4.cevap; }
+     düşürürdü). Yalnızca `Cookie` başlığı gereken isteklerde atlanır
+     (sadece `Referer` yüzünden tamamen devre dışı kalmaz). */
+  const cookieBasligiVar = Object.keys(ekBasliklar).some((k) => k.toLowerCase() === 'cookie');
+  if (!cookieBasligiVar) {
+    const k4 = await katmanDene('CF worker', (siny) => tabii(
+      `${cfWorkerTaban()}?url=${encodeURIComponent(hamUrl)}`,
+      { method: opts.method || 'GET', signal: siny }
+    ));
+    if (k4.cevap) sonYanit = k4.cevap;
+    if (k4.durdu) { kopruBasarisi(); return k4.cevap; }
+  }
 
   kopruHatasi();
   return sonYanit || bosKopruYaniti();
@@ -1101,13 +1134,25 @@ export function oynatmaAdresi(url, basliklar = {}) {
   return `/api/hls_proxy?${parcalar.join('&')}`;
 }
 
-/** Çekirdeğin getirdiği altyazı parçalarını oynatıcı biçimine ({label, src})
+function temizAltyaziBasliklari(ham) {
+  if (!ham || typeof ham !== 'object') return null;
+  const yasak = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+  const temiz = {};
+  for (const [k, v] of Object.entries(ham)) {
+    if (!k || typeof v !== 'string' || !v) continue;
+    if (yasak.has(k.toLowerCase())) continue;
+    temiz[k] = v;
+  }
+  return Object.keys(temiz).length ? temiz : null;
+}
+
+/** Çekirdeğin getirdiği altyazı parçalarını oynatıcı biçimine ({label, src, lang?, headers?})
  *  indirger; geçersiz/çok uzun listeler yayın akışını etkilemez. */
 function oynatilabilirAltyazi(liste) {
   if (!Array.isArray(liste) || !liste.length) return undefined;
   const temiz = [];
   for (const parça of liste) {
-    const src = String(parça?.src || parça?.file || '').trim();
+    const src = String(parça?.src || parça?.url || parça?.file || '').trim();
     if (!/^https?:\/\//i.test(src)) continue;
     /* Uzantı ZORUNLU DEĞİL (ölçüldü 2026-11-17): dizisol altyazıları uzantısız
        gelir — `/sub?id=…&lang=tr`, `/srs?srt?hash=…`. Eski kural yalnız
@@ -1117,7 +1162,15 @@ function oynatilabilirAltyazi(liste) {
     const uzantili = /\.(srt|vtt)(\?|#|$)/i.test(src);
     const ipucu = /sub|srt|vtt|caption|altyazi|subtitle|lang=/i.test(src);
     if (!uzantili && !ipucu) continue;
-    temiz.push({ label: String(parça?.label || 'Altyazı').slice(0, 40), src });
+    const label = String(parça?.label || parça?.name || parça?.title || 'Altyazı').slice(0, 40);
+    const lang = String(parça?.lang || parça?.language || '').trim().toLowerCase();
+    const headers = temizAltyaziBasliklari(parça?.headers);
+    temiz.push({
+      label,
+      src,
+      ...(lang ? { lang } : {}),
+      ...(headers ? { headers } : {}),
+    });
     if (temiz.length >= 6) break;
   }
   return temiz.length ? temiz : undefined;
@@ -1211,7 +1264,7 @@ export function normalizeEt(oge, kayit) {
   const dogrudan = DOGRUDAN_YAYIN.test(url) || BICIM_SOZLUK.test(bildirilen);
   if (!dogrudan) return null;
 
-  const kalite = kaliteOku(`${oge.quality || ''} ${oge.title || ''} ${url}`);
+  const kalite = kaliteOku(`${oge.quality || oge.kalite || ''} ${oge.title || ''} ${url}`);
   const başlıklar = oge.headers && typeof oge.headers === 'object' ? oge.headers : {};
   const başlıkGerekli = Object.keys(başlıklar).length > 0;
   const hls = /^(m3u8|hls|mpd|ts|m4s)$/i.test(bildirilen) || /\.m3u8([?&#]|$)/i.test(url);
@@ -1517,11 +1570,13 @@ export async function kaynakTara({
   const hedefler0 = onerilenSira(kayitListesi(tur))
     .filter(([, kayıt]) => kayıt?.durum !== 'kapali');
   const turKucuk = String(tur || '').toLowerCase();
-  const hedefler = (turKucuk === 'anime' || turKucuk === 'animeseries')
+  const hedefler1 = (turKucuk === 'anime' || turKucuk === 'animeseries')
     ? [...hedefler0].sort((a, b) => (a[1]?.turler?.includes('anime') ? 0 : 1) - (b[1]?.turler?.includes('anime') ? 0 : 1))
     : (turKucuk === 'cizgifilm' || turKucuk === 'cartoon' || turKucuk === 'animation' || turKucuk === 'kids')
       ? [...hedefler0].sort((a, b) => (a[1]?.turler?.includes('cizgifilm') ? 0 : 1) - (b[1]?.turler?.includes('cizgifilm') ? 0 : 1))
       : hedefler0;
+  // Tier-1 (hızlı düz HTTP/JSON) çekirdekler önce başlar, Tier-2 (CF/yavaş) arkadan gelir
+  const hedefler = [...hedefler1].sort((a, b) => ((a[1]?.tier === 2 ? 1 : 0) - (b[1]?.tier === 2 ? 1 : 0)));
   const sonuc = new Map();
   const izlener = [];
   if (!hedefler.length || !tmdbId) {
@@ -1569,7 +1624,8 @@ export async function kaynakTara({
     return is;
   };
   const tumGorevler = hedefler.map((h) => () => tekCoz(h));
-  const isler = [havuzIslet(tumGorevler, HAVUZ_BOYU, () => Boolean(siny?.aborted))];
+  const etkinHavuz = (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop) ? 18 : HAVUZ_BOYU;
+  const isler = [havuzIslet(tumGorevler, etkinHavuz, () => Boolean(siny?.aborted))];
 
   try {
     await yarisla(Promise.allSettled(isler), butceMs, 'toplam-butce-asim', siny);

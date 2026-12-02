@@ -13,6 +13,9 @@
     radial-gradient(1100px 480px at 85% -80px, rgba(99, 102, 241, 0.14), transparent 60%),
     linear-gradient(180deg, #070a12 0%, #0b0f19 340px, var(--bg-base, #070a12) 100%);
   padding-bottom: 6rem;
+  max-width: 100%;
+  overflow-x: clip;
+  box-sizing: border-box;
 }
 
 /* ── Hero ────────────────────────────────────────────────────────────────── */
@@ -88,7 +91,7 @@
 /* .dt-poster-kart kaldırıldı (kullanıcı 2026-10-29): sabit dikey kart yok;
    dikeyde poster arka planın kendisi (detay-ui.css fon katmanları). */
 
-.dt-bilgi { min-width: 0; display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 0.2rem; }
+.dt-bilgi { width: 100%; max-width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 0.7rem; padding-bottom: 0.2rem; box-sizing: border-box; }
 
 .dt-sayfa .detail-titleblock { max-width: 100%; }
 .dt-sayfa .detail-heading-title {
@@ -196,15 +199,18 @@
   font-weight: 750;
 }
 
-.dt-ozet { max-width: 850px; }
-.dt-sayfa .detail-storyline { color: #cbd5e1; font-size: 0.92rem; line-height: 1.65; -webkit-line-clamp: 2; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.dt-ozet { width: 100%; max-width: min(850px, 100%); min-width: 0; box-sizing: border-box; }
+.dt-sayfa .detail-storyline { color: #cbd5e1; font-size: 0.92rem; line-height: 1.65; -webkit-line-clamp: 2; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .dt-spoiler { margin-top: 0.2rem; align-self: flex-start; }
 
 /* ── Gövde / sekmeler ───────────────────────────────────────────────────── */
 .dt-govde {
+  width: 100%;
   max-width: 1200px;
+  min-width: 0;
   margin: 0 auto;
   padding: 1.1rem clamp(14px, 4vw, 48px) 0;
+  box-sizing: border-box;
 }
 
 .dt-sekmeler {
@@ -242,10 +248,10 @@
 .dt-sayfa .cps-sekme:hover { color: #e2e8f0; }
 .dt-sayfa .cps-sekme.active { color: #dfff76; border-bottom-color: #dfff76; }
 
-.dt-panel { min-width: 0; }
+.dt-panel { min-width: 0; max-width: 100%; box-sizing: border-box; }
 
 /* Genel bakış: kadro çipleri özetin altına taşındı */
-.dt-kadro-chipleri { display: grid; gap: 0.8rem; margin-top: 1.1rem; }
+.dt-kadro-chipleri { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; margin-top: 1.1rem; min-width: 0; max-width: 100%; }
 
 /* ── Fragmanlar: kartlar modal açar, sayfada embed YOK ───────────────────── */
 .dt-fragman-izgara {
