@@ -12,7 +12,7 @@
 
 import { fetchDramaDizilerimEpisodeSources } from './dramaDizilerimScraper.js';
 import { fetchDramalarEpisodeSources } from './dramalarScraper.js';
-import { fetchDramaPlusEpisodeSources } from './dramaPlusScraper.js';
+import { fetchDramaPlusEpisodeSources } from './dramaplusScraper.js';
 import { fetchDramaIzleseneEpisodeSources } from './dramaIzleseneScraper.js';
 import { dogrulanmislariAyir } from './kaynakDogrulayici.js';
 import { torrentKaynaklariBul } from './torrentKaynak.js';
