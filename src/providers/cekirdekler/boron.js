@@ -14,7 +14,9 @@
        WebView'ı (resolvePageInNativeWebView) devreye girer.
    ========================================================================== */
 
-import { metinAl, sadeles, adayBasliklar, tmdbBilgi, m3u8eCevir, kaliteEtiket, rplayerPaketiCoz, slugPuani } from '../ortakCekirdek.js';
+import { metinAl, sadeles, adayBasliklar, tmdbBilgi, m3u8eCevir, kaliteEtiket, rplayerPaketiCoz, slugPuani,
+  m3u8AudioSatiriTrMi,
+} from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { b64Kaydir, paketCoz, sifreCoz } from '../kodCozler.js';
 import { resolvePageInNativeWebView, hasNativeWebViewResolver } from '../../services/platform/androidWebViewResolver.js';
@@ -437,7 +439,7 @@ function dilHesapla({ scxAd = '', tarz = '', m3u8 = '', subtitles = [] }) {
   if (m3u8 && /#EXTM3U/.test(m3u8)) {
     const sesler = m3u8.match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
     diller = sesler.map((s) => (s.match(/NAME="([^"]+)"/i) || [])[1]).filter(Boolean);
-    if (sesler.some((s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk)[^"]*"/i.test(s))) {
+    if (sesler.some(m3u8AudioSatiriTrMi)) {
       trSes = true;
     }
     const gomuluSub = m3u8.match(/#EXT-X-MEDIA:[^\n]*TYPE=SUBTITLES[^\n]*/gi) || [];

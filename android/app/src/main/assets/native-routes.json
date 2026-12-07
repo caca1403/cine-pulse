@@ -109,10 +109,25 @@
     }
   },
   "ddz": {
-    "base": "https://dramadizilerim.com",
-    "referer": "https://dramadizilerim.com/",
+    "base": "https://dramadizilerim1.com",
+    "mirrors": ["https://dramadizilerim.com"],
+    "referer": "https://dramadizilerim1.com/",
     "headers": {
-      "Origin": "https://dramadizilerim.com"
+      "Origin": "https://dramadizilerim1.com"
+    }
+  },
+  "sz": {
+    "base": "https://shortizle.net",
+    "referer": "https://shortizle.net/",
+    "headers": {
+      "Origin": "https://shortizle.net"
+    }
+  },
+  "diz": {
+    "base": "https://dramaizlesene.com",
+    "referer": "https://dramaizlesene.com/",
+    "headers": {
+      "Origin": "https://dramaizlesene.com"
     }
   },
   "dml": {

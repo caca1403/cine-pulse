@@ -727,3 +727,139 @@ export function yildizAdi(kod) {
 export function yildizKaynakMi(kod) {
   return YILDIZ_KAYNAKLAR.some((x) => x.kod === String(kod || ''));
 }
+
+/* ── Hibrit TR Dublaj (Video + Senkron Harici TR Ses Eşleme) ──────────────── */
+
+const ONCELIKLI_TR_CEKIRDEKLER = Object.freeze([
+  'gallium', 'argon', 'neon', 'potassium', 'vanadium', 'zinc', 'silicon', 'titanium',
+]);
+
+function kaynakUrlAl(k) {
+  return String(k?.streamUrl || k?.url || '').trim();
+}
+
+function dogrudanSesAkisiMi(k, url) {
+  if (!url || url.startsWith('magnet:')) return false;
+  if (!/^(?:https?:|blob:|data:|\/api\/)/i.test(url)) return false;
+  if (k?.isIframe || k?.gomulu || k?.isPageEmbed || k?.requiresVerification) return false;
+  return Boolean(
+    k?.isDirectVideo
+    || k?.isHls
+    || /\.m3u8(?:\?|#|$)|\.mp4(?:\?|#|$)|\.m4a(?:\?|#|$)|\.aac(?:\?|#|$)|\.mp3(?:\?|#|$)|\.ogg(?:\?|#|$)|\.opus(?:\?|#|$)|\.wav(?:\?|#|$)/i.test(url)
+  );
+}
+
+function trDublajAkisiMi(k) {
+  if (!k || typeof k !== 'object') return false;
+  if (k.trSes === true) return true;
+  if (String(k.dilDurumu || '').toLowerCase() === 'dublaj') return true;
+  if (String(k.category || '').toLowerCase() === 'dubbed') return true;
+  if (Array.isArray(k.diller) && k.diller.some((d) => /tr[-_]?dublaj/i.test(String(d)))) return true;
+  const etiket = `${k.name || ''} ${k.title || ''} ${k.displayName || ''}`;
+  return /\b(?:t[üu]rk[çc]e\s*dublaj|tr\s*dublaj|çift\s*ses|cift\s*ses)\b/i.test(etiket);
+}
+
+/**
+ * Mevcut içerik/bölüm havuzundan senkron TR ses olarak kullanılabilecek
+ * en sağlam doğrulanmış doğrudan TR dublaj akışını seçer.
+ * @returns {{ url: string, isHls: boolean, name: string, headers: object|null } | null}
+ */
+export function trDublajSesAdayiSec(kaynaklar = []) {
+  if (!Array.isArray(kaynaklar) || !kaynaklar.length) return null;
+  let enIyi = null;
+  let enIyiPuan = -1;
+
+  for (const k of kaynaklar) {
+    if (!k || k.isTorrent) continue;
+    const url = kaynakUrlAl(k);
+    if (!dogrudanSesAkisiMi(k, url)) continue;
+    if (!trDublajAkisiMi(k)) continue;
+
+    let puan = 10;
+    if (k.trSes === true) puan += 25;
+    if (k.oncedenDogrulandi) puan += 15;
+    if (String(k.dilDurumu || '').toLowerCase() === 'dublaj') puan += 10;
+    const isHls = Boolean(k.isHls || /\.m3u8(?:\?|#|$)/i.test(url) || k.format === 'm3u8');
+    if (isHls) puan += 5;
+
+    const adMetni = `${k.name || ''} ${k.displayName || ''} ${k.id || ''} ${k.source || ''}`.toLowerCase();
+    const sira = ONCELIKLI_TR_CEKIRDEKLER.findIndex((c) => adMetni.includes(c));
+    if (sira >= 0) puan += (ONCELIKLI_TR_CEKIRDEKLER.length - sira) * 4;
+
+    if (puan > enIyiPuan) {
+      enIyiPuan = puan;
+      enIyi = {
+        url,
+        isHls,
+        name: String(k.displayName || k.name || k.source || 'TR Dublaj').trim() || 'TR Dublaj',
+        headers: k.headers && typeof k.headers === 'object' ? { ...k.headers } : null,
+      };
+    }
+  }
+  return enIyi;
+}
+
+/**
+ * Hedef video kaynağına (ör. yüksek kaliteli global akış veya torrent) senkron
+ * harici TR dublaj ses akışı bağlar (`dubbedAudioUrl`, `dubbedAudioIsHls`,
+ * `dubbedAudioName`, `dubbedAudioHeaders`).
+ *
+ * Öncelik:
+ *   1) Kullanıcının seçtiği harici TR ses dosyası/URL'si (`hariciSesUrl`)
+ *   2) Aynı içerik/bölüm havuzundan doğrulanmış canlı TR dublaj akışı
+ *      (yalnız hedef kaynak kendisi TR dublaj değilse).
+ */
+export function hibritTrDublajBagla(
+  hedefKaynak,
+  kaynakHavuzu = [],
+  { hariciSesUrl = '', hariciSesAdi = '', hariciSesIsHls = null, hariciSesHeaders = null } = {},
+) {
+  if (!hedefKaynak || typeof hedefKaynak !== 'object') {
+    return { baglandi: false, kaynak: '', url: '' };
+  }
+  const hedefUrl = kaynakUrlAl(hedefKaynak);
+  const ozelUrl = String(hariciSesUrl || '').trim();
+
+  if (ozelUrl && ozelUrl !== hedefUrl && /^(?:https?:|blob:|data:|\/api\/)/i.test(ozelUrl)) {
+    const isHls = hariciSesIsHls != null ? Boolean(hariciSesIsHls) : /\.m3u8(?:\?|#|$)/i.test(ozelUrl);
+    hedefKaynak.dubbedAudioUrl = ozelUrl;
+    hedefKaynak.dubbedAudioIsHls = isHls;
+    hedefKaynak.dubbedAudioName = String(hariciSesAdi || 'Harici TR Ses').trim() || 'Harici TR Ses';
+    hedefKaynak.dubbedAudioHeaders = hariciSesHeaders && typeof hariciSesHeaders === 'object'
+      ? { ...hariciSesHeaders }
+      : null;
+    return { baglandi: true, kaynak: 'harici', url: ozelUrl };
+  }
+
+  // Hedef kaynak zaten TR dublaj taşıyorsa otomatik ikinci ses bağlama.
+  if (trDublajAkisiMi(hedefKaynak) && !hedefKaynak.isTorrent) {
+    return { baglandi: false, kaynak: '', url: '' };
+  }
+
+  const aday = trDublajSesAdayiSec(kaynakHavuzu);
+  if (!aday || !aday.url || aday.url === hedefUrl) {
+    return { baglandi: false, kaynak: '', url: '' };
+  }
+
+  hedefKaynak.dubbedAudioUrl = aday.url;
+  hedefKaynak.dubbedAudioIsHls = aday.isHls;
+  hedefKaynak.dubbedAudioName = aday.name;
+  hedefKaynak.dubbedAudioHeaders = aday.headers;
+  return { baglandi: true, kaynak: 'havuz', url: aday.url };
+}
+
+/**
+ * Bir kaynak listesindeki uygun tüm yüksek kaliteli/global/torrent kaynakları
+ * hibrit TR dublaj sesiyle zenginleştirir.
+ * @returns {number} Zenginleştirilen kaynak sayısı
+ */
+export function hibritHavuzuZenginlestir(kaynaklar = [], kaynakHavuzu = null, secenekler = {}) {
+  if (!Array.isArray(kaynaklar) || !kaynaklar.length) return 0;
+  const havuz = Array.isArray(kaynakHavuzu) ? kaynakHavuzu : kaynaklar;
+  let sayi = 0;
+  for (const k of kaynaklar) {
+    const r = hibritTrDublajBagla(k, havuz, secenekler);
+    if (r.baglandi) sayi += 1;
+  }
+  return sayi;
+}

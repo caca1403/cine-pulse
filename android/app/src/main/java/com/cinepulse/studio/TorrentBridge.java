@@ -39,8 +39,8 @@ import org.libtorrent4j.alerts.TorrentErrorAlert;
    üzerindeki NanoHTTPD sunucusundan HTTP-Range ile parça parça sunulur.
    Okuyucu, istenen baytların parçaları diske inene kadar havePiece ile
    bekler ve setPieceDeadline ile öncelikler — oynatıcı "buffering" görür,
-   parça inince oynatmaya devam eder. Yalnızca arm64 paketlidir; diğer
-   ABI'lerde JS tarafı WebTorrent yedeğine düşer.
+   parça inince oynatmaya devam eder. arm64-v8a, armeabi-v7a ve x86_64
+   ABI'lerinin tümünde paketlidir.
    ========================================================================== */
 
 public final class TorrentBridge {
@@ -61,8 +61,8 @@ public final class TorrentBridge {
     /* Watchdog eşikleri (madde 6a hata kodları için): metadata bu kadar
        saniyede gelmezse 'timeout'; bu kadar saniye boyunca tek peer görülmezse
        'no-peers' bildirilir (JS okunabilir toast gösterir — ölü sessizlik yok). */
-    private static final long TIMEOUT_SN = 120;
-    private static final long NO_PEERS_SN = 45;
+    private static final long TIMEOUT_SN = 35;
+    private static final long NO_PEERS_SN = 20;
 
     private final MainActivity ctx;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -186,15 +186,46 @@ public final class TorrentBridge {
         return s.length() > 90 ? s.substring(0, 90) + "…" : s;
     }
 
+    private static final String[] PUBLIC_TRACKERS = {
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://tracker.bittor.pw:1337/announce",
+        "udp://public.popcorn-tracker.org:6969/announce",
+        "udp://tracker.dler.org:6969/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://open.demonii.com:1337/announce",
+        "http://tracker.opentrackr.org:1337/announce",
+        "http://tracker.openbittorrent.com:80/announce"
+    };
+
+    private static String ensureTrackers(String magnet) {
+        if (magnet == null) return "";
+        String lower = magnet.toLowerCase();
+        if (lower.contains("&tr=") || lower.contains("&tr%3d") || lower.contains("?tr=")) {
+            return magnet;
+        }
+        StringBuilder sb = new StringBuilder(magnet);
+        for (String tr : PUBLIC_TRACKERS) {
+            try {
+                sb.append("&tr=").append(java.net.URLEncoder.encode(tr, "UTF-8"));
+            } catch (Exception ignored) {
+                sb.append("&tr=").append(tr);
+            }
+        }
+        return sb.toString();
+    }
+
     @JavascriptInterface
     public void start(String magnet, int fileIdx) {
-        String m = magnet == null ? "" : magnet.trim();
-        String hex = btihHex(m);
+        String raw = magnet == null ? "" : magnet.trim();
+        String hex = btihHex(raw);
         if (hex == null) {
-            android.util.Log.w(TAG, "start reddedildi: btih çözülemedi: " + kisa(m));
+            android.util.Log.w(TAG, "start reddedildi: btih çözülemedi: " + kisa(raw));
             olay("{\"durum\":\"hata\",\"kod\":\"unsupported\",\"mesaj\":\"Torrent kimliği çözülemedi.\"}");
             return;
         }
+        final String m = ensureTrackers(raw);
         final String hexS = hex;
         Matcher fi = FI.matcher(m);
         final int fidx = fileIdx >= 0 ? fileIdx
@@ -260,10 +291,17 @@ public final class TorrentBridge {
         job.peersizBekci = () -> {
             try {
                 int p = peerSay(job);
-                if (p == 0) {
-                    android.util.Log.w(TAG, "WATCHDOG no-peers: " + NO_PEERS_SN + "sn'de 0 peyer");
+                long downloaded = 0L;
+                try {
+                    if (job.th != null && job.th.isValid()) {
+                        downloaded = job.th.status().totalPayloadDownload();
+                    }
+                } catch (Exception ignored) {}
+                if (p <= 1 && downloaded == 0L && job.ti == null) {
+                    android.util.Log.w(TAG, "WATCHDOG no-peers/stall: " + NO_PEERS_SN + "sn'de peer=" + p);
+                    hepsiniDurdur();
                     olay("{\"durum\":\"hata\",\"kod\":\"no-peers\",\"mesaj\":\"Bu yayına "
-                            + NO_PEERS_SN + " sn boyunca hiç peyer bulunamadı.\"}");
+                            + NO_PEERS_SN + " sn içinde yeterli peer bulunamadı (" + p + " peer).\"}");
                 }
             } catch (Exception ignored) {}
         };

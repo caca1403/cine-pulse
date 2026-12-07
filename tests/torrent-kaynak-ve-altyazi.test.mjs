@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   torrentKaynaklariBul,
   magnetOlustur,
+  torrentDilPuanla,
   PUBLIC_TRACKERS,
 } from '../src/services/kaynak/torrentKaynak.js';
 import {
@@ -243,4 +246,120 @@ test('altyaziServisi: Wyzie Subs ve SubDL ayiklayicilari ile fallback sirasi', a
     if (oncekiKey === undefined) delete globalThis.SUBDL_API_KEY;
     else globalThis.SUBDL_API_KEY = oncekiKey;
   }
+});
+
+test('PlayerModal ve mediaServer: torrent kaynaklari updatePlayerContainer uzerinden yerel akisa yonlenir', () => {
+  const playerSrc = fs.readFileSync(path.resolve('src/components/player/PlayerModal.js'), 'utf8');
+  const serverSrc = fs.readFileSync(path.resolve('server/mediaServer.js'), 'utf8');
+
+  // updatePlayerContainer magnet:/isTorrent seciminde pulsarMagnetAc'a yonlendirmeli
+  assert.match(playerSrc, /if\s*\(srv\s*&&\s*\(srv\.isTorrent\s*\|\|\s*hamTorrentUrl\.startsWith\('magnet:'\)\)\s*&&\s*hamTorrentUrl\.startsWith\('magnet:'\)\)/);
+  // Masaustunde P2pModal yerine dogrudan PlayerModal ici torrentMasaustuOynat kullanilmali
+  assert.match(playerSrc, /const torrentMasaustuOynat\s*=/);
+  assert.match(playerSrc, /pollTorrentStatus\(/);
+  assert.match(playerSrc, /buildPlayUrl\(/);
+  // mediaServer metadata zaman asimi >= 45s, 14s es takilma siniri ve Range/CORS korumali olmali
+  assert.match(serverSrc, /45000\)/);
+  assert.match(serverSrc, /TORRENT_PEERS_STALL_MS = 14_000/);
+  assert.match(serverSrc, /Torrent eşleri bulunamadığı için hata/);
+  assert.match(serverSrc, /'-probesize', '1500000'/);
+  assert.match(serverSrc, /'Access-Control-Allow-Origin': '\*'/);
+  assert.match(serverSrc, /req\.on\('close'/);
+  assert.match(playerSrc, /stallTimeoutMs:\s*14000/);
+  assert.match(playerSrc, /Torrent eşleri bulunamadığı için hata/);
+  assert.match(playerSrc, /triggerAutoFailover\(neden\)/);
+});
+
+test('Android build.gradle 3 ABI (arm64, arm, x86_64) ve TorrentBridge tracker tamamlama icerir', () => {
+  const gradleSrc = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.resolve('android/app/src/main/java/com/cinepulse/studio/TorrentBridge.java'), 'utf8');
+
+  assert.match(gradleSrc, /libtorrent4j-android-arm64:2\.1\.0-39/);
+  assert.match(gradleSrc, /libtorrent4j-android-arm:2\.1\.0-39/);
+  assert.match(gradleSrc, /libtorrent4j-android-x86_64:2\.1\.0-39/);
+  assert.match(bridgeSrc, /ensureTrackers/);
+  assert.match(bridgeSrc, /tracker\.opentrackr\.org/);
+});
+
+test('torrentKaynaklariBul: TR dublaj + Dual-Audio tespiti, Torrentio ve hedefli apibay sorgulari', async () => {
+  assert.equal(torrentDilPuanla('Fight.Club.1999.TR.Dublaj.1080p').isTrDub, true);
+  assert.equal(torrentDilPuanla('Show.S01E01.Dual.Audio.1080p').isDual, true);
+  assert.equal(torrentDilPuanla('Inception.2010.1080p.BluRay').isTrDub, false);
+
+  const istenenler = [];
+  const sahteFetch = async (url) => {
+    const s = String(url);
+    istenenler.push(s);
+    if (s.includes('torrentio.strem.fun/stream/movie/tt0137523.json')) {
+      return {
+        ok: true,
+        json: async () => ({
+          streams: [
+            {
+              infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              fileIdx: 0,
+              name: 'Torrentio\n1080p',
+              title: 'Fight.Club.1999.1080p.Turkish.Dublaj\n👤 35 💾 2.2 GB',
+            },
+            {
+              infoHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+              name: 'Torrentio\n720p',
+              title: 'Fight.Club.1999.720p.Dual.Audio\n👤 90 💾 1.3 GB',
+            },
+          ],
+        }),
+      };
+    }
+    if (s.includes('apibay.org/q.php')) {
+      return {
+        ok: true,
+        json: async () => ([
+          { id: '1', name: 'Fight.Club.1999.1080p.English', info_hash: 'cccccccccccccccccccccccccccccccccccccccc', seeders: '500', size: '2000000000' },
+        ]),
+      };
+    }
+    return { ok: false, status: 404 };
+  };
+
+  const sonuc = await torrentKaynaklariBul({
+    type: 'movie',
+    imdbId: 'tt0137523',
+    title: 'Fight Club',
+    fetchFn: sahteFetch,
+  });
+
+  assert.ok(istenenler.some(u => u.includes('torrentio.strem.fun/stream/movie/tt0137523.json')));
+  assert.ok(istenenler.some(u => u.includes('apibay.org/q.php?q=Fight%20Club%20Turkish')));
+  assert.ok(istenenler.some(u => u.includes('apibay.org/q.php?q=Fight%20Club%20Dual')));
+  assert.ok(istenenler.some(u => u.includes('apibay.org/q.php?q=Fight%20Club%20TR')));
+
+  // Siralama: TR Dublaj (35 seed) -> yuksek seed Ingilizce (500 seed) -> Dual Audio (90 seed)
+  assert.equal(sonuc.length, 3);
+  assert.equal(sonuc[0].category, 'dubbed');
+  assert.equal(sonuc[0].dilDurumu, 'dublaj');
+  assert.equal(sonuc[0].trSes, true);
+  assert.ok(sonuc[0].url.includes('&fi=0'));
+  assert.equal(sonuc[1].category, 'subtitled');
+  assert.equal(sonuc[1].seeds, 500);
+  assert.equal(sonuc[2].isDual, true);
+});
+
+test('torrentDilPuanla R2 regresyon: coklu bayrak, altyazi ve yaniltici Ingilizce dublaj TR dublaj sayilmaz', () => {
+  // Coklu bayrak altyazi listeleri
+  assert.equal(
+    torrentDilPuanla('Fringe S01E01 1080p AMZN WEB-DL H 264-playWEB 🇬🇧 / 🇮🇹 / 🇹🇷').isTrDub,
+    false,
+  );
+  // Altyazi etiketli surumler
+  assert.equal(torrentDilPuanla('Fringe.S01E01.DVDSCR.DivX.Sub.TR.avi').isTrDub, false);
+  assert.equal(torrentDilPuanla('Show.S01E01.TR.Sub.1080p').isTrDub, false);
+  assert.equal(torrentDilPuanla('Show.S01E01.Altyazili.TR').isTrDub, false);
+  // Yaniltici Ingilizce dublaj etiketleri
+  assert.equal(torrentDilPuanla('Show.S01E01.Ingilizce.Dublaj.TR.Altyazi').isTrDub, false);
+  assert.equal(torrentDilPuanla('İngilizce Dublaj').isTrDub, false);
+  // Gercek Turkce dublaj surumleri
+  assert.equal(torrentDilPuanla('Show.S01E01.TR-EN.1080p').isTrDub, true);
+  assert.equal(torrentDilPuanla('Show.S01E01.TURG.1080p').isTrDub, true);
+  assert.equal(torrentDilPuanla('Show.S01E01.Dual.Audio.TR.1080p').isTrDub, true);
+  assert.equal(torrentDilPuanla('Show.S01E01.Türkçe.Dublaj.1080p').isTrDub, true);
 });

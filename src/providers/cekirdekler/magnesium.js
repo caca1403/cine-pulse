@@ -26,6 +26,7 @@ import {
   ilki,
   sayfaKoduCoz,
   rplayerPaketiCoz,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
@@ -404,7 +405,7 @@ async function oynaticiCoz(aday, epUrl, epHtml, ulke, kok) {
 
   const seslerM3u8 = String(dogrulanan.pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
   const trSesM3u8 = seslerM3u8.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
 
   const baglam = sadeles(`${aday.etiket} ${ilki(epHtml, /<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)} ${ilki(epHtml, /<title>([^<]+)<\/title>/i)}`);

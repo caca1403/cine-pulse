@@ -29,6 +29,7 @@ import {
   alanYaniti, alanListesiIstegiMi, canliAlanlariYenile,
   gerektigindeYenile, alanYedekAdresleri, alanYedekOnayla, ALAN_OMUR_MS,
 } from './alanlar.js';
+import { otaPaketiGerektigindeYenile } from './uzakPaket.js';
 import { ensureChallengeCookies, fetchTextWithSession, looksLikeChallenge } from '../services/platform/androidChallengeSolver.js';
 
 /* CANLI ALAN ADI TAZELEME (nuvioaddons dersi): domain'ler koda gömülü
@@ -45,7 +46,10 @@ if (typeof fetch === 'function' && typeof window !== 'undefined') {
   // ÖLÇÜLEN SESSİZLİK (D, 2026-10-29): tazeleme hatası tamamıyla yutuluyordu;
   // alan adı taşındığında uygulamanın kendini düzeltip düzeltmediği hiç
   // bilinmiyordu. Yumuşak sinyal: tek satır uyarı, taramayı etkilemez.
-  setTimeout(() => { try { canliAlanlariYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (h) { console.warn('[kahraman] canlı alan adı tazeleme çağrısı başarısız —', String(h?.message || h).slice(0, 120)); } }, 1500);
+  setTimeout(() => {
+    try { canliAlanlariYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (h) { console.warn('[kahraman] canlı alan adı tazeleme çağrısı başarısız —', String(h?.message || h).slice(0, 120)); }
+    try { otaPaketiGerektigindeYenile({ minAralikMs: ALAN_OMUR_MS, onAlanGuncelle: (kod, bilgi) => { if (bilgi?.primary) alanYedekOnayla(kod, bilgi.primary); } }); } catch (_) {}
+  }, 1500);
   try {
     const zamanlayici = setInterval(() => {
       try { gerektigindeYenile(undefined, { minAralikMs: ALAN_OMUR_MS, aktifKodlar: new Set(KAYIT.keys()) }); }
@@ -671,12 +675,22 @@ async function kopruFetchIc(girdi, secenek = {}) {
     let cevap = null;
     try { cevap = await tekIstek(hamUrl, siny); }
     catch (hata) { throw hata; }
+    const yedekler = alanYedekAdresleri(hamUrl);
+    if (yedekler.length === 0 && cevap && (cevap.status === 500 || cevap.status === 502 || cevap.status === 503 || cevap.status === 504)) {
+      await new Promise((r) => setTimeout(r, 350));
+      if (!siny?.aborted) {
+        try {
+          const tekrar = await tekIstek(hamUrl, siny);
+          if (tekrar) cevap = tekrar;
+        } catch (_) {}
+      }
+    }
     if (!cevap || cevap.status >= 500 || cevap.status === 403 || cevap.status === 429) {
       /* YEDEK ALAN (2026-11-13): birincil hat düştüyse veya CF/rate-limit aldıysa
          aynı yolu aynı ailenin ölçülmüş aynasında dene; çalışan hat alanlar.js'te
          öne alınır. 403/429'da en fazla 1 ayna denenir (3 ayna seri bekleme yapmasın). */
       const maxYedek = (cevap && (cevap.status === 403 || cevap.status === 429)) ? 1 : 3;
-      for (const yedek of alanYedekAdresleri(hamUrl).slice(0, maxYedek)) {
+      for (const yedek of yedekler.slice(0, maxYedek)) {
         try {
           const yedekCevap = await tekIstek(yedek.url, siny);
           if (yedekCevap && yedekCevap.status >= 200 && yedekCevap.status < 400) {
@@ -763,9 +777,10 @@ function kopruHatasi() {
   ardisikKopruHatasi += 1;
   if (ardisikKopruHatasi < ARDISIK_HATA_ESIGI) return;
   ardisikKopruHatasi = 0;
-  // Ağ yokken her hatada tazeleme denemesi yapma: gerektigindeYenile cooldown'lu.
+  // Ağ yokken her hatada tazeleme denemesi yapma: gerektigindeYenile ve otaPaketiGerektigindeYenile cooldown'lu.
   if (typeof window === 'undefined') return;
   try { gerektigindeYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (_) { /* sessiz: tarama devam eder */ }
+  try { otaPaketiGerektigindeYenile({ zorla: true, onAlanGuncelle: (kod, bilgi) => { if (bilgi?.primary) alanYedekOnayla(kod, bilgi.primary); } }); } catch (_) {}
 }
 
 /* ── kayıt erişimi (test kancası) ─────────────────────────────────────── */
@@ -1036,6 +1051,15 @@ export function gomuluSayfaMi(oge, url) {
   const u = String(url || oge?.url || oge?.streamUrl || '');
   if (!u || DOGRUDAN_YAYIN.test(u)) return false;
   const bicim = String(oge?.format ?? oge?.type ?? '').trim();
+  if (
+    oge?.gomulu !== true
+    && oge?.isIframe !== true
+    && !GOMULU_BICIM.test(bicim)
+    && oge?.oncedenDogrulandi === true
+    && (oge?.isDirectVideo === true || BICIM_SOZLUK.test(bicim))
+  ) {
+    return false;
+  }
   return oge?.gomulu === true || oge?.isIframe === true
     || GOMULU_BICIM.test(bicim)
     || GOMULU_OYNATICI.test(u)
@@ -1383,6 +1407,72 @@ let kopruOncesiFetch = null;
  * Tek sağlayıcıyı çözer.
  * @returns {{kaynaklar: object[], iz: object[], kodAdi: string, sure: number, hata: string|null}}
  */
+export const DEVRE_KESICI_SURE_MS = 10 * 60 * 1000; // 10 dk bekleme
+export const DEVRE_KESICI_ESIK = 2; // art arda 2 sert hata
+const DEVRE_KESICI = new Map();
+
+/** Testler veya kullanıcı yeniden denemesi için oturum içi devre kesiciyi sıfırlar. */
+export function devreKesiciSifirla(id = null) {
+  if (id) DEVRE_KESICI.delete(id);
+  else DEVRE_KESICI.clear();
+}
+
+/** Sağlayıcının devre kesici durumunu döndürür. */
+export function devreKesiciDurumu(id) {
+  const rec = DEVRE_KESICI.get(id);
+  if (!rec) return { acik: false, ardisikHata: 0, kalanMs: 0, sonNeden: null };
+  const kalan = rec.acikKadar ? Math.max(0, rec.acikKadar - Date.now()) : 0;
+  if (rec.acikKadar && kalan <= 0) {
+    DEVRE_KESICI.delete(id);
+    return { acik: false, ardisikHata: 0, kalanMs: 0, sonNeden: null };
+  }
+  return {
+    acik: Boolean(rec.acikKadar && kalan > 0),
+    ardisikHata: rec.ardisikHata,
+    kalanMs: kalan,
+    sonNeden: rec.sonNeden || null,
+  };
+}
+
+function sertHataMi(hata) {
+  if (!hata) return false;
+  const s = String(hata);
+  if (s === 'kayit-yok' || s === 'tur-desteklenmiyor' || s === 'devre-kesici-acik') return false;
+  return s === 'butce-asim'
+    || s === 'yukleme-asim'
+    || s === 'ag-zaman-asimi'
+    || s === 'ag-hatasi'
+    || s === 'cekirdek-yok'
+    || /403|ssl|tls|econnreset|etimedout|enotfound|fetch failed|timeout|abort|network|socket|502|503/i.test(s);
+}
+
+function devreKesiciKaydet(id, { basarili = false, hata = null, disIptal = false } = {}) {
+  if (!id || disIptal) return;
+  if (basarili) {
+    DEVRE_KESICI.delete(id);
+    return;
+  }
+  if (!hata) {
+    // Katalogda yok (404 / boş 200): ceza verilmez, ardışık sert hata sayacı sıfırlanır.
+    const mevcut = DEVRE_KESICI.get(id);
+    if (mevcut && !mevcut.acikKadar) DEVRE_KESICI.delete(id);
+    return;
+  }
+  if (!sertHataMi(hata)) return;
+  const onceki = DEVRE_KESICI.get(id) || { ardisikHata: 0, acikKadar: 0, sonNeden: null };
+  const yeniSayac = onceki.ardisikHata + 1;
+  const acikKadar = yeniSayac >= DEVRE_KESICI_ESIK ? Date.now() + DEVRE_KESICI_SURE_MS : 0;
+  DEVRE_KESICI.set(id, {
+    ardisikHata: yeniSayac,
+    acikKadar,
+    sonNeden: String(hata).slice(0, 120),
+  });
+  if (acikKadar > 0 && typeof window !== 'undefined') {
+    try { gerektigindeYenile(undefined, { aktifKodlar: new Set(KAYIT.keys()) }); } catch (_) {}
+    try { otaPaketiGerektigindeYenile({ zorla: true, onAlanGuncelle: (kod, bilgi) => { if (bilgi?.primary) alanYedekOnayla(kod, bilgi.primary); } }); } catch (_) {}
+  }
+}
+
 export async function kaynakCoz({
   id,
   tur = 'movie',
@@ -1406,6 +1496,10 @@ export async function kaynakCoz({
   if (!turDestekler(kayit, tur)) {
     iz.koy('tur-desteklenmiyor', { tur });
     return { kaynaklar: [], iz: iz.ozet(), kodAdi: kayit.kodAdi, sure: 0, hata: 'tur-desteklenmiyor' };
+  }
+  if (devreKesiciDurumu(id).acik) {
+    iz.koy('devre-kesici-acik', {});
+    return { kaynaklar: [], iz: iz.ozet(), kodAdi: kayit.kodAdi, sure: 0, hata: 'devre-kesici-acik' };
   }
 
   const { signal: siny, birak } = iptalSinyali(signal, butceMs);
@@ -1435,6 +1529,7 @@ export async function kaynakCoz({
       // hata kodu zaten `hata:'cekirdek-yok'` ile taşınıyor (üzerden sayılır);
       // buraya yalnız log görünürlüğü eklendi — davranış (boş liste) aynı.
       console.warn(`[kahraman] ${id}: cekirdek-yok — sağlayıcı bu içerikte 0 kaynakla kapandı`);
+      devreKesiciKaydet(id, { basarili: false, hata: 'cekirdek-yok', disIptal: Boolean(signal?.aborted) });
       return { kaynaklar: [], iz: iz.ozet(), kodAdi: kayit.kodAdi, sure: Date.now() - t0, hata: 'cekirdek-yok' };
     }
     // ── KİMLİK: IMDb numarası varsa ÖNCE o denenir ───────────────────────
@@ -1486,15 +1581,18 @@ export async function kaynakCoz({
     // dener (bütçe sınırlı, verimsiz kayıtlar sona iter). Yayın ÜRETMEME
     // canlılığı düşürmez: birçok kaynakta o içerik sadece yoktur.
     if (kaynaklar.length) canlıKaydet(id);
+    devreKesiciKaydet(id, { basarili: kaynaklar.length > 0, hata: null, disIptal: Boolean(signal?.aborted) });
     return { kaynaklar, iz: iz.ozet(), kodAdi: kayit.kodAdi, sure: Date.now() - t0, hata: null };
   } catch (hata) {
-    iz.koy('hata', { mesaj: String(hata?.message || hata) });
+    const mesaj = String(hata?.message || hata);
+    devreKesiciKaydet(id, { basarili: false, hata: mesaj, disIptal: Boolean(signal?.aborted) });
+    iz.koy('hata', { mesaj });
     return {
       kaynaklar: [],
       iz: iz.ozet(),
       kodAdi: kayit.kodAdi,
       sure: Date.now() - t0,
-      hata: String(hata?.message || hata),
+      hata: mesaj,
     };
   } finally {
     aktifKopruSayaci = Math.max(0, aktifKopruSayaci - 1);
@@ -1518,7 +1616,7 @@ export async function kaynakCoz({
        butceAsim, agHatasi, detaylar:[{ad,kod}]}. Mevcut alanlar AYNEN durur.
    Davranış değişikliği YOK: liste, sıra, bütçe, iptal mantığı aynı. */
 const BILINEN_HATA_KODLARI = new Set([
-  'cekirdek-yok', 'kayit-yok', 'tur-desteklenmiyor', 'butce-asim', 'yukleme-asim',
+  'cekirdek-yok', 'kayit-yok', 'tur-desteklenmiyor', 'butce-asim', 'yukleme-asim', 'devre-kesici-acik',
 ]);
 function hataKodu(hata) {
   if (!hata) return null;
@@ -1623,8 +1721,10 @@ export async function kaynakTara({
     }
     return is;
   };
-  const tumGorevler = hedefler.map((h) => () => tekCoz(h));
-  const etkinHavuz = (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop) ? 18 : HAVUZ_BOYU;
+  const tumGorevler = hedefler
+    .filter(([id]) => !devreKesiciDurumu(id).acik)
+    .map((h) => () => tekCoz(h));
+  const etkinHavuz = (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop) ? 6 : HAVUZ_BOYU;
   const isler = [havuzIslet(tumGorevler, etkinHavuz, () => Boolean(siny?.aborted))];
 
   try {

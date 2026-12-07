@@ -29,6 +29,7 @@ import {
   kaliteEtiket,
   ilki,
   rplayerPaketiCoz,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
@@ -236,7 +237,7 @@ async function hlsDogrula(url, referer) {
     .map((s) => (s.match(/NAME="([^"]+)"/i) || s.match(/LANGUAGE="([^"]+)"/i) || [])[1])
     .filter(Boolean);
   const trSes = sesSatirlari.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk|turkish)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   return { kalite, diller: [...new Set(diller)], trSes, sesSayisi: sesSatirlari.length };
 }
@@ -417,6 +418,54 @@ async function oynaticiCoz(embedUrl, siteRef, siteDilNotu) {
 
   const html = await sayfaAc(temizUrl, { ref: siteRef, ms: 9000 });
   if (!html) return null;
+
+  // 0) dosyaload.com / bepeak <script id="dl-player-options" type="application/json">
+  const dlOptM = html.match(/<script[^>]+id=["']dl-player-options["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (dlOptM) {
+    try {
+      const dlOpt = JSON.parse(dlOptM[1].trim());
+      const hamKaynak = kacisCoz(dlOpt?.source || '').trim();
+      if (hamKaynak) {
+        const tamVideo = /^https?:\/\//i.test(hamKaynak)
+          ? hamKaynak
+          : `${origin}${hamKaynak.startsWith('/') ? '' : '/'}${hamKaynak}`;
+        const akisUrl = m3u8eCevir(tamVideo);
+        const subtitles = [];
+        for (const t of Array.isArray(dlOpt?.tracks) ? dlOpt.tracks : []) {
+          const dosya = kacisCoz(t?.file || '').trim();
+          if (!dosya) continue;
+          const subUrl = /^https?:\/\//i.test(dosya)
+            ? dosya
+            : `${origin}${dosya.startsWith('/') ? '' : '/'}${dosya}`;
+          const lang = String(t?.language || 'tr').toLowerCase();
+          const label = String(t?.label || (lang.startsWith('tr') ? 'Türkçe Altyazı' : 'Altyazı')).trim();
+          subtitles.push({
+            id: `sub_${lang}_${subtitles.length}`,
+            label,
+            lang,
+            language: lang,
+            title: label,
+            name: label,
+            url: subUrl,
+          });
+        }
+        const altVar = subtitles.some((s) => s.lang.startsWith('tr') || /türk|turk|turkish/i.test(s.label));
+        const ref = `${origin}/`;
+        const hlsBilgi = await hlsDogrula(akisUrl, ref);
+        if (hlsBilgi) {
+          const dil = dilSiniflandir(hlsBilgi, altVar, siteDilNotu);
+          return {
+            url: akisUrl,
+            format: 'm3u8',
+            kalite: hlsBilgi.kalite,
+            headers: { Referer: ref, Origin: origin, 'User-Agent': UA, Accept: '*/*' },
+            subtitles,
+            ...dil,
+          };
+        }
+      }
+    } catch (_) {}
+  }
 
   // 1) bePlayer('<parola>', '<json>') (CryptoJS OpenSSL AES-256-CBC)
   const bp = html.match(/bePlayer\(\s*['"]([^'"]+)['"]\s*,\s*['"](\{[\s\S]*?\})['"]\s*(?:,|\))/);

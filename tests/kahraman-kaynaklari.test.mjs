@@ -72,7 +72,8 @@ function cizgi(tekrar = 3, gecikme = 0) {
 test('kayıt: 58 sağlayıcı, kod adları tekil', () => {
   kayitKancasi(null);
   const durum = kayitDurumu();
-  assert.equal(durum.toplam, 23, 'aktif çekirdekler: 23 canlı element');
+  assert.equal(durum.toplam, KAYIT.size, 'aktif çekirdekler kayıtla birebir');
+  assert.ok(durum.toplam >= 24, 'en az 24 canlı element');
   assert.deepEqual(durum.cakisma, [], 'kod adı çakışmamalı');
   assert.ok(durum.film > 0 && durum.dizi > 0);
 });
@@ -90,7 +91,7 @@ test('kayıt: anahtar = kahraman kodu, dosya adı kahraman adından türetilir',
   // sitenin API'sinin adını taşır (Green-Arrow = DiziSol API adapter, 2026-10-29).
   const ISTISNA = { 'Green-Arrow': 'dizisol.js' };
   for (const [id, k] of KAYIT) {
-    assert.match(id, /^[A-Z][A-Za-z'-]{2,30}$/, `${id} kahraman kodu biçimsiz`);
+    assert.match(id, /^[A-Z][A-Za-z0-9'-]{2,30}$/, `${id} kahraman kodu biçimsiz`);
     assert.equal(kodAdi(id), id, `${id}: anahtar = kahraman kodu olmalı`);
     assert.equal(k.dosya, ISTISNA[id] || `${camel(id)}.js`, `${id}: dosya adı kahraman adından türemeli`);
     assert.match(k.onek, /^sp_[a-z0-9]+_$/, `${id} öneki biçimsiz`);
@@ -335,7 +336,7 @@ test('toplayıcı: kısa dizi hatları kahraman katmanına düşmez', () => {
   assert.match(kaynak, /fetchDramalarEpisodeSources/, 'Dora hattı kaybolmamalı');
   assert.match(kaynak, /fetchDramaDizilerimEpisodeSources/, 'Rhea hattı kaybolmamalı');
   const cagri = kaynak.match(/kisaDizi && fetch\w+\(/g) || [];
-  assert.equal(cagri.length, 4, 'dört kısa dizi çağrısının hepsi koruma altında olmalı');
+  assert.equal(cagri.length, 8, 'sekiz kısa dizi çağrısının hepsi koruma altında olmalı (Dora, Rhea, Nova, Vega)');
   assert.match(
     kaynak,
     /if \(!kisaDizi && kahramanKatmaniAcikMi\(\)\) \{/,
@@ -382,15 +383,31 @@ test('vendor: çekirdekler kahraman koduyla etiketlenebilir (getStreams var)', (
 });
 /* ── canlı ölçüm kapısı (durum / KAPALI) ──────────────────────────────── */
 
-test('durum: her kayıt ölçüm alanı taşır, varsayılan bilinmiyor', () => {
+test('durum: her kayıt ölçüm alanı taşır, temiz 37+1 canlı / 8 kapalı mimari', () => {
   kayitKancasi(null);
   const ozet = durumOzeti();
-  assert.equal(ozet.toplam, 23);
-  assert.equal(ozet.canli, TEK_KAYNAK_MODU ? 1 : 23, TEK_KAYNAK_MODU
+  assert.equal(ozet.toplam, KAYIT.size);
+  assert.equal(ozet.toplam, 46);
+  assert.equal(ozet.canli, TEK_KAYNAK_MODU ? 1 : 38, TEK_KAYNAK_MODU
     ? `tek kaynak modu (${TEK_KAYNAK_MODU}): başka canlı kalmamalı`
-    : '23 canlı çekirdek');
+    : '37 canlı çekirdek + Fluorine canlı kalmalı');
   assert.equal(ozet.bilinmiyor, 0, 'ölçülmemiş kayıt kalmadı');
-  assert.equal(ozet.kapali, 0);
+  assert.equal(ozet.kapali, TEK_KAYNAK_MODU ? ozet.toplam - 1 : 8);
+  if (!TEK_KAYNAK_MODU) {
+    const canliAdlar = [...KAYIT.entries()].filter(([, k]) => k.durum === 'canli').map(([ad]) => ad).sort();
+    assert.deepEqual(
+      canliAdlar,
+      [
+        'Aluminum', 'Argon', 'Arsenic', 'Cadmium', 'Cerium', 'Cesium',
+        'Chromium', 'Cobalt', 'Copper', 'Fluorine', 'Gallium', 'Germanium',
+        'Iodine', 'Iron', 'Lanthanum', 'Lithium', 'Magnesium', 'Molybdenum',
+        'Neodymium', 'Nitrogen', 'Palladium', 'Potassium',
+        'Praseodymium', 'Promethium', 'Rhodium', 'Rhodium2',
+        'Ruthenium', 'Silicon', 'Silver', 'Sodium', 'Strontium', 'Sulfur',
+        'Tellurium', 'Titanium', 'Vanadium', 'Yttrium', 'Zinc', 'Zirconium',
+      ]
+    );
+  }
   if (TEK_KAYNAK_MODU) {
     const canliAdlar = [...KAYIT.entries()].filter(([, k]) => k.durum === 'canli').map(([ad]) => ad);
     assert.deepEqual(canliAdlar, [TEK_KAYNAK_MODU], 'canlı liste yalnız tek kaynağı içermeli');

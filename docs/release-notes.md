@@ -1,3 +1,12 @@
+## CinePulse v2.5.3 — 38 Canlı Çekirdek, OTA Nöbetçi, Dublaj & Oynatıcı Güncellemesi
+
+### 🚀 2.5.3 Değişiklikleri
+- **Yeni & Dayanıklı Sağlayıcı Mimarisi (`38` Canlı / `46` Toplam):** Çoklu-sesli ağlar (`Gallium`, `Germanium`, `Arsenic`), JSON paneller (`Vanadium`, `Molybdenum`, `Ruthenium`), Türkçe film/dizi/yerli/belgesel çekirdekleri (`Strontium`, `Yttrium`, `Palladium`, `Zirconium`, `Rhodium`, `Rhodium2`, `Iodine`, `Cesium`), Çocuk/Çizgi (`Tellurium`: MinikaGO + MinikaCocuk), Kore/Asya (`Lanthanum`), Kısa Dizi (`Cerium`) ve Niş Dizi/Film (`Praseodymium`, `Neodymium`, `Promethium`) eklendi; ISP/SSL engelli `Neon` ve tekrarlı `Rubidium` kapatıldı.
+- **Sıfır-Derleme OTA & 38 Çekirdekli Nöbetçi:** `public/uzak-paket/manifest.json` (`uzakPaket.js`), doğrulanmış yedek aynalar (`alanlar.js` + `public/alanlar.json`), çalışma anı devre kesici + ayna geçişi (`vekil.js`) ve 6 saatlik `provider-health-monitor.yml` manifest senkronu eklendi.
+- **Gerçek Türkçe Dublaj & Ses Doğrulama:** `Sulfur` (`dizisol.com`) 0-iframe ve dış segment başlık sorunu çözüldü; `Nitrogen` ve 19 çekirdekte `"İngilizce Dublaj"` sahte dublaj sızıntısı engellendi (`trSesAdiMi`); `dublajKestirme.js` MPEG-TS PAT/PMT `tur` ses tespiti ve `providerAggregator.js` DUAL/MULTi dublaj sekmesi süzgeci düzeltildi.
+- **Torrent, Kısa Dizi, Paralel Proxy & Trakt:** Masaüstü `/api/proxy` (`etkinHavuz = 6` + `keepAlive` + `ipv4first`), Torrent 14 sn eş bulunamama hatası + otomatik failover + seed sıralaması ve `torrentDilPuanla` sahte TR düzeltmesi; kısa dizi/Dora `+8–10 sn` bekleme süresi ve `"Dublaj"` başlık eşleştirmesi; Trakt.tv OAuth Worker köprü başlıkları tamamlandı.
+- versionCode 253; mevcut kalıcı imzayla 2.5.2 üstüne güncellenir.
+
 ## CinePulse v2.5.2 — Hız, Genel Çözücü, TR Dublaj ve Trakt/Altyazı Güncellemesi
 
 ### 🚀 2.5.2 Değişiklikleri

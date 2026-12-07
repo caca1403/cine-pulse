@@ -326,14 +326,34 @@ export default defineConfig({
     },
     proxy: {
       '/api/ddz': {
-        target: 'https://dramadizilerim.com',
+        target: 'https://dramadizilerim1.com',
         changeOrigin: true,
         secure: false,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-          Referer: 'https://dramadizilerim.com/'
+          Referer: 'https://dramadizilerim1.com/'
         },
         rewrite: (path) => path.replace(/^\/api\/ddz/, '') || '/'
+      },
+      '/api/sz': {
+        target: 'https://shortizle.net',
+        changeOrigin: true,
+        secure: false,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          Referer: 'https://shortizle.net/'
+        },
+        rewrite: (path) => path.replace(/^\/api\/sz/, '') || '/'
+      },
+      '/api/diz': {
+        target: 'https://dramaizlesene.com',
+        changeOrigin: true,
+        secure: false,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Referer: 'https://dramaizlesene.com/'
+        },
+        rewrite: (path) => path.replace(/^\/api\/diz/, '') || '/'
       },
       '/api/dml': {
         target: 'https://dramalar.com',
@@ -497,6 +517,11 @@ export default defineConfig({
         rewrite: (path) => path.replace(/^\/api\/sibnet/, '')
       },
       '/torrent': {
+        target: 'http://localhost:4000',
+        changeOrigin: true,
+        secure: false
+      },
+      '/torrent-check': {
         target: 'http://localhost:4000',
         changeOrigin: true,
         secure: false

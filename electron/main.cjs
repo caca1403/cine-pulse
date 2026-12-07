@@ -203,6 +203,9 @@ function startSidecar() {
   }
   const mediaDir = mediaDirPath();
   migrateLegacyMedia(mediaDir);
+  const userDataDir = app.getPath('userData');
+  const storeTraktSecret = String(store?.get?.('traktClientSecret', '') || '').trim();
+  const storeTraktId = String(store?.get?.('traktClientId', '') || '').trim();
   // Electron binary'sini duz Node gibi calistir (ayri node kurulumu gerekmez).
   const proc = spawn(process.execPath, [entry], {
     cwd: appRoot(),
@@ -212,7 +215,10 @@ function startSidecar() {
       CINEPULSE_PORT: '0',
       CINEPULSE_GATEWAY_TOKEN: sidecarAuthToken,
       PYTHON_BIN: resolvePythonBin(),
-      CINEPULSE_MEDIA_DIR: mediaDir
+      CINEPULSE_MEDIA_DIR: mediaDir,
+      CINEPULSE_USER_DATA: userDataDir,
+      ...(!process.env.TRAKT_CLIENT_SECRET && storeTraktSecret ? { TRAKT_CLIENT_SECRET: storeTraktSecret } : {}),
+      ...(!process.env.TRAKT_CLIENT_ID && storeTraktId ? { TRAKT_CLIENT_ID: storeTraktId } : {}),
     },
     stdio: ['ignore', 'pipe', sidecarLogFd || 'ignore'],
     windowsHide: true

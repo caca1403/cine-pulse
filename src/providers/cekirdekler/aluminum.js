@@ -33,6 +33,7 @@ import {
   ilki,
   rplayerPaketiCoz,
   sayfaKoduCoz,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { b64Kaydir, paketCoz, sifreCoz } from '../kodCozler.js';
@@ -533,7 +534,7 @@ async function iframeCoz(iframeUrl, referer, etiket, kok) {
   const kalite = mp4Mu ? '1080p' : (kaliteEtiket(pl) || '1080p');
   const seslerM3u8 = String(pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
   const trSesM3u8 = seslerM3u8.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   const baglam = sadeles(`${etiket} ${url}`);
   const trSes = /dublaj/.test(baglam) || trSesM3u8;

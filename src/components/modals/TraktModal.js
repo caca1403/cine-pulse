@@ -375,6 +375,12 @@ export function openTraktModal() {
         else localStorage.removeItem('cinepulse_trakt_custom_client_id');
         if (csec) localStorage.setItem('cinepulse_trakt_custom_client_secret', csec);
         else localStorage.removeItem('cinepulse_trakt_custom_client_secret');
+        try {
+          if (window.CinePulseDesktop?.storeSet) {
+            window.CinePulseDesktop.storeSet('traktClientId', cid);
+            window.CinePulseDesktop.storeSet('traktClientSecret', csec);
+          }
+        } catch (_) {}
         if (!silent) showToast('Özel Trakt uygulama anahtarları kaydedildi.', 'success');
       };
       if (saveCustomBtn) saveCustomBtn.onclick = () => saveCustomCredentials(false);

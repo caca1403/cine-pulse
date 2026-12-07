@@ -13,6 +13,7 @@ import {
   slugPuani,
   yilUyar,
   kaliteEtiket,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 
@@ -100,7 +101,7 @@ async function hlsDogrula(m3u8Url, headers) {
 
     const sesSatirlari = master.match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
     const trSes = sesSatirlari.some(
-      (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:türk|turk|dublaj|turkish)[^"]*"/i.test(s),
+      m3u8AudioSatiriTrMi,
     );
     const hasOrigAudio = sesSatirlari.some(
       (s) => /LANGUAGE="?(?:en|eng|orj|orig)"?/i.test(s) || /NAME="[^"]*(?:ing|eng|orijinal|original)[^"]*"/i.test(s),

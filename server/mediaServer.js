@@ -93,8 +93,13 @@ try {
 if (!_ffmpegBin) {
   try {
     const { execFileSync } = await import('child_process');
-    const found = execFileSync('which', ['ffmpeg'], { timeout: 4000 }).toString().trim();
-    // which bulunamadıysa '' döner; boş yol _ffmpegBin'i "bulundu" saymasın.
+    const cmd = process.platform === 'win32' ? 'where' : 'which';
+    const found = execFileSync(cmd, ['ffmpeg'], { timeout: 4000 })
+      .toString()
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .find(Boolean) || '';
+    // which/where bulunamadıysa '' döner; boş yol _ffmpegBin'i "bulundu" saymasın.
     _ffmpegBin = found || null;
   } catch (_) {
     _ffmpegBin = null;
@@ -103,6 +108,54 @@ if (!_ffmpegBin) {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Yerel .env ve masaüstü kalıcı mağazasındaki env sırlarını (ör. TRAKT_CLIENT_SECRET)
+// yalnızca process.env'de eksikse yükler; hiçbir sırrı loglamaz.
+function loadLocalEnvAndStore() {
+  const applyIfUnset = (key, value) => {
+    const k = String(key || '').trim();
+    const v = String(value || '').trim();
+    if (!k || !v) return;
+    if (!String(process.env[k] || '').trim()) process.env[k] = v;
+  };
+  const envCandidates = [
+    path.join(__dirname, '..', '.env'),
+    path.join(process.cwd(), '.env'),
+    process.env.CINEPULSE_USER_DATA ? path.join(process.env.CINEPULSE_USER_DATA, '.env') : '',
+    process.env.CINEPULSE_MEDIA_DIR ? path.join(process.env.CINEPULSE_MEDIA_DIR, '.env') : '',
+  ].filter(Boolean);
+  for (const envPath of [...new Set(envCandidates)]) {
+    try {
+      if (!fs.existsSync(envPath)) continue;
+      const raw = fs.readFileSync(envPath, 'utf8');
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('#')) continue;
+        const eq = trimmed.indexOf('=');
+        if (eq <= 0) continue;
+        const key = trimmed.slice(0, eq).trim();
+        let val = trimmed.slice(eq + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
+        }
+        applyIfUnset(key, val);
+      }
+    } catch (_) {}
+  }
+  const storeCandidates = [
+    process.env.CINEPULSE_USER_DATA ? path.join(process.env.CINEPULSE_USER_DATA, 'cinepulse-store.json') : '',
+    process.env.CINEPULSE_MEDIA_DIR ? path.join(path.dirname(process.env.CINEPULSE_MEDIA_DIR), 'cinepulse-store.json') : '',
+  ].filter(Boolean);
+  for (const storePath of [...new Set(storeCandidates)]) {
+    try {
+      if (!fs.existsSync(storePath)) continue;
+      const storeJson = JSON.parse(fs.readFileSync(storePath, 'utf8') || '{}');
+      applyIfUnset('TRAKT_CLIENT_SECRET', storeJson?.traktClientSecret);
+      applyIfUnset('TRAKT_CLIENT_ID', storeJson?.traktClientId);
+    } catch (_) {}
+  }
+}
+loadLocalEnvAndStore();
 
 const _dohCache = new Map();
 const _cfCookieJar = new Map();
@@ -199,6 +252,12 @@ function sniResponseOlustur(status, rawHeaders, bodyBuf) {
   };
 }
 
+const sniHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 64,
+  keepAliveMsecs: 15000,
+});
+
 async function sniHttpsFetch(url, secenek = {}, timeoutMs = 10000, ip = '') {
   const u = new URL(url);
   if (u.protocol !== 'https:') throw new Error('sni-yalniz-https');
@@ -211,6 +270,7 @@ async function sniHttpsFetch(url, secenek = {}, timeoutMs = 10000, ip = '') {
       path: `${u.pathname}${u.search}`,
       method: secenek.method || 'GET',
       servername: u.hostname,
+      agent: sniHttpsAgent,
       headers: { ...(secenek.headers || {}), Host: u.host },
       timeout: timeoutMs,
     }, (res) => {
@@ -290,8 +350,16 @@ async function dayanikliFetch(url, secenek = {}, ayar = {}) {
     try {
       const kontrol = new AbortController();
       const zaman = setTimeout(() => kontrol.abort(), timeoutMs);
+      let disAbort = null;
+      if (secenek.signal) {
+        if (secenek.signal.aborted) kontrol.abort();
+        else {
+          disAbort = () => kontrol.abort();
+          secenek.signal.addEventListener('abort', disAbort, { once: true });
+        }
+      }
       try {
-        const res = await fetch(url, { ...secenek, signal: secenek.signal || kontrol.signal });
+        const res = await fetch(url, { ...secenek, signal: kontrol.signal });
         if (ayar.curlFallback && (res.status === 403 || res.status === 503)) {
           const ct = String(res.headers.get('content-type') || '').toLowerCase();
           if (ct.includes('text/html')) {
@@ -309,6 +377,9 @@ async function dayanikliFetch(url, secenek = {}, ayar = {}) {
         return res;
       } finally {
         clearTimeout(zaman);
+        if (secenek.signal && disAbort) {
+          try { secenek.signal.removeEventListener('abort', disAbort); } catch (_) {}
+        }
       }
     } catch (hata) {
       sonHata = hata;
@@ -540,7 +611,11 @@ getWTClient().catch(() => {});
 // Active torrent cache: infoHash -> { torrent, lastAccess }
 const torrentCache = new Map();
 const pendingTorrents = new Map();
+const torrentErrors = new Map(); // infoHash -> { error, ts }
+const torrentMeta = new Map(); // infoHash -> { startedAt }
 const TORRENT_TIMEOUT_MS = 30 * 60 * 1000;
+const TORRENT_PEERS_STALL_MS = 14_000;
+const TORRENT_ERROR_TTL_MS = 25_000;
 
 /* ── TORRENT ÖNBELLEK TAVANI (ölçüldü 2026-11-13) ─────────────────────────
    Masaüstü uygulamasında bir torrent hattı oynarken önbellek ~15 dakikada
@@ -665,9 +740,15 @@ setInterval(() => {
   torrentOnbelleginiSinirla();
 }, 5 * 60 * 1000);
 
-function getLargestVideoFile(torrent) {
+function getLargestVideoFile(torrent, fileIdx = -1) {
   if (!torrent || !torrent.files || torrent.files.length === 0) return null;
   const videoExts = ['.mp4', '.mkv', '.avi', '.webm', '.m4v', '.mov'];
+  if (Number.isInteger(fileIdx) && fileIdx >= 0 && fileIdx < torrent.files.length) {
+    const explicit = torrent.files[fileIdx];
+    if (explicit && videoExts.includes(path.extname(explicit.name).toLowerCase())) {
+      return explicit;
+    }
+  }
   const videoFiles = torrent.files.filter(f => {
     const ext = path.extname(f.name).toLowerCase();
     return videoExts.includes(ext);
@@ -685,7 +766,12 @@ function getLargestVideoFile(torrent) {
   return videoFiles[0];
 }
 
-async function getTorrentVideoFile(infoHashOrMagnet) {
+function isWebPlayableTorrentFile(fileName = '') {
+  const s = String(fileName || '');
+  return /\.(mp4|m4v|webm|mov)$/i.test(s) && !/(?:^|[._\-\s])(?:h\.?265|hevc|x265|dvh1|hev1)(?:$|[._\-\s])/i.test(s);
+}
+
+async function getTorrentVideoFile(infoHashOrMagnet, fileIdx = -1) {
   const client = await getWTClient();
   if (!client) throw new Error('WebTorrent not available');
 
@@ -695,12 +781,22 @@ async function getTorrentVideoFile(infoHashOrMagnet) {
 
   if (!infoHash) throw new Error('Invalid infoHash');
 
+  const errRec = torrentErrors.get(infoHash);
+  if (errRec && Date.now() - errRec.ts < TORRENT_ERROR_TTL_MS) {
+    throw new Error(errRec.error);
+  }
+  if (errRec) torrentErrors.delete(infoHash);
+
   // Check ready cache
   if (torrentCache.has(infoHash)) {
     const entry = torrentCache.get(infoHash);
     entry.lastAccess = Date.now();
-    const videoFile = getLargestVideoFile(entry.torrent);
-    if (videoFile) return { torrent: entry.torrent, file: videoFile };
+    const videoFile = getLargestVideoFile(entry.torrent, fileIdx);
+    if (videoFile) {
+      entry.torrent.files.forEach(f => f.deselect());
+      videoFile.select();
+      return { torrent: entry.torrent, file: videoFile };
+    }
   }
 
   // Deduplicate concurrent requests for the same torrent
@@ -713,27 +809,58 @@ async function getTorrentVideoFile(infoHashOrMagnet) {
   if (existing) {
     if (existing.files && existing.files.length > 0) {
       torrentCache.set(infoHash, { torrent: existing, lastAccess: Date.now() });
-      const videoFile = getLargestVideoFile(existing);
-      if (videoFile) return { torrent: existing, file: videoFile };
+      const videoFile = getLargestVideoFile(existing, fileIdx);
+      if (videoFile) {
+        existing.files.forEach(f => f.deselect());
+        videoFile.select();
+        return { torrent: existing, file: videoFile };
+      }
     }
     // Existing torrent whose metadata hasn't loaded yet - wait for it
     const existingPromise = new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      const startedAt = torrentMeta.get(infoHash)?.startedAt || Date.now();
+      torrentMeta.set(infoHash, { startedAt });
+      let done = false;
+      const failWith = (msg) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timeout);
+        clearInterval(stallWatch);
+        torrentErrors.set(infoHash, { error: msg, ts: Date.now() });
         try {
           if (existing && (!existing.files || existing.files.length === 0)) existing.destroy();
         } catch (_) {}
-        reject(new Error('Torrent metadata timeout (13s) - no peers found'));
-      }, 13000);
+        reject(new Error(msg));
+      };
+      const stallWatch = setInterval(() => {
+        if (done) return;
+        const elapsed = Date.now() - startedAt;
+        const peers = existing?.numPeers || 0;
+        if (elapsed >= TORRENT_PEERS_STALL_MS && peers <= 1 && (!existing.files || existing.files.length === 0)) {
+          failWith(`Torrent eşleri bulunamadığı için hata (${peers} peer, ${Math.round(elapsed / 1000)}s)`);
+        }
+      }, 2000);
+      const timeout = setTimeout(() => {
+        failWith('Torrent metadata timeout (45s) - no peers found');
+      }, 45000);
       existing.once('metadata', () => {
+        if (done) return;
+        done = true;
         clearTimeout(timeout);
+        clearInterval(stallWatch);
+        torrentErrors.delete(infoHash);
         torrentCache.set(infoHash, { torrent: existing, lastAccess: Date.now() });
-        const videoFile = getLargestVideoFile(existing);
-        if (videoFile) resolve({ torrent: existing, file: videoFile });
-        else reject(new Error('No video file found in torrent'));
+        const videoFile = getLargestVideoFile(existing, fileIdx);
+        if (videoFile) {
+          existing.files.forEach(f => f.deselect());
+          videoFile.select();
+          resolve({ torrent: existing, file: videoFile });
+        } else {
+          reject(new Error('No video file found in torrent'));
+        }
       });
       existing.once('error', (err) => {
-        clearTimeout(timeout);
-        reject(err);
+        failWith(err?.message || 'Torrent error');
       });
     });
     pendingTorrents.set(infoHash, existingPromise);
@@ -780,32 +907,49 @@ async function getTorrentVideoFile(infoHashOrMagnet) {
   const magnet = `magnet:?xt=urn:btih:${infoHash}${trQuery}`;
 
   const loadPromise = new Promise((resolve, reject) => {
-    // 13 second timeout for metadata (user can't wait longer)
-    const timeout = setTimeout(() => {
+    const startedAt = Date.now();
+    torrentMeta.set(infoHash, { startedAt });
+    let done = false;
+    let stallWatch = null;
+    const failWith = (msg) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      if (stallWatch) clearInterval(stallWatch);
+      torrentErrors.set(infoHash, { error: msg, ts: Date.now() });
       try {
         const tor = client.get(infoHash);
         if (tor && (!tor.files || tor.files.length === 0)) tor.destroy();
       } catch (_) {}
-      reject(new Error('Torrent metadata timeout (13s) - no peers found'));
-    }, 13000);
+      reject(new Error(msg));
+    };
+
+    // 45 second timeout for metadata (public torrents/DHT may take 15-35s)
+    const timeout = setTimeout(() => {
+      failWith('Torrent metadata timeout (45s) - no peers found');
+    }, 45000);
 
     console.log(`[MediaServer] Adding torrent: ${infoHash.substring(0, 10)}... with ${trackers.length} trackers`);
 
     try {
-      client.add(magnet, { 
+      const tor = client.add(magnet, {
         path: path.join(MEDIA_DIR, 'torrent_cache'),
         announce: trackers,
         maxWebConns: 50,
         skipVerification: true
       }, (torrent) => {
+        if (done) return;
+        done = true;
         clearTimeout(timeout);
+        if (stallWatch) clearInterval(stallWatch);
+        torrentErrors.delete(infoHash);
         console.log(`[MediaServer] Torrent ready: ${torrent.name} (${torrent.files.length} files)`);
 
         torrentCache.set(infoHash, { torrent, lastAccess: Date.now() });
         // Yeni akış eklendi: önbellek tavanı aşıldıysa eski ölüleri hemen tahliye et.
         setTimeout(() => { try { torrentOnbelleginiSinirla(); } catch (_) {} }, 5000);
 
-        const videoFile = getLargestVideoFile(torrent);
+        const videoFile = getLargestVideoFile(torrent, fileIdx);
         if (!videoFile) {
           reject(new Error('No video file found in torrent'));
           return;
@@ -818,9 +962,17 @@ async function getTorrentVideoFile(infoHashOrMagnet) {
         console.log(`[MediaServer] Streaming: ${videoFile.name} (${(videoFile.length / 1024 / 1024).toFixed(1)} MB)`);
         resolve({ torrent, file: videoFile });
       });
+      stallWatch = setInterval(() => {
+        if (done) return;
+        const elapsed = Date.now() - startedAt;
+        const cur = client.get(infoHash) || tor;
+        const peers = cur?.numPeers || 0;
+        if (elapsed >= TORRENT_PEERS_STALL_MS && peers <= 1 && (!cur?.files || cur.files.length === 0)) {
+          failWith(`Torrent eşleri bulunamadığı için hata (${peers} peer, ${Math.round(elapsed / 1000)}s)`);
+        }
+      }, 2000);
     } catch (addErr) {
-      clearTimeout(timeout);
-      reject(new Error('Failed to add torrent: ' + addErr.message));
+      failWith('Failed to add torrent: ' + addErr.message);
     }
   });
 
@@ -997,7 +1149,7 @@ const server = http.createServer(async (req, res) => {
     const sourceQuery = new URLSearchParams(reqUrl.searchParams);
     sourceQuery.delete('__cp_token');
     const sourceQueryText = sourceQuery.toString();
-    const sourceUrl = new URL('https://dramadizilerim.com');
+    const sourceUrl = new URL('https://dramadizilerim1.com');
     sourceUrl.pathname = sourcePath.startsWith('/') ? sourcePath : `/${sourcePath}`;
     sourceUrl.search = sourceQueryText;
     const cached = dramaPageCache.get(sourceUrl.href);
@@ -1007,7 +1159,8 @@ const server = http.createServer(async (req, res) => {
         const upstream = await fetch(sourceUrl, {
           headers: {
             'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            'Referer': 'https://dramadizilerim.com/',
+            'Referer': 'https://dramadizilerim1.com/',
+            'Origin': 'https://dramadizilerim1.com',
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
           },
           redirect: 'follow',
@@ -1088,6 +1241,80 @@ const server = http.createServer(async (req, res) => {
       console.error('[Dramalar desktop proxy]', error.message);
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify({ error: 'Dramalar source temporarily unavailable' }));
+    }
+    return;
+  }
+
+  // Packaged desktop counterpart for Shortizle (shortizle.net)
+  if (reqUrl.pathname === '/api/sz' || reqUrl.pathname.startsWith('/api/sz/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      res.end();
+      return;
+    }
+    const sourcePath = reqUrl.pathname.replace(/^\/api\/sz/, '') || '/';
+    const sourceQuery = new URLSearchParams(reqUrl.searchParams);
+    sourceQuery.delete('__cp_token');
+    const sourceUrl = new URL(`https://shortizle.net${sourcePath.startsWith('/') ? sourcePath : `/${sourcePath}`}`);
+    sourceUrl.search = sourceQuery.toString();
+    try {
+      const upstream = await fetch(sourceUrl, {
+        headers: {
+          'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          Referer: 'https://shortizle.net/',
+          Origin: 'https://shortizle.net',
+          Accept: 'text/html,application/xhtml+xml,application/json,*/*'
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(12_000)
+      });
+      const body = Buffer.from(await upstream.arrayBuffer());
+      res.writeHead(upstream.status, {
+        'Content-Type': upstream.headers.get('content-type') || 'text/html; charset=utf-8',
+        'Cache-Control': upstream.status >= 400 ? 'no-store' : 'private, max-age=60'
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    } catch (error) {
+      console.error('[Shortizle desktop proxy]', error.message);
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'Shortizle source temporarily unavailable' }));
+    }
+    return;
+  }
+
+  // Packaged desktop counterpart for DramaIzlesene (dramaizlesene.com)
+  if (reqUrl.pathname === '/api/diz' || reqUrl.pathname.startsWith('/api/diz/')) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { Allow: 'GET, HEAD' });
+      res.end();
+      return;
+    }
+    const sourcePath = reqUrl.pathname.replace(/^\/api\/diz/, '') || '/';
+    const sourceQuery = new URLSearchParams(reqUrl.searchParams);
+    sourceQuery.delete('__cp_token');
+    const sourceUrl = new URL(`https://dramaizlesene.com${sourcePath.startsWith('/') ? sourcePath : `/${sourcePath}`}`);
+    sourceUrl.search = sourceQuery.toString();
+    try {
+      const upstream = await fetch(sourceUrl, {
+        headers: {
+          'User-Agent': req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Referer: 'https://dramaizlesene.com/',
+          Origin: 'https://dramaizlesene.com',
+          Accept: 'text/html,application/xhtml+xml,application/json,*/*'
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(12_000)
+      });
+      const body = Buffer.from(await upstream.arrayBuffer());
+      res.writeHead(upstream.status, {
+        'Content-Type': upstream.headers.get('content-type') || 'text/html; charset=utf-8',
+        'Cache-Control': upstream.status >= 400 ? 'no-store' : 'private, max-age=60'
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    } catch (error) {
+      console.error('[DramaIzlesene desktop proxy]', error.message);
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'DramaIzlesene source temporarily unavailable' }));
     }
     return;
   }
@@ -1179,20 +1406,32 @@ const server = http.createServer(async (req, res) => {
         jarCookieKaydet(decodedTarget, customHeaders['Cookie']);
       }
 
-      const upstreamRes = await dayanikliFetch(decodedTarget, {
-        method: req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? req.method : 'GET',
-        headers: customHeaders,
-        body: body && body.length ? body : undefined
-      }, { deneme: 2, timeoutMs: 7000, dohFallback: true, curlFallback: false });
-      jarSetCookieYakala(decodedTarget, upstreamRes.headers);
-      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, OPTIONS');
-      const arrayBuf = await upstreamRes.arrayBuffer();
-      if (!res.headersSent) {
-        res.writeHead(upstreamRes.status, {
-          'Content-Type': upstreamRes.headers.get('content-type') || 'text/html; charset=utf-8'
-        });
+      const istemciIptal = new AbortController();
+      const iptalDinle = () => {
+        if (!res.writableEnded) {
+          try { istemciIptal.abort(); } catch (_) {}
+        }
+      };
+      req.on('close', iptalDinle);
+      try {
+        const upstreamRes = await dayanikliFetch(decodedTarget, {
+          method: req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' ? req.method : 'GET',
+          headers: customHeaders,
+          body: body && body.length ? body : undefined,
+          signal: istemciIptal.signal,
+        }, { deneme: 2, timeoutMs: 12000, dohFallback: true, curlFallback: false });
+        jarSetCookieYakala(decodedTarget, upstreamRes.headers);
+        res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, OPTIONS');
+        const arrayBuf = await upstreamRes.arrayBuffer();
+        if (!res.headersSent) {
+          res.writeHead(upstreamRes.status, {
+            'Content-Type': upstreamRes.headers.get('content-type') || 'text/html; charset=utf-8'
+          });
+        }
+        res.end(Buffer.from(arrayBuf));
+      } finally {
+        req.removeListener('close', iptalDinle);
       }
-      res.end(Buffer.from(arrayBuf));
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'text/plain' });
@@ -2563,35 +2802,154 @@ const server = http.createServer(async (req, res) => {
       res.end('Invalid infoHash');
       return;
     }
+    const rawFi = reqUrl.searchParams.get('fi');
+    const fileIdx = rawFi !== null && /^\d+$/.test(rawFi) ? Number(rawFi) : -1;
+    const wantTranscode = reqUrl.searchParams.get('transcode') === '1';
 
     try {
-      const { file } = await getTorrentVideoFile(infoHash);
+      const { file } = await getTorrentVideoFile(infoHash, fileIdx);
       const fileSize = file.length;
       const ext = path.extname(file.name).toLowerCase();
+      const webPlayable = isWebPlayableTorrentFile(file.name);
+
+      if ((wantTranscode || !webPlayable) && _ffmpegBin) {
+        const isHevc = /(?:h\.?265|hevc|x265|dvh1|hev1)/i.test(file.name);
+        try { file.select(); } catch (_) {}
+        const srcStream = file.createReadStream();
+        const ffArgs = [
+          '-hide_banner', '-loglevel', 'error',
+          '-fflags', '+nobuffer+genpts',
+          '-analyzeduration', '1500000',
+          '-probesize', '1500000',
+          '-i', 'pipe:0',
+          ...(isHevc ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24'] : ['-c:v', 'copy']),
+          '-c:a', 'aac', '-b:a', '128k',
+          '-flush_packets', '1',
+          '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+          '-f', 'mp4',
+          'pipe:1'
+        ];
+        const ffProc = spawn(_ffmpegBin, ffArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+        let started = false;
+        let finished = false;
+        let stderrTail = '';
+        let lastChunkAt = Date.now();
+        ffProc.stderr.on('data', (chunk) => {
+          stderrTail = (stderrTail + chunk.toString('utf8')).slice(-512);
+        });
+        const cleanup = () => {
+          clearInterval(stallGuard);
+          try { srcStream.destroy(); } catch (_) {}
+          try { ffProc.kill('SIGTERM'); } catch (_) {}
+        };
+        const failBeforeStart = (statusCode, reason) => {
+          if (finished) return;
+          finished = true;
+          cleanup();
+          if (!res.headersSent && !res.writableEnded) {
+            res.writeHead(statusCode, {
+              'Content-Type': 'application/json',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify({ error: reason, detail: stderrTail.trim() || undefined }));
+          } else if (!res.writableEnded) {
+            try { res.end(); } catch (_) {}
+          }
+        };
+        const stallGuard = setInterval(() => {
+          const limit = started ? 20_000 : 45_000;
+          if (Date.now() - lastChunkAt > limit) {
+            failBeforeStart(504, 'Torrent akışı zaman aşımına uğradı veya dönüştürülemedi');
+          }
+        }, 3000);
+        srcStream.on('data', () => { lastChunkAt = Date.now(); });
+        srcStream.pipe(ffProc.stdin);
+        ffProc.stdout.once('data', (firstChunk) => {
+          if (finished || res.writableEnded || res.destroyed) return;
+          started = true;
+          lastChunkAt = Date.now();
+          res.writeHead(200, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': 'video/mp4',
+            'Accept-Ranges': 'none',
+            'Transfer-Encoding': 'chunked',
+            'Cache-Control': 'no-cache'
+          });
+          res.write(firstChunk);
+          ffProc.stdout.pipe(res);
+        });
+        req.on('close', () => { finished = true; cleanup(); });
+        res.on('close', () => { finished = true; cleanup(); });
+        srcStream.on('error', (err) => {
+          if (!started) failBeforeStart(502, `Torrent okuma hatası: ${err.message}`);
+          else { cleanup(); if (!res.writableEnded) res.end(); }
+        });
+        ffProc.stdin.on('error', () => {});
+        ffProc.on('error', (err) => failBeforeStart(502, `ffmpeg başlatılamadı: ${err.message}`));
+        ffProc.on('exit', (code) => {
+          if (!started) {
+            failBeforeStart(504, `Torrent dönüştürme başarısız oldu (kod ${code ?? '?'})`);
+          } else {
+            finished = true;
+            clearInterval(stallGuard);
+            if (!res.writableEnded) res.end();
+          }
+        });
+        return;
+      }
+
+      if (!webPlayable && wantTranscode && !_ffmpegBin) {
+        res.writeHead(415, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ error: 'ffmpeg unavailable for MKV/HEVC torrent stream' }));
+        return;
+      }
+
       const contentType = MIME_TYPES[ext] || 'video/mp4';
       const range = req.headers.range;
+      const attachReadStallWatch = (stream) => {
+        let lastChunkAt = Date.now();
+        const timer = setInterval(() => {
+          if (Date.now() - lastChunkAt > 20_000) {
+            clearInterval(timer);
+            try { stream.destroy(new Error('Torrent read stall (20s)')); } catch (_) {}
+          }
+        }, 3000);
+        stream.on('data', () => { lastChunkAt = Date.now(); });
+        stream.on('close', () => clearInterval(timer));
+        stream.on('end', () => clearInterval(timer));
+        stream.on('error', () => clearInterval(timer));
+        return timer;
+      };
 
       if (range) {
         const parts = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 5 * 1024 * 1024, fileSize - 1);
+        const start = parts[0] ? parseInt(parts[0], 10) : 0;
+        const rawEnd = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 5 * 1024 * 1024, fileSize - 1);
+        const end = Math.min(Number.isFinite(rawEnd) ? rawEnd : fileSize - 1, fileSize - 1);
 
-        if (start >= fileSize) {
-          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+        if (!Number.isFinite(start) || start < 0 || start >= fileSize || end < start) {
+          res.writeHead(416, {
+            'Access-Control-Allow-Origin': '*',
+            'Content-Range': `bytes */${fileSize}`
+          });
           res.end();
           return;
         }
 
         const chunksize = (end - start) + 1;
         const stream = file.createReadStream({ start, end });
+        attachReadStallWatch(stream);
 
         res.writeHead(206, {
+          'Access-Control-Allow-Origin': '*',
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': chunksize,
           'Content-Type': contentType
         });
 
+        req.on('close', () => { try { stream.destroy(); } catch (_) {} });
         stream.pipe(res);
         stream.on('error', (err) => {
           console.error('[MediaServer] Stream error:', err.message);
@@ -2600,11 +2958,14 @@ const server = http.createServer(async (req, res) => {
         });
       } else {
         res.writeHead(200, {
+          'Access-Control-Allow-Origin': '*',
           'Content-Length': fileSize,
           'Accept-Ranges': 'bytes',
           'Content-Type': contentType
         });
         const stream = file.createReadStream();
+        attachReadStallWatch(stream);
+        req.on('close', () => { try { stream.destroy(); } catch (_) {} });
         stream.pipe(res);
         stream.on('error', (err) => {
           console.error('[MediaServer] Stream error:', err.message);
@@ -2613,7 +2974,7 @@ const server = http.createServer(async (req, res) => {
       }
     } catch (err) {
       console.error('[MediaServer] Torrent error:', err.message);
-      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.writeHead(500, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ error: err.message }));
     }
     return;
@@ -2627,13 +2988,23 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ready: false, error: 'Invalid infoHash' }));
       return;
     }
+    const rawFi = reqUrl.searchParams.get('fi');
+    const fileIdx = rawFi !== null && /^\d+$/.test(rawFi) ? Number(rawFi) : -1;
+
+    const cachedErr = torrentErrors.get(infoHash);
+    if (cachedErr && Date.now() - cachedErr.ts < TORRENT_ERROR_TTL_MS) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ready: false, error: cachedErr.error }));
+      return;
+    }
 
     // If already in cache and ready, return immediately
     if (torrentCache.has(infoHash)) {
       const entry = torrentCache.get(infoHash);
       entry.lastAccess = Date.now();
-      const videoFile = getLargestVideoFile(entry.torrent);
+      const videoFile = getLargestVideoFile(entry.torrent, fileIdx);
       if (videoFile) {
+        const playable = isWebPlayableTorrentFile(videoFile.name);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ready: true,
@@ -2642,7 +3013,10 @@ const server = http.createServer(async (req, res) => {
           sizeMb: (videoFile.length / 1024 / 1024).toFixed(1),
           progress: (entry.torrent.progress * 100).toFixed(1) + '%',
           downloadSpeed: Math.round(entry.torrent.downloadSpeed / 1024) + ' KB/s',
-          peers: entry.torrent.numPeers
+          peers: entry.torrent.numPeers,
+          playable,
+          needsTranscode: !playable,
+          ffmpegAvailable: Boolean(_ffmpegBin)
         }));
         return;
       }
@@ -2651,18 +3025,54 @@ const server = http.createServer(async (req, res) => {
     // Not ready yet - check if client is currently fetching peers
     const existing = wtClient ? wtClient.get(infoHash) : null;
     const currentPeers = existing ? (existing.numPeers || 0) : 0;
-    const hasMetadata = Boolean(existing && existing.files && existing.files.length > 0);
+    const existingVideo = (existing && existing.files && existing.files.length > 0)
+      ? getLargestVideoFile(existing, fileIdx)
+      : null;
+
+    if (existingVideo) {
+      torrentErrors.delete(infoHash);
+      torrentCache.set(infoHash, { torrent: existing, lastAccess: Date.now() });
+      const playable = isWebPlayableTorrentFile(existingVideo.name);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ready: true,
+        name: existing.name,
+        videoFile: existingVideo.name,
+        sizeMb: (existingVideo.length / 1024 / 1024).toFixed(1),
+        progress: (existing.progress * 100).toFixed(1) + '%',
+        downloadSpeed: Math.round(existing.downloadSpeed / 1024) + ' KB/s',
+        peers: currentPeers,
+        playable,
+        needsTranscode: !playable,
+        ffmpegAvailable: Boolean(_ffmpegBin)
+      }));
+      return;
+    }
+
+    if (existing) {
+      const meta = torrentMeta.get(infoHash);
+      const elapsed = meta ? Date.now() - meta.startedAt : 0;
+      if (elapsed >= TORRENT_PEERS_STALL_MS && currentPeers <= 1 && (!existing.files || existing.files.length === 0)) {
+        const msg = `Torrent eşleri bulunamadığı için hata (${currentPeers} peer, ${Math.round(elapsed / 1000)}s)`;
+        torrentErrors.set(infoHash, { error: msg, ts: Date.now() });
+        try { existing.destroy(); } catch (_) {}
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ready: false, error: msg }));
+        return;
+      }
+    }
 
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ 
-      ready: hasMetadata, 
-      starting: true, 
-      peers: currentPeers, 
-      message: currentPeers > 0 ? `${currentPeers} peer ile bağlanılıyor...` : 'Torrent başlatılıyor...' 
+    res.end(JSON.stringify({
+      ready: false,
+      starting: true,
+      peers: currentPeers,
+      message: currentPeers > 0 ? `${currentPeers} peer ile bağlanılıyor...` : 'Torrent başlatılıyor...'
     }));
 
     // Start loading in background (fire and forget - cache will be populated)
-    getTorrentVideoFile(infoHash).catch(err => {
+    getTorrentVideoFile(infoHash, fileIdx).catch(err => {
+      torrentErrors.set(infoHash, { error: err?.message || 'Torrent başlatılamadı', ts: Date.now() });
       console.log(`[MediaServer] Background torrent load: ${err.message}`);
     });
     return;
@@ -2849,6 +3259,9 @@ server.on('error', (err) => {
   console.error('[MediaServer] fatal server error:', err);
   process.exit(1);
 });
+
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
 
 server.listen(PORT, '127.0.0.1', () => {
   const activePort = server.address().port;

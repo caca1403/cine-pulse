@@ -30,6 +30,7 @@ export const ALANLAR = Object.freeze({
   "Calcium": "https://webteizle.info",
   "Scandium": "https://www.diziyou.love",
   "Titanium": "https://www.hdfilmcehennemi2.biz",
+  "Vanadium": "https://www.hdfilmcehennemi.land",
   "Chromium": "https://fullhdfilm.org",
   "Manganese": "https://kultfilmler.net",
   "Iron": "https://filmekseni.pro",
@@ -37,6 +38,28 @@ export const ALANLAR = Object.freeze({
   "Nickel": "https://www.anizume.com",
   "Copper": "https://dizibak.net",
   "Zinc": "https://a.psrectv80.xyz",
+  "Gallium": "https://diziroom.com",
+  "Germanium": "https://ha.vixolity.com",
+  "Arsenic": "https://vixsrc.to",
+  "Rubidium": "https://ha.vixolity.com",
+  "Strontium": "https://filmmodu.cafe",
+  "Yttrium": "https://ddizimom.biz",
+  "Palladium": "https://hdfilmdelisi1.com",
+  "Zirconium": "https://www.sinemacc.com",
+  "Rhodium": "https://www.ddizi.tel",
+  "Rhodium2": "https://belgeselx.com",
+  "Molybdenum": "https://api.sonanime.com",
+  "Ruthenium": "https://next.seicode.net",
+  "Iodine": "https://jetfilmizle.eu",
+  "Cesium": "https://puhutv.com",
+  "Silver": "https://www.minikago.com.tr",
+  "Cadmium": "https://webdramaturkey2.com",
+  "Tellurium": "https://www.minikago.com.tr",
+  "Lanthanum": "https://webdramaturkey2.com",
+  "Cerium": "https://shortdizipal.com",
+  "Praseodymium": "https://ddizibox.org",
+  "Neodymium": "https://siyahfilmizle.vip",
+  "Promethium": "https://dizilab.cc",
 
   // ── Test & Uyumluluk Referans Alanları ───────────────────────────────────
   "Star-Lord": "https://vidlink.pro",
@@ -103,7 +126,7 @@ export const ALANLAR = Object.freeze({
 
 /** Canlı listedeki site anahtarı → bizdeki kahraman kodları. */
 const SITE_KODLARI = {
-  hdfilmcehennemi: ['Hawkeye', 'Luke-Cage'],
+  hdfilmcehennemi: ['Hawkeye', 'Luke-Cage', 'Vanadium'],
   hdfilmcehennemi2: ['Hawkeye', 'Titanium'],
   setfilmizle: ['Potassium'],
   webteizle: ['Calcium'],
@@ -116,7 +139,8 @@ const SITE_KODLARI = {
   selcukflix: ['Captain-America'],
   dizipal: ['Moon-Knight', 'Winter-Soldier', 'Iron-Fist', 'Raven'],
   dizipalDiger: ['Raven'],
-  jetfilm: ['Bane'],
+  jetfilm: ['Bane', 'Iodine'],
+  sinemacx: ['Zirconium'],
   sezonlukdizi: ['Robin', 'Lithium'],
   filmmakinesi: ['Black-Widow'],
   fullhdfilmizlesene: ['Hulk', 'Boron'],
@@ -133,15 +157,18 @@ const SITE_KODLARI = {
   openani: ['Poison-Ivy'],
   animezer: ['Batgirl'],
   anizium: ['Nightwing'],
-  sonanime: ['Supergirl'],
+  sonanime: ['Supergirl', 'Molybdenum'],
   dizilla: ['Thor'],
-  siyahfilmizle: ['Black-Panther'],
+  siyahfilmizle: ['Black-Panther', 'Neodymium'],
   lovefilmizle: ['Doctor-Strange'],
   dizibal: ['Falcon', 'Cat-Woman', 'Nitrogen'],
   yabanci: ['Batman'],
-  webdramaturkey: ['Punisher'],
-  vixsrc: ['Aqualad'],
-  ddizibox: ['Aquaman'],
+  webdramaturkey: ['Punisher', 'Cadmium', 'Lanthanum'],
+  minikago: ['Silver', 'Tellurium'],
+  minikacocuk: ['Silver', 'Tellurium'],
+  asyafanatikleri: ['Cadmium', 'Lanthanum'],
+  vixsrc: ['Aqualad', 'Arsenic'],
+  ddizibox: ['Aquaman', 'Praseodymium'],
   streamcore: ['Thanos'],
   lmscript: ['Black-Adam'],
   wecollege: ['Beast-Boy'],
@@ -150,8 +177,16 @@ const SITE_KODLARI = {
   dizisol: ['Shazam', 'Green-Arrow', 'Sulfur'],
   showbox: ['Zatanna'],
   japierdolevid: ['Superman'],
-  vixolity: ['Spider-Man'],
+  vixolity: ['Spider-Man', 'Germanium', 'Rubidium'],
   dizi79: ['Spider-Woman'],
+  filmmodu: ['Strontium'],
+  dizimom: ['Yttrium'],
+  hdfilmdelisi: ['Palladium'],
+  ddizi: ['Rhodium'],
+  dizilab: ['Promethium'],
+  puhutv: ['Cesium'],
+  seicode: ['Ruthenium'],
+  belgeselx: ['Rhodium2'],
 };
 
 const UZAK_ALANLAR_URL = 'https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/alanlar.json';
@@ -207,6 +242,15 @@ const SATICI_TAKMA = {
   'Argon': 'garling',
   'Titanium': 'shiki',
   'Iron': 'shanks',
+  'Gallium': 'toki',
+  'Germanium': 'imu',
+  'Arsenic': 'rayleigh',
+  'Rubidium': 'imu',
+  'Molybdenum': 'beckman',
+  'Neodymium': 'garp',
+  'Praseodymium': 'teach',
+  'Lanthanum': 'mihawk',
+  'Cadmium': 'mihawk',
 };
 
 /** Sabit harita + canlı güncelleme katmanı (çalışma anında değişebilir). */
@@ -238,6 +282,11 @@ const AYNI_AILE = [
   ['Oxygen', 'Harley-Quinn'],
   ['Sodium', 'Daredevil'],
   ['Argon', 'Cyborg'],
+  ['Gallium', 'Joker'],
+  ['Germanium', 'Rubidium', 'Spider-Man'],
+  ['Arsenic', 'Aqualad'],
+  ['Molybdenum', 'Supergirl'],
+  ['Iodine', 'Bane'],
 ];
 
 /** URL'yi origin'e indirger (yol/sorgu yok); geçersizse null. */
@@ -257,8 +306,29 @@ function adayEkle(kod, url) {
 }
 
 /** Aday havuzunu statik harita + aile aynalarından kur. */
+const STATIK_AYNALAR = Object.freeze({
+  Palladium: [
+    'https://hdfilmdelisi2.com',
+    'https://hdfilmdelisi3.com',
+    'https://hdfilmdelisi4.com',
+    'https://hdfilmdelisi.one',
+  ],
+  Iodine: ['https://jetfilmizle.now'],
+  Potassium: ['https://www.setfilmizle.lol'],
+  Strontium: ['https://www.filmmodu.one'],
+  Fluorine: ['https://dramadizilerim.com', 'https://shortizle.net'],
+  Rhodium2: ['https://www.dmax.com.tr', 'https://www.tlctv.com.tr'],
+  Tellurium: ['https://www.minikacocuk.com.tr'],
+  Lanthanum: ['https://asyafanatikleri.vip', 'https://asyafanatikleri.com'],
+  Cerium: ['https://api.dramaplus.tv', 'https://dramaplus.tv'],
+  Praseodymium: ['https://diziizle3.biz', 'https://ddizibox.click', 'https://ddizici.com', 'https://ddizici.icu', 'https://dizi89.life'],
+});
+
 function adaylariKur() {
   for (const [kod, url] of Object.entries(ALANLAR)) adayEkle(kod, url);
+  for (const [kod, urller] of Object.entries(STATIK_AYNALAR)) {
+    for (const url of urller) adayEkle(kod, url);
+  }
   for (const aile of AYNI_AILE) {
     const urller = [...new Set(aile.map((kod) => ALANLAR[kod]).filter(Boolean))];
     for (const kod of aile) for (const url of urller) adayEkle(kod, url);

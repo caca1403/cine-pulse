@@ -24,8 +24,9 @@ import {
   yilUyar,
   kaliteEtiket,
   zamanAsimi,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
-import { alanYaniti } from '../alanlar.js';
+import { alanAdaylari, alanYaniti } from '../alanlar.js';
 
 const AD = 'Potassium';
 const VARSAYILAN_KOK = 'https://www.setfilmizle.ltd';
@@ -91,6 +92,7 @@ async function sayfaBul(kok, tip, bilgi, kimlik) {
   const normAdaylar = [...new Set(baslikAdaylari.map(norm).filter((t) => t.length >= 2))];
 
   let enIyiUrl = '';
+  let enIyiDil = '';
   let enYuksek = 0;
 
   for (const q of adaylar) {
@@ -101,9 +103,10 @@ async function sayfaBul(kok, tip, bilgi, kimlik) {
     for (const item of Object.values(veri)) {
       const url = String(item?.url || '');
       if (!url.includes(hedefTur)) continue;
+      const dil = String(item?.extra?.dil || '');
 
       if (/^tt\d+$/i.test(q)) {
-        return url;
+        return { url, dilNotu: dil };
       }
 
       const baslik = String(item?.title || '');
@@ -115,12 +118,13 @@ async function sayfaBul(kok, tip, bilgi, kimlik) {
       if (puan > enYuksek) {
         enYuksek = puan;
         enIyiUrl = url;
+        enIyiDil = dil;
       }
     }
     if (enYuksek >= 9) break;
   }
 
-  return enYuksek >= 4 ? enIyiUrl : '';
+  return enYuksek >= 4 ? { url: enIyiUrl, dilNotu: enIyiDil } : null;
 }
 
 /* Dizi ana sayfasından hedef sezon & bölüm URL'sini bulur. */
@@ -136,7 +140,7 @@ async function bolumUrlBul(kok, diziUrl, sezon, bolum) {
 }
 
 /* #EXT-X-MEDIA ses rayları + harici altyazılardan dil/altyazı alanlarını kurar. */
-function dilVeAltyaziKur(pl, rawSubs = []) {
+function dilVeAltyaziKur(pl, rawSubs = [], sayfaDilNotu = '') {
   const subtitles = [];
   for (const s of rawSubs) {
     const url = String(s?.file || s?.url || '');
@@ -165,8 +169,8 @@ function dilVeAltyaziKur(pl, rawSubs = []) {
   }
 
   const trSes = sesler.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|türk|dublaj)[^"]*"/i.test(s),
-  );
+    m3u8AudioSatiriTrMi,
+  ) || (sesler.length === 0 && /dublaj/i.test(String(sayfaDilNotu || '')) && !/altyaz/i.test(String(sayfaDilNotu || '')));
   const trAltyazi = subtitles.some((s) => s.lang === 'tr')
     || /#EXT-X-MEDIA:[^\n]*TYPE=SUBTITLES[^\n]*LANGUAGE="?(?:tr|tur)"?/i.test(String(pl || ''));
   const ciftSes = sesler.length > 1;
@@ -189,7 +193,7 @@ function dilVeAltyaziKur(pl, rawSubs = []) {
 }
 
 /* SetPlay köprüsünü ve fastplay manifest + ilk segmentini doğrular. */
-async function setplayCoz(bridgeUrl, pageUrl) {
+async function setplayCoz(bridgeUrl, pageUrl, sayfaDilNotu = '') {
   const bh = await metinAl(bridgeUrl, { ref: pageUrl, ms: 7000, basliklar: { 'User-Agent': UA } });
   if (!bh) return null;
 
@@ -197,14 +201,19 @@ async function setplayCoz(bridgeUrl, pageUrl) {
   try { origin = new URL(bridgeUrl).origin; } catch (_) {}
 
   const cerceveM = bh.match(/SPG\.cerceve\("b2",\s*"([^"]+)",\s*"([^"]+)"\)/);
-  const fastplayUrl = cerceveM ? xorCoz(cerceveM[1], cerceveM[2])[0] : '';
-  if (!fastplayUrl || !/^https?:\/\//i.test(fastplayUrl)) return null;
-
-  const fh = await metinAl(fastplayUrl, {
-    ref: origin ? `${origin}/` : pageUrl,
-    ms: 7000,
-    basliklar: { 'User-Agent': UA },
-  });
+  let fastplayUrl = cerceveM ? xorCoz(cerceveM[1], cerceveM[2])[0] : '';
+  let fh = '';
+  if (fastplayUrl && /^https?:\/\//i.test(fastplayUrl)) {
+    fh = await metinAl(fastplayUrl, {
+      ref: origin ? `${origin}/` : pageUrl,
+      ms: 9000,
+      basliklar: { 'User-Agent': UA },
+    });
+  } else if (/window\.SPG_A\s*=/.test(bh) && /src\s*:\s*"[^"]+"/.test(bh)) {
+    // Doğrudan setplay.sbs/player/stfplay.php içinde gömülü STF_KOPRU + SPG_A durumu
+    fastplayUrl = bridgeUrl;
+    fh = bh;
+  }
   if (!fh) return null;
 
   let fastOrigin = '';
@@ -268,7 +277,7 @@ async function setplayCoz(bridgeUrl, pageUrl) {
     return null;
   }
 
-  const meta = dilVeAltyaziKur(pl, rawSubs);
+  const meta = dilVeAltyaziKur(pl, rawSubs, sayfaDilNotu);
   return {
     url: manifestUrl,
     kalite: kaliteEtiket(pl) || '1080p',
@@ -284,21 +293,33 @@ async function setplayCoz(bridgeUrl, pageUrl) {
 
 export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
   const tip = String(tur || '').toLowerCase() === 'tv' ? 'tv' : 'movie';
-  const kok = kokAl();
+  const adaylar = alanAdaylari(AD);
+  const kokler = adaylar.length ? adaylar : [kokAl()];
   const sNo = +sezon || 1;
   const bNo = +bolum || 1;
 
   const bilgi = await tmdbBilgi(kimlik, tip);
-  const bulunanUrl = await sayfaBul(kok, tip, bilgi, kimlik);
-  if (!bulunanUrl) return [];
+  for (const kok of kokler) {
+    const sonuc = await tekKokTara(kok, tip, bilgi, kimlik, sNo, bNo);
+    if (sonuc.length) return sonuc;
+  }
+  return [];
+}
+
+async function tekKokTara(kok, tip, bilgi, kimlik, sNo, bNo) {
+  const bulunan = await sayfaBul(kok, tip, bilgi, kimlik);
+  if (!bulunan?.url) return [];
 
   const targetUrl = tip === 'tv'
-    ? await bolumUrlBul(kok, bulunanUrl, sNo, bNo)
-    : bulunanUrl;
+    ? await bolumUrlBul(kok, bulunan.url, sNo, bNo)
+    : bulunan.url;
   if (!targetUrl) return [];
 
   const pageHtml = await metinAl(targetUrl, { ref: `${kok}/`, ms: 7000, basliklar: { 'User-Agent': UA } });
   if (!pageHtml) return [];
+  const sayfaDilNotu = bulunan.dilNotu || (
+    /türkçe dublaj/i.test(pageHtml) && !/türkçe altyazı/i.test(pageHtml) ? 'Türkçe Dublaj' : ''
+  );
 
   const nonce = pageHtml.match(/nonces:\s*\{[^}]*video:\s*"([^"]+)"/)?.[1];
   const postId = pageHtml.match(/postid-(\d+)/)?.[1] || pageHtml.match(/data-id="(\d+)"/)?.[1];
@@ -333,7 +354,7 @@ export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
       const bridgeUrl = aj?.data?.stream?.url;
       if (!bridgeUrl) continue;
 
-      const cozum = await setplayCoz(bridgeUrl, targetUrl);
+      const cozum = await setplayCoz(bridgeUrl, targetUrl, sayfaDilNotu);
       if (!cozum?.url) continue;
 
       sonuc.push({

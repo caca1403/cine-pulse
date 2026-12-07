@@ -10,6 +10,8 @@ const ELLE_AILER = [
   { alias: 'Dora', provider: 'Dramalar', prefixes: ['dml_', 'dramalar_'], sources: ['Dramalar'] },
   { alias: 'Rhea', provider: 'DramaDizilerim', prefixes: ['ddz_', 'dramadizilerim_'], sources: ['DramaDizilerim'] },
   { alias: 'Starfire', provider: '', prefixes: ['sz_', 'shortizle_'], sources: ['Shortizle'] },
+  { alias: 'Nova', provider: '', prefixes: ['dp_', 'dramaplus_'], sources: ['Nova'] },
+  { alias: 'Vega', provider: '', prefixes: ['diz_', 'dramaizlesene_'], sources: ['Vega'] },
 ];
 
 // Kahraman sağlayıcıları — tek doğruluk kaynağı KAYIT'tir, kod adları oradan gelir.

@@ -27,6 +27,7 @@ import {
   kaliteEtiket,
   m3u8eCevir,
   zamanAsimi,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 
@@ -78,7 +79,7 @@ async function playbackYapilandirmaAl(kok) {
         Origin: kok,
         Referer: `${kok}/`,
       },
-      signal: zamanAsimi(5000),
+      signal: zamanAsimi(8000),
     });
     if (res.ok) {
       const data = await res.json();
@@ -116,13 +117,18 @@ function playbackSaglayiciBul(playUrl, sourceProvider, originMap) {
     if (host.startsWith('dizi14.')) return 'canlidizi14';
     if (host.startsWith('videoplays.')) return 'videoplays';
     if (host.startsWith('closeload.')) return 'closeload';
+    if (host.startsWith('ytb.')) return 'ytb';
+    if (host.startsWith('vidara.')) return 'vidara';
+    if (host.startsWith('dizisol-media-')) return 'tgmedia';
   } catch (_) {}
 
   const p = String(sourceProvider || '').toLowerCase();
-  if (p === 'vidmixi') return 'load-mixi';
+  if (p === 'vidmixi' || p === 'dosyaload') return 'load-mixi';
+  if (p === 'roketdizi') return 'dizilla';
   if ([
     'rapidrame', 'cortina', 'filmekseni', 'dizipal3008',
     'dizilla', 'canlidizi14', 'videoplays', 'closeload', 'ydx',
+    'ytb', 'tgmedia', 'vidara',
   ].includes(p)) {
     return p;
   }
@@ -151,7 +157,7 @@ async function biletliCoz(kok, movieId, sourceId, playUrl, provider, ipOrigins) 
           Origin: kok,
           Referer: `${kok}/`,
         },
-        signal: zamanAsimi(5000),
+        signal: zamanAsimi(6000),
       });
       if (pr.ok) {
         const pj = await pr.json().catch(() => null);
@@ -177,7 +183,7 @@ async function biletliCoz(kok, movieId, sourceId, playUrl, provider, ipOrigins) 
         playUrl,
         ...(proof ? { networkProof: proof } : {}),
       }),
-      signal: zamanAsimi(7000),
+      signal: zamanAsimi(9000),
     });
     if (!pb.ok) return null;
     const data = await pb.json().catch(() => null);
@@ -216,7 +222,7 @@ async function akisDogrula(url, istekBaslik) {
     try {
       const r = await fetch(temizUrl, {
         headers: { ...istekBaslik, Range: 'bytes=0-1023' },
-        signal: zamanAsimi(7000),
+        signal: zamanAsimi(8000),
       });
       if (!r.ok && r.status !== 206) return null;
       const ct = String(r.headers.get('content-type') || '').toLowerCase();
@@ -227,7 +233,7 @@ async function akisDogrula(url, istekBaslik) {
     }
   }
 
-  const pl = await metinAl(temizUrl, { ms: 7000, basliklar: istekBaslik });
+  const pl = await metinAl(temizUrl, { ms: 8000, basliklar: istekBaslik });
   if (!/#EXTM3U/.test(String(pl).slice(0, 300))) return null;
 
   // Master playlist ise ilk medya listesini de çözüp ilk segmenti doğrula
@@ -236,7 +242,7 @@ async function akisDogrula(url, istekBaslik) {
   if (/#EXT-X-STREAM-INF/i.test(pl)) {
     const alt = ilkAltAdres(pl, temizUrl);
     if (!alt) return null;
-    const altMetin = await metinAl(alt, { ms: 6000, basliklar: istekBaslik });
+    const altMetin = await metinAl(alt, { ms: 7000, basliklar: istekBaslik });
     if (!/#EXTM3U/.test(String(altMetin).slice(0, 300))) return null;
     medyaUrl = alt;
     medyaPl = altMetin;
@@ -244,11 +250,23 @@ async function akisDogrula(url, istekBaslik) {
 
   const ilkParca = ilkAltAdres(medyaPl, medyaUrl);
   if (!ilkParca) return null;
+  let basliksiz = false;
   try {
-    const r = await fetch(ilkParca, {
+    let r = await fetch(ilkParca, {
       headers: { ...istekBaslik, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(6000),
+      signal: zamanAsimi(7000),
     });
+    if (r.status === 403) {
+      let farkliKok = false;
+      try { farkliKok = new URL(ilkParca).origin !== new URL(medyaUrl).origin; } catch (_) {}
+      if (farkliKok) {
+        basliksiz = true;
+        r = await fetch(ilkParca, {
+          headers: { 'User-Agent': UA, Accept: '*/*', Range: 'bytes=0-1023' },
+          signal: zamanAsimi(7000),
+        });
+      }
+    }
     if (!r.ok && r.status !== 206) return null;
     const ct = String(r.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) return null;
@@ -265,6 +283,7 @@ async function akisDogrula(url, istekBaslik) {
     format: 'm3u8',
     kalite: kaliteEtiket(pl) || '1080p',
     pl,
+    basliksiz,
   };
 }
 
@@ -296,7 +315,7 @@ function dilVeAltyaziKur(pl, subTr, subEn, kok, hint = '') {
   }
 
   const trSesM3u8 = sesler.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|türk|dublaj)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   const trSesHint = /tr-dub|dublaj/i.test(String(hint || ''));
   const trSes = trSesM3u8 || trSesHint;
@@ -394,10 +413,14 @@ async function kaynakCoz(kaynak, movieId, kok, cfg) {
     if (pbSaglayici) {
       const bilet = await biletliCoz(kok, movieId, kaynak.id, mutlak, pbSaglayici, cfg.ipOrigins);
       if (!bilet?.url) return null;
-      hedefUrller.push(tamAdres(bilet.url, kok));
+      const cozulmus = tamAdres(bilet.url, kok);
+      if (/\/(embed|iframe)(\/|\?|$)/i.test(cozulmus)) return null;
+      hedefUrller.push(cozulmus);
       if (bilet.subtitleTr) subTr = bilet.subtitleTr;
       if (bilet.subtitleEn) subEn = bilet.subtitleEn;
     } else {
+      // 0-iframe kuralı: biletli sağlayıcı yoksa gömülü oynatıcı/proxy sayfalarını asla doğrudan akış sayma
+      if (/\/(play|embed|iframe)(\/|\?|$)/i.test(mutlak) || /\/api\/proxy\//i.test(mutlak)) return null;
       hedefUrller.push(mutlak);
     }
   } else {
@@ -408,11 +431,14 @@ async function kaynakCoz(kaynak, movieId, kok, cfg) {
     const dogrulanan = await akisDogrula(adayUrl, headers);
     if (!dogrulanan) continue;
     const meta = dilVeAltyaziKur(dogrulanan.pl, subTr, subEn, kok, hint);
+    const sonBasliklar = dogrulanan.basliksiz
+      ? { 'User-Agent': UA, Accept: '*/*' }
+      : headers;
     return {
       url: dogrulanan.url,
       format: dogrulanan.format,
       kalite: dogrulanan.kalite,
-      headers,
+      headers: sonBasliklar,
       proxyGerekmez,
       ...meta,
     };
@@ -456,8 +482,22 @@ export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
   const cfg = await playbackYapilandirmaAl(kok);
 
   const adayKaynaklar = [];
+  const gorulenHam = new Set();
+  const adayEkle = (k) => {
+    const ham = String(k?.m3u8Url || '').trim();
+    if (!ham || gorulenHam.has(ham)) return;
+    // Özel protokollerden yalnız diziyou:: desteklenir; gömülü oynatıcı/proxy sayfaları elenir
+    if (!/^diziyou::\d+/i.test(ham) && !ham.startsWith('/') && !/^https?:\/\//i.test(ham)) return;
+    const mutlak = ham.startsWith('diziyou::') ? ham : tamAdres(ham, kok);
+    if (!ham.startsWith('diziyou::')) {
+      const pb = playbackSaglayiciBul(mutlak, k?.provider, cfg.originMap);
+      if (!pb && (/\/(play|embed|iframe)(\/|\?|$)/i.test(mutlak) || /\/api\/proxy\//i.test(mutlak))) return;
+    }
+    gorulenHam.add(ham);
+    adayKaynaklar.push(k);
+  };
   if (veri.m3u8Url) {
-    adayKaynaklar.push({
+    adayEkle({
       id: 0,
       provider: 'main',
       priority: 0,
@@ -470,20 +510,36 @@ export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
     const ekstralar = veri.sources
       .filter((s) => s && s.isActive !== false && s.m3u8Url)
       .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99));
-    adayKaynaklar.push(...ekstralar);
+    for (const k of ekstralar) adayEkle(k);
   }
   if (!adayKaynaklar.length) return [];
 
   const cozumler = await Promise.all(
-    adayKaynaklar.slice(0, 10).map((k) => kaynakCoz(k, veri.id, kok, cfg).catch(() => null)),
+    adayKaynaklar.slice(0, 8).map((k) => kaynakCoz(k, veri.id, kok, cfg).catch(() => null)),
   );
 
   const sonuc = [];
   const gorulen = new Set();
+  const dedupAnahtar = (u) => {
+    try {
+      const parsed = new URL(u);
+      const id = parsed.searchParams.get('id') || parsed.searchParams.get('hash');
+      if (id) return `${parsed.origin}${parsed.pathname}?k=${id}`;
+      parsed.searchParams.delete('sid');
+      parsed.searchParams.delete('until');
+      parsed.searchParams.delete('asig');
+      parsed.searchParams.delete('ticket');
+      return parsed.toString();
+    } catch (_) {
+      return String(u || '').replace(/([?&])(sid|until|asig|ticket)=[^&]+&?/g, '$1').replace(/[?&]$/, '');
+    }
+  };
 
   for (const c of cozumler) {
-    if (!c?.url || gorulen.has(c.url)) continue;
-    gorulen.add(c.url);
+    if (!c?.url) continue;
+    const dk = dedupAnahtar(c.url);
+    if (gorulen.has(dk)) continue;
+    gorulen.add(dk);
     sonuc.push({
       name: AD,
       title: `${AD} Sunucu ${sonuc.length + 1} · ${c.kalite} · ${c.dilEtiketi}`,

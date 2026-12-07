@@ -45,7 +45,7 @@ test('anime taraması boş dönmez: animeye özel çekirdekler listede', () => {
     return;
   }
   assert.ok(liste.length >= 3, `anime listesi boş/eksik: ${liste.length}`);
-  for (const beklenen of ['Lithium', 'Oxygen', 'Titanium']) {
+  for (const beklenen of ['Zinc', 'Molybdenum', 'Titanium']) {
     assert.ok(liste.includes(beklenen), `${beklenen} anime listesinde yok`);
   }
 });

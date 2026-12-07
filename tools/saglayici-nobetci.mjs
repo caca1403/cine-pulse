@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { KAYIT } from '../src/providers/kayit.js';
-import { ALANLAR } from '../src/providers/alanlar.js';
+import { ALANLAR, alanAdaylari } from '../src/providers/alanlar.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const KOK = path.resolve(__dirname, '..');
@@ -25,7 +25,7 @@ const VARSAYILAN_TESTLER = {
   Boron: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
   Nitrogen: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
   Oxygen: [{ tur: 'tv', kimlik: '13916', s: 1, b: 1, etiket: 'Death Note S1E1' }],
-  Fluorine: [{ tur: 'tv', kimlik: 'Aşk', s: 1, b: 1, etiket: 'Kısa Drama Arama (Aşk)' }],
+  Fluorine: [{ tur: 'tv', kimlik: 'Yanlış Adama Çattın (Dublaj)', s: 1, b: 1, etiket: 'Kısa Drama 1' }],
   Neon: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
   Sodium: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
   Magnesium: [
@@ -35,7 +35,11 @@ const VARSAYILAN_TESTLER = {
   Aluminum: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
   Silicon: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
   Sulfur: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
-  Argon: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
+  Argon: [
+    { tur: 'tv', kimlik: '46786', s: 2, b: 3, etiket: 'Bates Motel S2E3' },
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
   Potassium: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
   Calcium: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
   Scandium: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
@@ -47,6 +51,58 @@ const VARSAYILAN_TESTLER = {
   Nickel: [{ tur: 'tv', kimlik: '1429', s: 1, b: 1, etiket: 'Attack on Titan S1E1' }],
   Copper: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
   Zinc: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
+  Vanadium: [
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+  ],
+  Gallium: [
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Germanium: [
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+  ],
+  Arsenic: [
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Strontium: [
+    { tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Yttrium: [{ tur: 'tv', kimlik: '1396', s: 1, b: 1, etiket: 'Breaking Bad S1E1' }],
+  Palladium: [
+    { tur: 'movie', kimlik: '27205', s: 1, b: 1, etiket: 'Inception' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Zirconium: [
+    { tur: 'movie', kimlik: '27205', s: 1, b: 1, etiket: 'Inception' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Rhodium: [{ tur: 'tv', kimlik: 'Uzak Şehir', s: 1, b: 1, etiket: 'Uzak Şehir S1E1' }],
+  Rhodium2: [{ tur: 'documentary', kimlik: 'Deprem', s: 1, b: 1, etiket: 'Deprem Belgesel' }],
+  Molybdenum: [{ tur: 'tv', kimlik: '1429', s: 1, b: 1, etiket: 'Attack on Titan S1E1' }],
+  Ruthenium: [
+    { tur: 'tv', kimlik: '1429', s: 1, b: 1, etiket: 'Attack on Titan S1E1' },
+    { tur: 'tv', kimlik: '280049', s: 1, b: 1, etiket: 'Hell Mode S1E1' },
+  ],
+  Iodine: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
+  Cesium: [{ tur: 'tv', kimlik: 'Sevdiğim Sensin', s: 1, b: 1, etiket: 'Sevdiğim Sensin S1E1' }],
+  Silver: [{ tur: 'tv', kimlik: 'Akıncı', s: 1, b: 1, etiket: 'Akıncı' }],
+  Cadmium: [
+    { tur: 'tv', kimlik: '210733', s: 1, b: 1, etiket: 'Hidden Love S1E1' },
+    { tur: 'tv', kimlik: '99966', s: 1, b: 1, etiket: 'All of Us Are Dead S1E1' },
+  ],
+  Tellurium: [{ tur: 'tv', kimlik: 'Akıncı', s: 1, b: 1, etiket: 'Akıncı' }],
+  Lanthanum: [{ tur: 'tv', kimlik: '210733', s: 1, b: 1, etiket: 'Hidden Love S1E1' }],
+  Cerium: [{ tur: 'tv', kimlik: 'Ya Abim Kızarsa? (Dublaj)', s: 1, b: 1, etiket: 'Kısa Drama 2' }],
+  Praseodymium: [
+    { tur: 'tv', kimlik: '46786', s: 2, b: 3, etiket: 'Bates Motel S2E3' },
+    { tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' },
+  ],
+  Neodymium: [{ tur: 'movie', kimlik: '550', s: 1, b: 1, etiket: 'Fight Club' }],
+  Promethium: [{ tur: 'tv', kimlik: '1399', s: 1, b: 1, etiket: 'Game of Thrones S1E1' }],
 };
 
 /**
@@ -103,7 +159,7 @@ function engelTuruTespit(status, headers, bodyText, finalUrl) {
 }
 
 export function argOku(argv) {
-  const out = { only: null, jsonOut: '', mdOut: '', strict: false, writeDomains: '' };
+  const out = { only: null, jsonOut: '', mdOut: '', strict: false, writeDomains: '', includeClosed: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--only=')) {
@@ -117,6 +173,8 @@ export function argOku(argv) {
       out.writeDomains = a.slice('--write-domains='.length).trim();
     } else if (a === '--write-domains' && argv[i + 1]) {
       out.writeDomains = String(argv[++i]).trim();
+    } else if (a === '--include-closed') {
+      out.includeClosed = true;
     } else if (a === '--strict') {
       out.strict = true;
     }
@@ -281,22 +339,53 @@ async function globalAltyaziKontrol(fetchFn) {
 
 async function aynaOnerileriGetir(fetchFn) {
   const oneri = new Map();
-  try {
-    const r = await fetchFn('https://raw.githubusercontent.com/patr0nq/veriler/main/siteurl.txt', {
-      headers: { 'User-Agent': UA },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (r.ok) {
-      const txt = await r.text();
-      for (const line of txt.split('\n')) {
-        const i = line.indexOf(':');
-        if (i < 1) continue;
-        const k = line.slice(0, i).trim().toLowerCase();
-        const v = line.slice(i + 1).trim().replace(/\/+$/, '');
-        if (/^https?:\/\//i.test(v)) oneri.set(k, v);
-      }
-    }
-  } catch (_) {}
+  const ekle = (k, v) => {
+    const key = String(k || '').trim().toLowerCase();
+    const val = String(v || '').trim().replace(/\/+$/, '');
+    if (!key || !/^https?:\/\//i.test(val)) return;
+    if (!oneri.has(key)) oneri.set(key, []);
+    const arr = oneri.get(key);
+    if (!arr.includes(val)) arr.push(val);
+  };
+  await Promise.all([
+    (async () => {
+      try {
+        const r = await fetchFn('https://raw.githubusercontent.com/patr0nq/veriler/main/siteurl.txt', {
+          headers: { 'User-Agent': UA },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r.ok) {
+          const txt = await r.text();
+          for (const line of txt.split('\n')) {
+            const i = line.indexOf(':');
+            if (i < 1) continue;
+            ekle(line.slice(0, i), line.slice(i + 1));
+          }
+        }
+      } catch (_) {}
+    })(),
+    (async () => {
+      try {
+        const r = await fetchFn('https://cdn.izlelan.com/domains.json', {
+          headers: { 'User-Agent': UA, Accept: 'application/json' },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r.ok) {
+          const j = await r.json().catch(() => null);
+          if (j && typeof j === 'object') {
+            for (const [k, v] of Object.entries(j)) {
+              if (typeof v === 'string') ekle(k, v);
+              else if (v && typeof v === 'object') {
+                if (v.primary) ekle(k, v.primary);
+                if (v.url) ekle(k, v.url);
+                if (Array.isArray(v.mirrors)) v.mirrors.forEach((m) => ekle(k, m));
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    })(),
+  ]);
   return oneri;
 }
 
@@ -308,6 +397,14 @@ const SITE_ANAHTAR = {
   Calcium: 'webteizle', Scandium: 'diziyou', Titanium: 'hdfilmcehennemi2',
   Chromium: 'fullhdfilm', Manganese: 'kultfilmler', Iron: 'filmekseni',
   Cobalt: 'cizgimax', Nickel: 'anizume', Copper: 'dizibak', Zinc: 'rectv',
+  Vanadium: 'hdfilmizle2', Gallium: 'diziroom', Germanium: 'sinewix',
+  Arsenic: 'yabancidizi', Strontium: 'dizipal', Yttrium: 'dizigom',
+  Palladium: 'filmmakinesi', Zirconium: 'filmmodu', Rhodium: 'ddizi',
+  Rhodium2: 'belgeselx', Molybdenum: 'anizm', Ruthenium: 'seicode',
+  Iodine: 'jetfilmizle', Cesium: 'puhutv', Silver: 'cizgivedizi',
+  Cadmium: 'asyafanatikleri', Tellurium: 'cizgifilmlerim', Lanthanum: 'koreanturk',
+  Cerium: 'dramadizilerim', Praseodymium: 'dizikorea', Neodymium: 'sinemacc',
+  Promethium: 'dizikral', Fluorine: 'shortizle',
 };
 
 function markdownOlustur(rapor) {
@@ -349,7 +446,7 @@ function markdownOlustur(rapor) {
     satir.push('');
   }
 
-  satir.push('## 23 Sağlayıcı Tam Tablo');
+  satir.push(`## ${sonuclar.length} Sağlayıcı Tam Tablo`);
   satir.push('');
   satir.push('| # | Element | Alan Adı | Durum | Kök HTTP | Akış | Altyazı | Süre (ms) | Detay |');
   satir.push('|---:|---|---|---|---:|---:|---|---:|---|');
@@ -357,6 +454,18 @@ function markdownOlustur(rapor) {
     satir.push(`| ${idx + 1} | **${s.id}** | \`${s.alanAdi}\` | \`${s.durum}\` | ${s.kokDurum || 0} | ${s.akisAdeti} | ${s.altyaziDurum} | ${s.sureMs} | ${String(s.detay || '-').replace(/\|/g, '/')} |`);
   });
   return satir.join('\n') + '\n';
+}
+
+function xSpUret(spSeed) {
+  const n = Math.floor(Date.now() / 1000);
+  const r = Math.floor(2176782336 * Math.random()).toString(36);
+  const str = `${spSeed}|${n}|${r}`;
+  let t = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    t ^= str.charCodeAt(i);
+    t = Math.imul(t, 16777619) >>> 0;
+  }
+  return `${n}.${r}.${t.toString(16)}`;
 }
 
 async function calistir() {
@@ -370,6 +479,29 @@ async function calistir() {
     const iz = als.getStore();
     let hedef = String(adres);
     const basliklar = { 'User-Agent': UA, ...(secenekler.headers || {}) };
+    let spSeed = '';
+    for (const k of Object.keys(basliklar)) {
+      if (k.toLowerCase() === 'x-cp-sp-seed') {
+        spSeed = String(basliklar[k] || '').trim();
+        delete basliklar[k];
+      }
+    }
+    if (hedef.startsWith('/api/proxy?') || hedef.startsWith('/api/hls_proxy?')) {
+      try {
+        const u = new URL(hedef, 'http://yerel');
+        const gercek = u.searchParams.get('url');
+        const ref = u.searchParams.get('ref');
+        const ek = u.searchParams.get('headers');
+        if (gercek) hedef = gercek;
+        if (ref && !basliklar.Referer && !basliklar.referer) basliklar.Referer = ref;
+        if (ek) Object.assign(basliklar, JSON.parse(ek));
+      } catch (_) {}
+    }
+    if (spSeed) {
+      let pn = '';
+      try { pn = new URL(hedef, 'http://yerel').pathname; } catch (_) {}
+      if (pn.includes('/manifests/')) basliklar['X-Sp'] = xSpUret(spSeed);
+    }
     const es = hedef.match(/^\/api\/([a-zA-Z0-9_-]+)(\/[^?]*)?(\?.*)?$/);
     if (es && es[1] !== 'proxy' && ROTALAR[es[1]]) {
       const konf = ROTALAR[es[1]];
@@ -395,6 +527,9 @@ async function calistir() {
       }
       hedef = (adaylar[0] || konf.base) + (es[2] || '') + (es[3] || '');
     }
+    if (iz && iz.yenidenYonlendir && iz.eskiOrigin && iz.yeniOrigin && hedef.startsWith(iz.eskiOrigin)) {
+      hedef = iz.yeniOrigin + hedef.slice(iz.eskiOrigin.length);
+    }
     const yanit = await gercekFetch(hedef, { ...secenekler, headers: basliklar, redirect: 'follow' });
     if (iz && (yanit.status === 403 || yanit.status === 503)) {
       const txt = await yanit.clone().text().catch(() => '');
@@ -418,6 +553,7 @@ async function calistir() {
   const hedefler = [];
   for (const [id, kayit] of KAYIT.entries()) {
     if (args.only && !args.only.has(id.toLowerCase())) continue;
+    if (!args.only && !args.includeClosed && kayit.durum === 'kapali') continue;
     const dosyaYolu = path.join(KOK, 'src/providers/cekirdekler', kayit.dosya);
     const prev = globalThis.getStreams;
     globalThis.getStreams = undefined;
@@ -447,6 +583,8 @@ async function calistir() {
       const iz = { ustAkis403: false, ustCfEngel: false };
       let akislar = [];
       let calismaHata = '';
+      let guncelKok = kok;
+      let iyilestirilenAyna = '';
 
       if (typeof fn === 'function' && kok.engelTipi !== 'CF_ACCESS' && kok.engelTipi !== 'CF_CHALLENGE') {
         await als.run(iz, async () => {
@@ -454,7 +592,7 @@ async function calistir() {
             try {
               const yarisi = await Promise.race([
                 fn(t.kimlik, t.tur, t.s, t.b),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout-25s')), 25000)),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('timeout-35s')), 35000)),
               ]);
               if (Array.isArray(yarisi) && yarisi.length > 0) {
                 akislar = yarisi;
@@ -467,6 +605,47 @@ async function calistir() {
         });
       }
 
+      const siteAnahtar = SITE_ANAHTAR[id];
+      const disAynalar = siteAnahtar ? (aynalar.get(siteAnahtar) || []) : [];
+      const adayAynalar = [...new Set([
+        ...disAynalar,
+        ...(Array.isArray(mevcutAlanlarVeri?.domains?.[id]?.mirrors) ? mevcutAlanlarVeri.domains[id].mirrors : []),
+        ...alanAdaylari(id),
+      ])].map((u) => originCikar(u)).filter((u) => u && u !== originCikar(alanAdi));
+
+      // Birincil alan akış üretemediyse (ölü/şema/CF) canlı aynaları gerçekten akış üretenle doğrula
+      if (akislar.length === 0 && typeof fn === 'function' && adayAynalar.length > 0) {
+        const eskiOrigin = originCikar(alanAdi);
+        for (const aday of adayAynalar.slice(0, 4)) {
+          const adayKok = await kokKontrol(aday, gercekFetch, id);
+          if (adayKok.kokDurum < 200 || adayKok.kokDurum >= 400 || adayKok.engelTipi) continue;
+          const adayIz = { ustAkis403: false, ustCfEngel: false, yenidenYonlendir: true, eskiOrigin, yeniOrigin: aday };
+          let adayAkis = [];
+          await als.run(adayIz, async () => {
+            for (const t of testler.slice(0, 1)) {
+              try {
+                const yarisi = await Promise.race([
+                  fn(t.kimlik, t.tur, t.s, t.b),
+                  new Promise((_, rej) => setTimeout(() => rej(new Error('timeout-25s')), 20000)),
+                ]);
+                if (Array.isArray(yarisi) && yarisi.length > 0) {
+                  adayAkis = yarisi;
+                  break;
+                }
+              } catch (_) {}
+            }
+          });
+          if (adayAkis.length > 0) {
+            akislar = adayAkis;
+            guncelKok = adayKok;
+            iz.ustAkis403 = adayIz.ustAkis403;
+            iz.ustCfEngel = adayIz.ustCfEngel;
+            iyilestirilenAyna = aday;
+            break;
+          }
+        }
+      }
+
       let altyaziDurum = '-';
       let altyaziHata = false;
       const ilkSub = akislar.find((a) => Array.isArray(a?.subtitles) && a.subtitles.length > 0);
@@ -477,35 +656,35 @@ async function calistir() {
       }
 
       const durum = durumSiniflandir({
-        kokDurum: kok.kokDurum,
+        kokDurum: guncelKok.kokDurum,
         akisAdeti: akislar.length,
-        kokEngelTipi: kok.engelTipi,
+        kokEngelTipi: guncelKok.engelTipi,
         ustAkis403: iz.ustAkis403,
         ustCfEngel: iz.ustCfEngel,
         altyaziHata,
       });
 
       const detayParcalar = [];
-      if (kok.hata) detayParcalar.push(kok.hata);
-      if (kok.sonUrl && alanAdi && !kok.sonUrl.startsWith(alanAdi)) {
-        try { detayParcalar.push(`yönlendirme: ${new URL(kok.sonUrl).origin}`); } catch (_) { detayParcalar.push(`yönlendirme: ${kok.sonUrl.slice(0, 80)}`); }
+      if (guncelKok.hata) detayParcalar.push(guncelKok.hata);
+      if (iyilestirilenAyna) detayParcalar.push(`ayna-iyileşti: ${iyilestirilenAyna}`);
+      else if (guncelKok.sonUrl && alanAdi && !guncelKok.sonUrl.startsWith(alanAdi)) {
+        try { detayParcalar.push(`yönlendirme: ${new URL(guncelKok.sonUrl).origin}`); } catch (_) { detayParcalar.push(`yönlendirme: ${guncelKok.sonUrl.slice(0, 80)}`); }
       }
       if (calismaHata) detayParcalar.push(calismaHata);
       if (durum === 'SCHEMA_DRIFT') detayParcalar.push('Kök site 200 ama 0 akış (şema/API değişmiş olabilir)');
       if (durum === 'UPSTREAM_403') detayParcalar.push('Upstream 403 hotlink/origin reddi');
-      if (altyaziHata) detayParcalar.push(`Altyazı: ${altyaziDurum}`);
+      if (altyaziHata) detayParcalar.push(`Altyazı: ${altyaziHata ? altyaziDurum : ''}`);
 
-      const siteAnahtar = SITE_ANAHTAR[id];
-      const aynaOnerisi = siteAnahtar ? (aynalar.get(siteAnahtar) || '') : '';
+      const aynaOnerisi = iyilestirilenAyna || disAynalar[0] || '';
 
       sonuclar[idx] = {
         id,
         dosya: kayit.dosya,
         alanAdi,
-        sonUrl: kok.sonUrl,
-        kokEngelTipi: kok.engelTipi,
+        sonUrl: guncelKok.sonUrl,
+        kokEngelTipi: guncelKok.engelTipi,
         durum,
-        kokDurum: kok.kokDurum,
+        kokDurum: guncelKok.kokDurum,
         akisAdeti: akislar.length,
         altyaziDurum,
         sureMs: Date.now() - t0,

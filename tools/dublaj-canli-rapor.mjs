@@ -62,19 +62,24 @@ function akisBasliklariniHazirla(hamBasliklar, hedefUrl) {
   }
   let pathname = '';
   try { pathname = new URL(hedefUrl).pathname; } catch (_) {}
-  if (spSeed && pathname.includes('/manifests/')) {
+  if (spSeed && (pathname.includes('/manifests/') || pathname.includes('manifest.php'))) {
     out['X-Sp'] = xSpUret(spSeed);
   }
   return out;
 }
 
 async function guvenliFetch(url, secenekler = {}, ms = 10000) {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), ms);
-  try {
-    return await fetch(url, { ...secenekler, signal: ac.signal, redirect: 'follow' });
-  } finally {
-    clearTimeout(timer);
+  for (let i = 0; i < 2; i++) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms);
+    try {
+      return await fetch(url, { ...secenekler, signal: ac.signal, redirect: 'follow' });
+    } catch (e) {
+      if (i === 1) throw e;
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

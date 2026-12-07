@@ -2,7 +2,7 @@
    (TRAKT_CLIENT_SECRET) tutulur. Öncesi: sır önyüz bundle'ına gömülüydü.
    Trakt'in 400/404/409/410/429 durum kodları AYNEN geçirilir — istemcideki
    pollDeviceToken bekle/kalan mantığı bu kodlara bakar. */
-export async function traktTokenKopru(req, res, body) {
+export async function traktTokenKopru(req, res, body, env = null) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   if (req.method === 'OPTIONS') { res.statusCode = 200; res.end(); return; }
@@ -14,8 +14,14 @@ export async function traktTokenKopru(req, res, body) {
   }
 
   const bodyObj = (body && typeof body === 'object') ? body : {};
-  const secret = String(process.env.TRAKT_CLIENT_SECRET || '').trim();
-  const clientId = String(bodyObj.client_id || process.env.TRAKT_CLIENT_ID || '').trim();
+  const procEnv = typeof process !== 'undefined' && process.env ? process.env : {};
+  const cfEnv = (env && typeof env === 'object') ? env : (req?.env && typeof req.env === 'object' ? req.env : {});
+  const secret = String(
+    cfEnv.TRAKT_CLIENT_SECRET || procEnv.TRAKT_CLIENT_SECRET || bodyObj.client_secret || ''
+  ).trim();
+  const clientId = String(
+    bodyObj.client_id || cfEnv.TRAKT_CLIENT_ID || procEnv.TRAKT_CLIENT_ID || ''
+  ).trim();
   if (!secret) {
     res.statusCode = 503;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -48,7 +54,13 @@ export async function traktTokenKopru(req, res, body) {
   try {
     const upstream = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'CinePulse/2.5.2 (+https://cinepulse.cinepulse.workers.dev)',
+        'trakt-api-version': '2',
+        'trakt-api-key': clientId,
+      },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(10000)
     });

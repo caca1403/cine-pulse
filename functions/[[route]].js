@@ -116,10 +116,10 @@ export async function onRequest(context) {
   const effRequest = effUrl === url ? request : new Request(effUrl.toString(), request);
 
   const file = NODE_FILES[url.pathname];
-  if (file) return runNodeHandler(file, request);
+  if (file) return runNodeHandler(file, request, context.env);
 
   const edge = EDGE_FILES[url.pathname];
   if (edge) return withSecurity(await edge(effRequest, { env: context.env || {}, waitUntil: context.waitUntil }));
 
-  return runNodeHandler(cfall, effRequest);
+  return runNodeHandler(cfall, effRequest, context.env);
 }

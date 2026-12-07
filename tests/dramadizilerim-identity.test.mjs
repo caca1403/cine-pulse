@@ -60,11 +60,11 @@ test('extractCaptionTracks: dolu ise mutlak + kit sözleşmesi', () => {
     window._captionLabel = "Türkçe";
     window._captionLang = "tr";`);
   assert.equal(subs.length, 1);
-  assert.equal(subs[0].src, 'https://dramadizilerim.com/uploads/sub/lulu-tr.vtt');
+  assert.equal(subs[0].src, 'https://dramadizilerim1.com/uploads/sub/lulu-tr.vtt');
   assert.equal(subs[0].url, subs[0].src);
   assert.equal(subs[0].label, 'Türkçe');
   assert.equal(subs[0].language, 'tr');
-  assert.equal(subs[0].headers.Referer, 'https://dramadizilerim.com/');
+  assert.equal(subs[0].headers.Referer, 'https://dramadizilerim1.com/');
 });
 
 test('looksLikeCaption: yalnız WebVTT/SRT geçer; HTML/XML/red', () => {
@@ -77,7 +77,7 @@ test('looksLikeCaption: yalnız WebVTT/SRT geçer; HTML/XML/red', () => {
 
 // ── Uçtan uca kapı (mock fetch ile A/B) ─────────────────────────────────────
 const card = (slug, title) =>
-  `<a href="https://dramadizilerim.com/dizi/${slug}"><img src="/p.jpg" alt="${title}"></a>`;
+  `<a href="https://dramadizilerim1.com/dizi/${slug}"><img src="/p.jpg" alt="${title}"></a>`;
 const searchHtml = cards => `<body>${cards.map(c => card(c[0], c[1])).join('')}</body>`;
 const watchHtml = title =>
   `<html><head><title>${title} 1. Bölüm Full HD İzle | Drama Dizilerim</title></head>
@@ -93,8 +93,8 @@ function mockSite({ watchPages = {}, captions = {} }) {
   globalThis.fetch = async (input, init = {}) => {
     const url = String(input);
     requests.push(url);
-    const path = url.replace('https://dramadizilerim.com', '');
-    if (path.startsWith('/search?q=')) {
+    const path = url.replace(/^https:\/\/dramadizilerim1?\.com/, '');
+    if (path.startsWith('/search?q=') || path.startsWith('/diziler?q=')) {
       const q = decodeURIComponent(path.split('q=')[1] || '').toLowerCase();
       if (q.includes('kral')) {
         return new Response(searchHtml([
@@ -188,7 +188,7 @@ test('altyazı: gerçek VTT dönen uç eklenir; HTML dönen uç listelenmez', as
     });
     assert.equal(streams.length, 1);
     assert.equal(streams[0].subtitles.length, 1);
-    assert.equal(streams[0].subtitles[0].src, 'https://dramadizilerim.com/uploads/sub/lulu-tr.vtt');
+    assert.equal(streams[0].subtitles[0].src, 'https://dramadizilerim1.com/uploads/sub/lulu-tr.vtt');
     assert.equal(streams[0].subtitles[0].label, 'Türkçe');
   } finally { m.restore(); }
 

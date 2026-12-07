@@ -29,6 +29,7 @@ import {
   kaliteEtiket,
   ilki,
   rplayerPaketiCoz,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
@@ -180,7 +181,7 @@ async function hlsDogrula(url, referer) {
     .map((s) => (s.match(/NAME="([^"]+)"/i) || s.match(/LANGUAGE="([^"]+)"/i) || [])[1])
     .filter(Boolean);
   const trSes = sesSatirlari.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk|turkish)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   return { kalite, diller: [...new Set(diller)], trSes, sesSayisi: sesSatirlari.length };
 }

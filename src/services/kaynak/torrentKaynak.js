@@ -4,16 +4,15 @@
    API key'siz, sunucusuz public torrent kaynakları:
      1) Film: YTS API (yts.mx/api/v2/list_movies.json)
      2) Dizi: EZTV API (eztv.re/api/get-torrents)
-     3) Genel Yedek: apibay (apibay.org/q.php)
+     3) Stremio Torrentio: torrentio.strem.fun/stream/...
+     4) Genel & TR/Dual Yedek: apibay (apibay.org/q.php)
 
-   Dönen her öğe CinePulse'ın `subtitled` (Orijinal + Altyazı) havuzuna
-   uyumludur. Ağ yoksa/engelliyse hatalar yutulur ve sessizce `[]` döner.
+   Türkçe dublaj işaretli torrentler `category: 'dubbed'`, `dilDurumu: 'dublaj'`,
+   `trSes: true` ile işaretlenir ve sıralamada öne çıkar.
+   Ağ yoksa/engelliyse hatalar yutulur ve sessizce `[]` döner.
    ========================================================================== */
 
-import { apiUrl } from '../altyapi/apiOrigin.js';
-
 const VARSAYILAN_TIMEOUT_MS = 6000;
-const YTS_AYNALARI = ['https://yts.lt', 'https://yts.mx'];
 
 export const PUBLIC_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
@@ -25,6 +24,33 @@ export const PUBLIC_TRACKERS = [
   'udp://exodus.desync.com:6969/announce',
   'udp://open.demonii.com:1337/announce',
 ];
+
+const SUBTITLE_FLAG_RX = /(?:^|[^a-z0-9çğıöşü])(?:sub|subs|subbed|subtitles?|trsub|subtr|tursub|engsub|multisub|multisubs|altyaz[ıi](?:l[ıi]|s[ıi])?|alt[\s._-]*yaz[ıi](?:l[ıi]|s[ıi])?)(?=$|[^a-z0-9çğıöşü])/i;
+const COUNTRY_FLAG_RX = /(?:\uD83C[\uDDE6-\uDDFF]){2}/g;
+const EXPLICIT_TR_DUB_RX = /(?:^|[^a-z0-9çğıöşü])(?:tr|tur|turkish|t[uü]rk[cç]e)[\s._-]*(?:dublaj|dubbed|dub|audio|ses(?:lendirme)?)(?=$|[^a-z0-9çğıöşü])/i;
+const TR_GROUP_RX = /(?:^|[^a-z0-9çğıöşü])turg(?=$|[^a-z0-9çğıöşü])/i;
+const TR_PAIR_OR_DUAL_RX = /(?:^|[^a-z0-9çğıöşü])(?:(?:tr|tur)[\s._+-]+(?:en|eng)|(?:en|eng)[\s._+-]+(?:tr|tur)|(?:(?:dual|multi)(?:[\s._-]*audio)?|cift[\s._-]*ses|çift[\s._-]*ses)[\s._-]+(?:tr|tur|turkish|t[uü]rk[cç]e)|(?:tr|tur|turkish|t[uü]rk[cç]e)[\s._-]+(?:(?:dual|multi)(?:[\s._-]*audio)?|cift[\s._-]*ses|çift[\s._-]*ses))(?=$|[^a-z0-9çğıöşü])/i;
+const DUAL_MULTI_RX = /\b(?:dual[\s._-]*audio|dual|multi[\s._-]*audio|multi|çift[\s._-]*ses|cift[\s._-]*ses)\b/i;
+
+export function torrentDilPuanla(metin = '') {
+  const s = String(metin || '');
+  const isDual = DUAL_MULTI_RX.test(s);
+  const hasSubtitleFlag = SUBTITLE_FLAG_RX.test(s);
+  const flagCount = (s.match(COUNTRY_FLAG_RX) || []).length;
+  const hasMultiCountryFlags = flagCount >= 2;
+  const hasTrDubIndicator =
+    EXPLICIT_TR_DUB_RX.test(s) ||
+    TR_GROUP_RX.test(s) ||
+    TR_PAIR_OR_DUAL_RX.test(s);
+  const isTrDub = !hasSubtitleFlag && !hasMultiCountryFlags && hasTrDubIndicator;
+  if (isTrDub) {
+    return { isTrDub: true, isDual, oncelikPuani: 10000 };
+  }
+  if (isDual) {
+    return { isTrDub: false, isDual: true, oncelikPuani: 5 };
+  }
+  return { isTrDub: false, isDual: false, oncelikPuani: 0 };
+}
 
 function imdbNormalize(deger) {
   const m = String(deger || '').match(/tt\d{5,9}/i);
@@ -48,6 +74,19 @@ function bilesikSinyal(signal, timeoutMs = VARSAYILAN_TIMEOUT_MS) {
   return ctrl.signal;
 }
 
+export function boyutBaytaCevir(metin = '') {
+  const m = String(metin || '').match(/([\d.]+)\s*(tb|gb|mb|kb|b)/i);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const u = m[2].toUpperCase();
+  if (u === 'TB') return n * 1024 ** 4;
+  if (u === 'GB') return n * 1024 ** 3;
+  if (u === 'MB') return n * 1024 ** 2;
+  if (u === 'KB') return n * 1024;
+  return n;
+}
+
 export function boyutFormatla(bytes) {
   const n = Number(bytes);
   if (!Number.isFinite(n) || n <= 0) return '';
@@ -65,16 +104,13 @@ export function kaliteCikar(metin = '') {
   return 'HD';
 }
 
-export function magnetOlustur(hash, ad = '') {
+export function magnetOlustur(hash, ad = '', fileIdx = null) {
   const temizHash = String(hash || '').trim().toUpperCase();
   if (!/^[A-F0-9]{32,40}$/.test(temizHash)) return '';
-  const params = new URLSearchParams();
-  params.set('xt', `urn:btih:${temizHash}`);
-  if (ad) params.set('dn', String(ad).trim());
   const trParcalari = PUBLIC_TRACKERS.map(tr => `tr=${encodeURIComponent(tr)}`).join('&');
-  // URLSearchParams `urn:btih:` iki noktasını kodlar; magnet protokolünde ham bırakmak daha uyumludur.
   const dn = ad ? `&dn=${encodeURIComponent(String(ad).trim())}` : '';
-  return `magnet:?xt=urn:btih:${temizHash}${dn}&${trParcalari}`;
+  const fi = Number.isInteger(fileIdx) && fileIdx >= 0 ? `&fi=${fileIdx}` : '';
+  return `magnet:?xt=urn:btih:${temizHash}${dn}${fi}&${trParcalari}`;
 }
 
 function magnettenHashAl(magnetUrl) {
@@ -82,20 +118,30 @@ function magnettenHashAl(magnetUrl) {
   return m ? m[1].toUpperCase() : '';
 }
 
-function torrentOgesi({ id, kaynakEtiketi, quality, magnet, seeds, size }) {
+function torrentOgesi({ id, kaynakEtiketi, quality, magnet, seeds, size, hamMetin = '', sizeBytes = 0 }) {
+  const dil = torrentDilPuanla(hamMetin);
+  const dilEtiketi = dil.isTrDub ? 'TR Dublaj' : (dil.isDual ? 'Dual/Multi' : '');
+  const numericSeeds = Number(seeds) || 0;
+  // 0-1 peer kaynakları takılmaya meyilli olduğu için yüksek seed'li kaynakların arkasına alınır
+  const seedMod = numericSeeds <= 1 ? -4950 : 0;
+  // 12 GB+ dev 4K REMUX dosyaları yerine akıcı 1080p/720p kaynaklar tercih edilir
+  const devRemuxCeza = sizeBytes >= 12 * 1024 ** 3 ? -200 : 0;
   return {
     id,
-    name: [kaynakEtiketi, quality, size, `${seeds} seed`].filter(Boolean).join(' · '),
-    displayName: `${kaynakEtiketi} ${quality}${seeds ? ` (${seeds} seed)` : ''}`,
+    name: [kaynakEtiketi, dilEtiketi, quality, size, `${numericSeeds} seed`].filter(Boolean).join(' · '),
+    displayName: `${kaynakEtiketi}${dilEtiketi ? ` ${dilEtiketi}` : ''} ${quality}${numericSeeds ? ` (${numericSeeds} seed)` : ''}`,
     url: magnet,
     streamUrl: magnet,
     quality: quality || 'HD',
-    category: 'subtitled',
+    category: dil.isTrDub ? 'dubbed' : 'subtitled',
     isTorrent: true,
-    seeds: Number(seeds) || 0,
+    ...(dil.isTrDub ? { trSes: true } : {}),
+    ...(dil.isDual ? { isDual: true } : {}),
+    _oncelikPuani: dil.oncelikPuani + seedMod + devRemuxCeza,
+    seeds: numericSeeds,
     size: size || '',
     source: 'torrent',
-    dilDurumu: 'orijinal',
+    dilDurumu: dil.isTrDub ? 'dublaj' : 'orijinal',
     oncedenDogrulandi: true,
   };
 }
@@ -108,7 +154,7 @@ function bolumEslesirMi(baslik, season, episode) {
   return rx.test(String(baslik || ''));
 }
 
-async function guvenliJsonTek(url, { fetchFn, signal, timeoutMs }) {
+async function guvenliJson(url, { fetchFn, signal, timeoutMs }) {
   try {
     const res = await fetchFn(url, {
       signal: bilesikSinyal(signal, timeoutMs),
@@ -121,33 +167,20 @@ async function guvenliJsonTek(url, { fetchFn, signal, timeoutMs }) {
   }
 }
 
-async function guvenliJson(url, { fetchFn, signal, timeoutMs, proxyKullan = false }) {
-  if (proxyKullan) {
-    try {
-      const proxied = apiUrl(`/api/proxy?url=${encodeURIComponent(url)}`);
-      const veri = await guvenliJsonTek(proxied, { fetchFn, signal, timeoutMs });
-      if (veri) return veri;
-    } catch (_) { /* doğrudan fetch yedeğine düş */ }
-  }
-  return guvenliJsonTek(url, { fetchFn, signal, timeoutMs });
-}
-
 /* ── 1. YTS (Film) ──────────────────────────────────────────────────────── */
-async function ytsKaynaklari({ imdbId, title, fetchFn, signal, timeoutMs, proxyKullan }) {
+async function ytsKaynaklari({ imdbId, title, fetchFn, signal, timeoutMs }) {
   const sorgu = imdbId || String(title || '').trim();
   if (!sorgu) return [];
-  let filmler = null;
-  for (const taban of YTS_AYNALARI) {
-    const url = `${taban}/api/v2/list_movies.json?query_term=${encodeURIComponent(sorgu)}`;
-    const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs, proxyKullan });
-    if (Array.isArray(veri?.data?.movies) && veri.data.movies.length) {
-      filmler = veri.data.movies;
-      break;
-    }
+  let veri = null;
+  for (const kok of ['https://yts.lt', 'https://yts.mx']) {
+    const url = `${kok}/api/v2/list_movies.json?query_term=${encodeURIComponent(sorgu)}`;
+    veri = await guvenliJson(url, { fetchFn, signal, timeoutMs });
+    if (Array.isArray(veri?.data?.movies) && veri.data.movies.length) break;
   }
+  const filmler = veri?.data?.movies;
   if (!Array.isArray(filmler) || !filmler.length) return [];
 
-  const film = (imdbId ? filmler.find(m => String(m?.imdb_code || '').toLowerCase() === imdbId) : null) || filmler[0];
+  const film = (imdbId && filmler.find(m => String(m?.imdb_code || '').toLowerCase() === imdbId)) || filmler[0];
   const torrentler = Array.isArray(film?.torrents) ? film.torrents : [];
   const izinliKaliteler = new Set(['720p', '1080p', '2160p']);
   const oncelik = { '2160p': 3, '1080p': 2, '720p': 1 };
@@ -162,7 +195,7 @@ async function ytsKaynaklari({ imdbId, title, fetchFn, signal, timeoutMs, proxyK
     const q = String(t.quality).toLowerCase();
     if (gorulenKalite.has(q)) continue;
     gorulenKalite.add(q);
-    const ad = `${film.title || imdbId} (${q})`;
+    const ad = `${film.title || sorgu} (${q})`;
     const magnet = magnetOlustur(t.hash, ad);
     if (!magnet) continue;
     cikti.push(torrentOgesi({
@@ -172,18 +205,20 @@ async function ytsKaynaklari({ imdbId, title, fetchFn, signal, timeoutMs, proxyK
       magnet,
       seeds: Number(t.seeds || 0),
       size: t.size || boyutFormatla(t.size_bytes),
+      sizeBytes: Number(t.size_bytes) || boyutBaytaCevir(t.size),
+      hamMetin: `${film.title || ''} ${film.language || ''}`,
     }));
   }
   return cikti;
 }
 
 /* ── 2. EZTV (Dizi) ─────────────────────────────────────────────────────── */
-async function eztvKaynaklari({ imdbId, season, episode, fetchFn, signal, timeoutMs, proxyKullan }) {
+async function eztvKaynaklari({ imdbId, season, episode, fetchFn, signal, timeoutMs }) {
   if (!imdbId) return [];
   const sayisalId = imdbId.replace(/^tt/i, '');
   if (!/^\d+$/.test(sayisalId)) return [];
   const url = `https://eztv.re/api/get-torrents?imdb_id=${encodeURIComponent(sayisalId)}`;
-  const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs, proxyKullan });
+  const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs });
   const torrentler = Array.isArray(veri?.torrents) ? veri.torrents : [];
   if (!torrentler.length) return [];
 
@@ -217,25 +252,64 @@ async function eztvKaynaklari({ imdbId, season, episode, fetchFn, signal, timeou
       magnet,
       seeds: Number(t.seeds || 0),
       size: boyutFormatla(t.size_bytes),
+      sizeBytes: Number(t.size_bytes) || 0,
+      hamMetin: `${t.title || ''} ${t.filename || ''}`,
     });
   });
 }
 
-/* ── 3. apibay (Genel Yedek) ────────────────────────────────────────────── */
-async function apibayKaynaklari({ type, imdbId, title, season, episode, fetchFn, signal, timeoutMs, proxyKullan }) {
+/* ── 3. Stremio Torrentio ───────────────────────────────────────────────── */
+async function torrentioKaynaklari({ type, imdbId, season, episode, fetchFn, signal, timeoutMs }) {
+  if (!imdbId) return [];
   const isTv = String(type) === 'tv' || String(type) === 'series';
   const s = Number(season) || 0;
   const e = Number(episode) || 0;
-  const pad2 = n => String(n).padStart(2, '0');
-  const sorgu = imdbId
-    || (title ? (isTv && s > 0 && e > 0 ? `${title} S${pad2(s)}E${pad2(e)}` : String(title).trim()) : '');
-  if (!sorgu) return [];
+  const idPart = isTv && s > 0 && e > 0 ? `${imdbId}:${s}:${e}` : imdbId;
+  const url = `https://torrentio.strem.fun/stream/${isTv ? 'series' : 'movie'}/${encodeURIComponent(idPart)}.json`;
+  const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs });
+  const akislar = Array.isArray(veri?.streams) ? veri.streams : [];
+  if (!akislar.length) return [];
 
+  const adaylar = [];
+  for (const st of akislar) {
+    if (!st || !st.infoHash) continue;
+    const metin = `${st.name || ''} ${st.title || ''}`;
+    const seedMatch = String(st.title || '').match(/👤\s*(\d+)/);
+    const seeds = seedMatch ? Number(seedMatch[1]) : 1;
+    if (seeds <= 0) continue;
+    const sizeMatch = String(st.title || '').match(/💾\s*([\d.]+\s*[KMGT]?B)/i);
+    const size = sizeMatch ? sizeMatch[1] : '';
+    const quality = kaliteCikar(metin);
+    const magnet = magnetOlustur(st.infoHash, st.title ? String(st.title).split('\n')[0] : imdbId, st.fileIdx);
+    if (!magnet) continue;
+    adaylar.push(torrentOgesi({
+      id: `torrent_torrentio_${String(st.infoHash).slice(0, 8).toLowerCase()}_${quality}`,
+      kaynakEtiketi: 'Torrentio',
+      quality,
+      magnet,
+      seeds,
+      size,
+      sizeBytes: boyutBaytaCevir(size),
+      hamMetin: metin,
+    }));
+  }
+
+  return adaylar
+    .sort((a, b) => (b._oncelikPuani - a._oncelikPuani) || (b.seeds - a.seeds))
+    .slice(0, 8);
+}
+
+/* ── 4. apibay (Genel + Hedefli TR/Dual Sorgular) ───────────────────────── */
+async function apibayTekSorgu(sorgu, { isTv, season, episode, fetchFn, signal, timeoutMs }) {
+  if (!sorgu) return [];
   const url = `https://apibay.org/q.php?q=${encodeURIComponent(sorgu)}`;
-  const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs, proxyKullan });
+  const veri = await guvenliJson(url, { fetchFn, signal, timeoutMs });
   if (!Array.isArray(veri) || !veri.length) return [];
 
-  const gecerli = veri
+  const s = Number(season) || 0;
+  const e = Number(episode) || 0;
+
+  return veri
     .filter((t) => {
       if (!t || !t.info_hash) return false;
       if (/^0+$/.test(String(t.info_hash))) return false;
@@ -243,21 +317,51 @@ async function apibayKaynaklari({ type, imdbId, title, season, episode, fetchFn,
       if (isTv && s > 0 && e > 0 && !bolumEslesirMi(t.name, s, e)) return false;
       return true;
     })
-    .sort((a, b) => Number(b.seeders || 0) - Number(a.seeders || 0))
-    .slice(0, 3);
+    .map((t) => {
+      const magnet = magnetOlustur(t.info_hash, t.name);
+      const quality = kaliteCikar(t.name);
+      return torrentOgesi({
+        id: `torrent_apibay_${String(t.info_hash).slice(0, 8).toLowerCase()}_${quality}`,
+        kaynakEtiketi: 'Torrent',
+        quality,
+        magnet,
+        seeds: Number(t.seeders || 0),
+        size: boyutFormatla(t.size),
+        sizeBytes: Number(t.size) || 0,
+        hamMetin: t.name || '',
+      });
+    })
+    .filter(x => Boolean(x.url));
+}
 
-  return gecerli.map((t) => {
-    const magnet = magnetOlustur(t.info_hash, t.name);
-    const quality = kaliteCikar(t.name);
-    return torrentOgesi({
-      id: `torrent_apibay_${String(t.info_hash).slice(0, 8).toLowerCase()}_${quality}`,
-      kaynakEtiketi: 'Torrent',
-      quality,
-      magnet,
-      seeds: Number(t.seeders || 0),
-      size: boyutFormatla(t.size),
-    });
-  }).filter(x => Boolean(x.url));
+async function apibayKaynaklari({ type, imdbId, title, season, episode, fetchFn, signal, timeoutMs }) {
+  const isTv = String(type) === 'tv' || String(type) === 'series';
+  const s = Number(season) || 0;
+  const e = Number(episode) || 0;
+  const pad2 = n => String(n).padStart(2, '0');
+  const temizBaslik = String(title || '').trim();
+  const bolumEki = isTv && s > 0 && e > 0 ? ` S${pad2(s)}E${pad2(e)}` : '';
+
+  const sorgular = [];
+  if (imdbId) sorgular.push(imdbId);
+  else if (temizBaslik) sorgular.push(`${temizBaslik}${bolumEki}`);
+
+  if (temizBaslik) {
+    sorgular.push(`${temizBaslik}${bolumEki} Turkish`);
+    sorgular.push(`${temizBaslik}${bolumEki} Dual`);
+    sorgular.push(`${temizBaslik}${bolumEki} TR`);
+  }
+
+  const tekilSorgular = [...new Set(sorgular.filter(Boolean))];
+  if (!tekilSorgular.length) return [];
+
+  const sonuclar = await Promise.allSettled(
+    tekilSorgular.map(q => apibayTekSorgu(q, { isTv, season, episode, fetchFn, signal, timeoutMs }))
+  );
+  const hepsi = sonuclar.flatMap(r => (r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []));
+  return hepsi
+    .sort((a, b) => (b._oncelikPuani - a._oncelikPuani) || (b.seeds - a.seeds))
+    .slice(0, 6);
 }
 
 /* ── Ana Dışa Aktarım ───────────────────────────────────────────────────── */
@@ -276,29 +380,37 @@ export async function torrentKaynaklariBul({
   if (!imdb && !title) return [];
 
   const timeoutMs = VARSAYILAN_TIMEOUT_MS;
-  const proxyKullan = typeof window !== 'undefined' && fetchFn === globalThis.fetch;
 
   try {
     const birincilPromise = isTv
-      ? eztvKaynaklari({ imdbId: imdb, season, episode, fetchFn, signal, timeoutMs, proxyKullan })
-      : ytsKaynaklari({ imdbId: imdb, title, fetchFn, signal, timeoutMs, proxyKullan });
+      ? eztvKaynaklari({ imdbId: imdb, season, episode, fetchFn, signal, timeoutMs })
+      : ytsKaynaklari({ imdbId: imdb, title, fetchFn, signal, timeoutMs });
 
-    const yedekPromise = apibayKaynaklari({ type, imdbId: imdb, title, season, episode, fetchFn, signal, timeoutMs, proxyKullan });
+    const torrentioPromise = torrentioKaynaklari({ type, imdbId: imdb, season, episode, fetchFn, signal, timeoutMs });
+    const yedekPromise = apibayKaynaklari({ type, imdbId: imdb, title, season, episode, fetchFn, signal, timeoutMs });
 
-    const [birincilSonuc, yedekSonuc] = await Promise.allSettled([birincilPromise, yedekPromise]);
+    const [birincilSonuc, torrentioSonuc, yedekSonuc] = await Promise.allSettled([
+      birincilPromise,
+      torrentioPromise,
+      yedekPromise,
+    ]);
+
     const birincil = birincilSonuc.status === 'fulfilled' && Array.isArray(birincilSonuc.value) ? birincilSonuc.value : [];
+    const torrentio = torrentioSonuc.status === 'fulfilled' && Array.isArray(torrentioSonuc.value) ? torrentioSonuc.value : [];
     const yedek = yedekSonuc.status === 'fulfilled' && Array.isArray(yedekSonuc.value) ? yedekSonuc.value : [];
 
     const gorulenHash = new Set();
     const cikti = [];
-    for (const oge of [...birincil, ...yedek]) {
+    for (const oge of [...birincil, ...torrentio, ...yedek]) {
       const h = magnettenHashAl(oge?.url);
       if (h && gorulenHash.has(h)) continue;
       if (h) gorulenHash.add(h);
       cikti.push(oge);
     }
 
-    return cikti.sort((a, b) => (b.seeds || 0) - (a.seeds || 0));
+    cikti.sort((a, b) => (((b._oncelikPuani || 0) + (b.seeds || 0)) - ((a._oncelikPuani || 0) + (a.seeds || 0))) || ((b.seeds || 0) - (a.seeds || 0)));
+
+    return cikti.map(({ _oncelikPuani, ...temiz }) => temiz);
   } catch (_) {
     return [];
   }

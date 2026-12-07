@@ -6,13 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-test('Desktop short-drama playback is visibly locked while details remain accessible', () => {
+test('Desktop short-drama playback is unlocked and metadata versions stay aligned', () => {
   const dramaView = fs.readFileSync(path.join(repoRoot, 'src/views/DramaView.js'), 'utf8');
-  assert.ok(dramaView.includes('const desktopPlaybackUnavailable = isDesktopApp();'));
-  assert.ok(dramaView.includes('Masaüstünde kısa dizi oynatma kullanılamıyor.'));
-  assert.match(dramaView, /kd-desktop-playback-notice" role="alert"/);
-  assert.match(dramaView, /data-card-action="watch" \$\{desktopPlaybackUnavailable \? 'disabled' : ''\}/);
-  assert.match(dramaView, /class="kd-detail-episode"[^`]*\$\{desktopPlaybackUnavailable \? 'disabled aria-label=/);
+  assert.ok(dramaView.includes('const desktopPlaybackUnavailable = false;'));
+  assert.doesNotMatch(dramaView, /const desktopPlaybackUnavailable = isDesktopApp\(\);/);
   const detailAction = dramaView.match(/<button class="kd-card-action kd-card-action-detail"[\s\S]*?<\/button>/)?.[0];
   assert.ok(detailAction);
   assert.ok(!detailAction.includes('desktopPlaybackUnavailable'));

@@ -644,7 +644,7 @@ test('providerAggregator: kademeli akış korunuyor (kısa dizi + kahraman aynı
   assert.match(kaynak, /kahramanTaramasi = kaynakTara\(/, 'kahraman taraması saklanır');
   assert.match(kaynak, /await Promise\.allSettled\(\[/, 'kısa dizi hatları paralel kalır');
   const cagri = kaynak.match(/kisaDizi && fetch\w+\(/g) || [];
-  assert.equal(cagri.length, 4, 'dört kısa dizi çağrısı korunur');
+  assert.equal(cagri.length, 8, 'sekiz kısa dizi çağrısı korunur');
 });
 
 /* BAŞLIKLA AÇILAN ÇIPLAK SATIR WEB'DE PROXY'YE SARILIR (2026-11-17).

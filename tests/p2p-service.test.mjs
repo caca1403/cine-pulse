@@ -205,6 +205,22 @@ test('poll: ağ hataları aralıktan sonra timeout ile biter', async () => {
   assert.equal(s.state, 'timeout');
 });
 
+test('poll: 0-1 peer kalıcılığında stallTimeoutMs dolunca timeout ve takılma mesajı döner', async () => {
+  const impl = fakeFetch([
+    { ready: false, starting: true, peers: 1, progress: '0.0%' },
+    { ready: false, starting: true, peers: 1, progress: '0.0%' },
+    { ready: false, starting: true, peers: 1, progress: '0.0%' },
+  ]);
+  const s = await pollTorrentStatus(HEX, {
+    fetchImpl: impl,
+    intervalMs: 15,
+    timeoutMs: 2000,
+    stallTimeoutMs: 40,
+  });
+  assert.equal(s.state, 'timeout');
+  assert.match(s.message, /takılması|eş/i);
+});
+
 // ---------- onay + erişilebilirlik ----------
 
 test('onay kaydı: varsayılan yok, yazılınca okunur', () => {

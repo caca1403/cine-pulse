@@ -97,16 +97,18 @@ export function tsSesDilleri(baytlar) {
     if (p >= i + 188) continue;
     const bit = (o) => (o + 1 < b.length) ? ((b[o] << 8) | b[o + 1]) : -1;
     if (pid === 0 && b[p] === 0x00) { // PAT
+      if (p + 8 > i + 188) continue;
       const sectionLen = bit(p + 1) & 0x0fff;
-      const son = Math.min(p + 3 + sectionLen, i + 188 - 4);
-      for (let q = p + 6; q + 4 <= son; q += 4) { // id(1)+syntaxlen(2)+tsid(2)+res/ver/cc(1)
+      const son = Math.max(p + 8, Math.min(p + 3 + sectionLen - 4, i + 188));
+      for (let q = p + 8; q + 4 <= son; q += 4) { // id(1)+syntaxlen(2)+tsid(2)+res/ver/cn(1)+sec(1)+last_sec(1)
         const progNo = bit(q);
         if (progNo !== 0) pmtPidler.add(bit(q + 2) & 0x1fff);
       }
     } else if (pmtPidler.has(pid) && b[p] === 0x02) { // PMT
+      if (p + 12 > i + 188) continue;
       const sectionLen = bit(p + 1) & 0x0fff;
-      const son = Math.min(p + 3 + sectionLen, i + 188);
-      let q = p + 9 + (bit(p + 7) & 0x0fff); // id+syntaxlen+progno+res/pcr+res/pil
+      const son = Math.max(p + 12, Math.min(p + 3 + sectionLen - 4, i + 188));
+      let q = p + 12 + (bit(p + 10) & 0x0fff); // id(1)+syntaxlen(2)+progno(2)+res/ver/cn(1)+sec(1)+last_sec(1)+res/pcr(2)+res/pil(2)
       while (q + 5 <= son) {
         const tur = b[q];
         const epid = bit(q + 1) & 0x1fff;

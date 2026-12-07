@@ -16,11 +16,14 @@ function paket(pid, payload) {
   return p;
 }
 function patPaketi(pmtPid) {
-  // pointer(1) + tablo: id(1)+syntax/len(2)+ts_id(2)+res/ver/cc(1)+prog*4 → len=7+2*4=15
-  return paket(0, [0x00, 0x00, 0xb0, 0x0f, 0x00, 0x01, 0xc1,
-    0x00, 0x00, 0x00, 0x00, // network
-    0x00, 0x01, 0x1f & ((pmtPid >> 8) | 0x10), pmtPid & 0xff, // res bitleriyle PID
-    0x00, 0x00, 0x00, 0x00]);
+  // ISO/IEC 13818-1 PAT: pointer(1) + 8-bayt başlık (table_id(1)+len(2)+tsid(2)+ver(1)+sec(1)+last_sec(1)) + prog(4) + CRC(4)
+  // section_length = 5 + 4 + 4 = 13 (0x0d)
+  return paket(0, [
+    0x00,
+    0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00,
+    0x00, 0x01, 0xe0 | ((pmtPid >> 8) & 0x1f), pmtPid & 0xff,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
 }
 function esKaydi(tur, pid, iso) {
   // 13-bit PID: '111'+pid ; 12-bit info_length: '1111'+len
@@ -28,15 +31,24 @@ function esKaydi(tur, pid, iso) {
   return [tur, 0xe0 | ((pid >> 8) & 0x1f), pid & 0xff, 0xf0, 0x05,
     0x0a, 0x03, ...iso.split('').map(c => c.charCodeAt(0))];
 }
-function pmtPaketi(diller) {
+function pmtPaketi(diller, programInfo = []) {
   const esler = [[0x1b, 0x0100, null], ...diller.map((iso, i) => [0x0f, 0x0101 + i, iso])]
     .flatMap(([t, p, iso]) => esKaydi(t, p, iso));
-  const len = 6 + esler.length + 4; // prog#(2)+res/pcr(2)+res/pil(2) + ES + CRC
-  return paket(0x1000, [0x00, 0x02, 0x30 | ((len >> 8) & 0x0f), len & 0xff,
-    0x00, 0x01, 0xf0, 0x01, 0xf0, 0x00, ...esler, 0x00, 0x00, 0x00, 0x00]);
+  // ISO/IEC 13818-1 PMT: pointer(1) + 12-bayt başlık (table_id..program_info_len) + programInfo + ES + CRC(4)
+  const pil = programInfo.length;
+  const len = 9 + pil + esler.length + 4;
+  return paket(0x1000, [
+    0x00,
+    0x02, 0xb0 | ((len >> 8) & 0x0f), len & 0xff,
+    0x00, 0x01, 0xc1, 0x00, 0x00,
+    0xe1, 0x00, 0xf0 | ((pil >> 8) & 0x0f), pil & 0xff,
+    ...programInfo,
+    ...esler,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
 }
-function tsUret(diller) {
-  const a = patPaketi(0x1000), b = pmtPaketi(diller);
+function tsUret(diller, programInfo = []) {
+  const a = patPaketi(0x1000), b = pmtPaketi(diller, programInfo);
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0); out.set(b, 188);
   return out;
@@ -84,6 +96,14 @@ test('TS PAT/PMT: muxed segmanda en+tr ses dilleri okunur', () => {
 
 test('TS PMT tek dil: orijinal kanıtı', () => {
   assert.deepEqual([...tsSesDilleri(tsUret(['eng']))], ['en']);
+});
+
+test('TS gerçek PAT (yalnız prog=1) ve PMT program_info_length>0: en+tr ve tr döner', () => {
+  const dummyDescriptor = [0x0e, 0x00];
+  const kodlarEnTr = tsSesDilleri(tsUret(['eng', 'tur'], dummyDescriptor));
+  assert.deepEqual([...kodlarEnTr].sort(), ['en', 'tr']);
+  const kodlarTr = baytSesDilleri(tsUret(['tur'], dummyDescriptor));
+  assert.deepEqual([...kodlarTr], ['tr']);
 });
 
 test('MP4 moov/mdia/mdhd paketlenmiş dil okunur', () => {

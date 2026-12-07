@@ -12,11 +12,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
 import {
   baslikBenzerligi, sadelestir, htmlCoz, yilCikar, imdbCikar, dublajBeyani,
   hdfcAra, rpcAra, rpcAdayaCevir, filmmakinesiAra, toplaHepsi,
   eslestir, sicileYaz, yildizArsiviTara, yildizKaynakMi, yildizAdi,
   YILDIZ_KAYNAKLAR,
+  trDublajSesAdayiSec, hibritTrDublajBagla, hibritHavuzuZenginlestir,
 } from '../src/services/dogrudan/multiDubEndgame.js';
 
 import {
@@ -762,4 +764,77 @@ test('yildizKaynakMi / yildizAdi', () => {
   assert.equal(yildizAdi('star:dizilla'), 'Multidub Dizilla');
   assert.equal(yildizAdi('yok'), 'Multidub');
   assert.equal(YILDIZ_KAYNAKLAR.length, 4);
+});
+
+/* ══ HİBRİT TR DUBLAJ & PLAYERMODAL SÖZLEŞMESİ ═════════════════════════════ */
+
+test('trDublajSesAdayiSec: doğrulanmış öncelikli TR dublaj akışını seçer, iframe/magnet/altyazı eler', () => {
+  const havuz = [
+    { name: 'Magnet', streamUrl: 'magnet:?xt=urn:btih:1234', trSes: true, isTorrent: true },
+    { name: 'Iframe', streamUrl: 'https://embed.example/x', trSes: true, isIframe: true },
+    { name: 'SubOnly', streamUrl: 'https://cdn.example/en.m3u8', isHls: true, dilDurumu: 'altyazi' },
+    { name: 'Argon', streamUrl: 'https://cdn.example/argon.m3u8', isHls: true, trSes: true, dilDurumu: 'dublaj', oncedenDogrulandi: true, headers: { Referer: 'https://x.example/' } },
+    { name: 'Gallium', streamUrl: 'https://cdn.example/gallium.m3u8', isHls: true, trSes: true, dilDurumu: 'dublaj', oncedenDogrulandi: true, headers: { Referer: 'https://d.example/' } },
+  ];
+  const secilen = trDublajSesAdayiSec(havuz);
+  assert.ok(secilen);
+  assert.equal(secilen.name, 'Gallium');
+  assert.equal(secilen.url, 'https://cdn.example/gallium.m3u8');
+  assert.equal(secilen.isHls, true);
+  assert.equal(secilen.headers.Referer, 'https://d.example/');
+});
+
+test('hibritTrDublajBagla: torrent/global akışa havuzdaki TR dublajı veya harici TR ses dosyasını bağlar', () => {
+  const havuz = [
+    { name: 'Gallium', streamUrl: 'https://cdn.example/tr.m3u8', isHls: true, trSes: true, dilDurumu: 'dublaj' },
+  ];
+  const torrentSrv = {
+    name: 'Torrent 1080p',
+    streamUrl: 'http://127.0.0.1:41234/torrent/abc123',
+    isDirectVideo: true,
+    isTorrent: true,
+  };
+  const r1 = hibritTrDublajBagla(torrentSrv, havuz);
+  assert.equal(r1.baglandi, true);
+  assert.equal(r1.kaynak, 'havuz');
+  assert.equal(torrentSrv.dubbedAudioUrl, 'https://cdn.example/tr.m3u8');
+  assert.equal(torrentSrv.dubbedAudioIsHls, true);
+
+  // Kullanıcı harici TR ses dosyası seçtiğinde havuzu ezer.
+  const r2 = hibritTrDublajBagla(torrentSrv, havuz, {
+    hariciSesUrl: 'blob:http://localhost/tr-ses-1',
+    hariciSesAdi: 'endeavour-s01e01-tr.m4a',
+  });
+  assert.equal(r2.baglandi, true);
+  assert.equal(r2.kaynak, 'harici');
+  assert.equal(torrentSrv.dubbedAudioUrl, 'blob:http://localhost/tr-ses-1');
+  assert.equal(torrentSrv.dubbedAudioIsHls, false);
+  assert.equal(torrentSrv.dubbedAudioName, 'endeavour-s01e01-tr.m4a');
+});
+
+test('hibritHavuzuZenginlestir: zaten TR dublaj olan normal akışa gereksiz dublaj eklemez, global akışları zenginleştirir', () => {
+  const liste = [
+    { name: 'Gallium', streamUrl: 'https://cdn.example/tr.m3u8', isHls: true, trSes: true, dilDurumu: 'dublaj' },
+    { name: 'Global4K', streamUrl: 'https://cdn.example/4k-en.mp4', isDirectVideo: true, dilDurumu: 'altyazi' },
+    { name: 'TorrentHD', streamUrl: 'http://127.0.0.1:9000/f', isDirectVideo: true, isTorrent: true },
+  ];
+  const n = hibritHavuzuZenginlestir(liste);
+  assert.equal(n, 2);
+  assert.equal(liste[0].dubbedAudioUrl, undefined);
+  assert.equal(liste[1].dubbedAudioUrl, 'https://cdn.example/tr.m3u8');
+  assert.equal(liste[2].dubbedAudioUrl, 'https://cdn.example/tr.m3u8');
+});
+
+test('PlayerModal sözleşmesi: HLS Türkçe ses izi, dubbedAudio volumechange, APK loopback torrent koruması', () => {
+  const pm = readFileSync(new URL('../src/components/player/PlayerModal.js', import.meta.url), 'utf8');
+  // 1) HLS çoklu ses: Türkçe (ü dahil) eşleşmesi hem MANIFEST_PARSED hem AUDIO_TRACKS_UPDATED içinde uygulanmalı
+  assert.match(pm, /const hlsTrSesMi\s*=\s*\(t\)\s*=>\s*\/t\[üu\]rk\|dublaj/);
+  assert.match(pm, /hls\.on\(Hls\.Events\.AUDIO_TRACKS_UPDATED,\s*\(\)\s*=>\s*\{\s*hlsSesIziniUygula\(\)/);
+  // 2) Android ExoPlayer: dubbed sekmesinde TR dublaj için dilTahmini = 'dublaj' garanti edilmeli
+  assert.match(pm, /if \(currentCategory === 'dubbed' && \(srv\?\.trSes === true \|\| srv\?\.dilDurumu === 'dublaj' \|\| sesBilgi\?\.turkceVar\)\)/);
+  // 3) Android APK torrent loopback (/f) koruması + tekrar 'yayinda' döngü kilidi
+  assert.match(pm, /if \(yayindaGeldi && torrentCanli && torrentCanli\.url === o\.url\) return;/);
+  assert.match(pm, /isLocalLoopbackTorrent/);
+  // 4) dubbedAudioEl volumechange'de videoEl.muted kopyalanmamalı (yoksa TR ses susar)
+  assert.match(pm, /dubbedAudioEl\.muted = videoEl\.volume === 0;/);
 });

@@ -11,7 +11,7 @@ async function requestDrama(url) {
   const { stdout } = await execFileAsync('curl', [
     '-4', '-fsSL', '--connect-timeout', '2', '--max-time', '3',
     '-A', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
-    '-e', 'https://dramadizilerim.com/',
+    '-e', 'https://dramadizilerim1.com/',
     url.href
   ], { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024, timeout: 4000 });
   return { body: stdout, type: 'text/html; charset=utf-8' };
@@ -29,7 +29,7 @@ export async function dramaDevProxy(req, res, next) {
   if (req.method !== 'GET' || !/^\/api\/ddz(?:\/|\?|$)/.test(req.url || '')) return next();
   const requestUrl = new URL(req.url, 'http://localhost');
   const sourcePath = requestUrl.pathname.replace(/^\/api\/ddz/, '') || '/';
-  const sourceUrl = new URL(`${sourcePath}${requestUrl.search}`, 'https://dramadizilerim.com');
+  const sourceUrl = new URL(`${sourcePath}${requestUrl.search}`, 'https://dramadizilerim1.com');
   const key = sourceUrl.href;
   const cached = cache.get(key);
   try {

@@ -25,6 +25,8 @@ import {
   fetchDramaDetails
 } from '../services/kaynak/dramaDizilerimScraper.js';
 import { fetchDramalarDetails } from '../services/kaynak/dramalarScraper.js';
+import { searchDramaPlus, fetchDramaPlusDetails } from '../services/kaynak/dramaplusScraper.js';
+import { searchDramaIzlesene, fetchDramaIzleseneDetails } from '../services/kaynak/dramaIzleseneScraper.js';
 import { openPlayerModal } from '../components/player/openPlayer.js';
 import { showToast } from '../components/ui/Toast.js';
 import { getUnifiedContinueWatching, removeWatchHistoryItem } from '../services/altyapi/storage.js';
@@ -32,7 +34,7 @@ import { isDesktopApp } from '../services/platform/platformBridge.js';
 
 /* Kısa dizi kayıtları TMDB id'si yerine ddz_/dml_ önekiyle saklanır; geçmiş
    kayıtları da aynı öneki taşır. "Devam et" satırı bu önekle süzülür. */
-const KISA_ONEK = /^(ddz_|dml_)/;
+const KISA_ONEK = /^(ddz_|dml_|sz_|dp_|diz_|mdz_)/;
 
 const NAMED_HTML_ENTITIES = {
   amp: '&',
@@ -71,7 +73,8 @@ function cleanDramaTitle(raw) {
   let title = decodeHtmlEntities(raw).replace(/\s+/g, ' ').trim();
   if (!title) return '';
   title = title
-    .replace(/\s*[—–\-|]\s*(?:Türkçe\s*)?(?:Altyazılı|Dublaj|Dublajlı)?\s*(?:Tüm\s*Bölümler|Full\s*İzle|İzle).*$/i, '')
+    .replace(/\s*(?:İzle|Izle)?\s*[—–\-|]\s*(?:Türkçe\s*)?(?:Altyazılı|Dublaj|Dublajlı)?\s*(?:Tüm\s*Bölümler|Full\s*İzle|İzle)?(?:\s*[·•]\s*\d+\s*Bölüm)?[\s\S]*$/i, '')
+    .replace(/\s*[·•|\-–—]\s*\d+\s*Bölüm[\s\S]*$/i, '')
     .replace(/\s*(?:Türkçe\s*)?(?:Altyazılı|Dublaj|Dublajlı)\s*(?:Tüm\s*Bölümler|Full\s*İzle|İzle)$/i, '')
     .trim();
   return title;
@@ -124,7 +127,7 @@ const SAYFA_BASLIK = {
 };
 
 export async function renderDramaView(initialSlug = null, initialQuery = '', initialPlayback = null) {
-  const desktopPlaybackUnavailable = isDesktopApp();
+  const desktopPlaybackUnavailable = false;
   let mod = 'vitrin'; // 'vitrin' (billboard + satırlar) | 'izgara' (kategori/arama)
   let aktifSeg = initialQuery ? 'arama' : 'vitrin';
   let aramaDizisi = initialQuery || '';
@@ -261,8 +264,15 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
              (ddz_...). Saha ölçümü (kullanıcı 2026-10-18: "bölüm bilgisi
              alınamadı"): onekli slug site yoluna gidince 404 dönüyordu;
              detay istekleri her zaman ONEKSİZ slug ile yapılır. */
-          const temiz = String(slug).replace(KISA_ONEK, '');
-          if (String(slug).startsWith('dml_')) return fetchDramalarDetails(temiz);
+          const slugStr = String(slug);
+          const temiz = slugStr.replace(KISA_ONEK, '');
+          if (slugStr.startsWith('dml_')) return fetchDramalarDetails(temiz);
+          if (slugStr.startsWith('dp_')) return fetchDramaPlusDetails(temiz);
+          if (slugStr.startsWith('diz_')) return fetchDramaIzleseneDetails(temiz);
+          if (slugStr.startsWith('sz_')) {
+            const { fetchShortizleDetails } = await import('../services/kaynak/shortizleScraper.js');
+            return fetchShortizleDetails(temiz);
+          }
           const ddz = await fetchDramaDetails(temiz).catch(() => null);
           if (ddz && (ddz.episodes || []).length) return ddz;
           return ddz || fetchDramalarDetails(temiz).catch(() => null);
@@ -336,11 +346,16 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
       const rayTanimlari = [
         { id: 'trend', baslik: 'Bugün Trend Olanlar', alt: 'Son 24 saat', yukle: trendHavuzu, sirala: true },
         { id: 'yeni', baslik: 'Yeni Eklenenler', alt: 'Kataloğun taze ucu', yukle: () => fetchDramaCatalog({ page: 1 }) },
+        { id: 'nova-dublaj', baslik: 'Dublajlı Mini Seçki', alt: 'Doğrudan Türkçe dublaj', yukle: () => searchDramaPlus('dublaj', 1) },
+        { id: 'vega-dublaj', baslik: 'Dikey Dizi Seçkisi', alt: 'Hızlı MP4 ve dublaj arşivi', yukle: () => searchDramaIzlesene('dublaj', 1) },
         ...KATEGORILER.map(k => ({
           id: k.id,
           baslik: k.label,
           alt: k.sub,
-          yukle: () => fetchDramaCatalog({ query: k.query })
+          yukle: () => k.id === 'dublaj'
+            ? Promise.allSettled([fetchDramaCatalog({ query: k.query }), searchDramaPlus('dublaj', 1), searchDramaIzlesene('dublaj', 1)])
+                .then(([a, b, c]) => [...(b.value || []), ...(c.value || []), ...(a.value || [])])
+            : fetchDramaCatalog({ query: k.query })
         }))
       ];
 
@@ -634,9 +649,27 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
       }
 
       function ızgaraSayfa(sorguSayfasi) {
-        if (aramaDizisi) return fetchDramaCatalog({ query: aramaDizisi, page: sorguSayfasi });
+        if (aramaDizisi) {
+          if (sorguSayfasi === 1) {
+            return Promise.allSettled([
+              fetchDramaCatalog({ query: aramaDizisi, page: 1 }),
+              searchDramaPlus(aramaDizisi, 1),
+              searchDramaIzlesene(aramaDizisi, 1)
+            ]).then(([a, b, c]) => [...(b.value || []), ...(c.value || []), ...(a.value || [])]);
+          }
+          return fetchDramaCatalog({ query: aramaDizisi, page: sorguSayfasi });
+        }
         const kategori = KATEGORILER.find(k => k.id === aktifSeg);
-        if (kategori) return fetchDramaCatalog({ query: kategori.query, page: sorguSayfasi });
+        if (kategori) {
+          if (sorguSayfasi === 1 && kategori.id === 'dublaj') {
+            return Promise.allSettled([
+              fetchDramaCatalog({ query: kategori.query, page: 1 }),
+              searchDramaPlus('dublaj', 1),
+              searchDramaIzlesene('dublaj', 1)
+            ]).then(([a, b, c]) => [...(b.value || []), ...(c.value || []), ...(a.value || [])]);
+          }
+          return fetchDramaCatalog({ query: kategori.query, page: sorguSayfasi });
+        }
         return fetchDramaCatalog({ page: sorguSayfasi });
       }
 
@@ -1088,7 +1121,11 @@ export async function renderDramaView(initialSlug = null, initialQuery = '', ini
           perdeKapat();
           const slug = String(dizi.slug || '');
           const temiz = slug.replace(KISA_ONEK, '');
-          const onek = slug.startsWith('dml_') ? 'dml_' : 'ddz_';
+          const onek = slug.startsWith('dml_') ? 'dml_'
+            : (slug.startsWith('sz_') ? 'sz_'
+            : (slug.startsWith('dp_') ? 'dp_'
+            : (slug.startsWith('diz_') ? 'diz_'
+            : (slug.startsWith('mdz_') ? 'mdz_' : 'ddz_'))));
           const bolumler = dizi.episodes || [];
           const temizBaslik = cleanDramaTitle(dizi.title || 'Kısa Dizi') || 'Kısa Dizi';
           const temizOzet = cleanDramaSynopsis(dizi.description || '');

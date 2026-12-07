@@ -36,19 +36,22 @@ jobs:
           if [ -n "${{ inputs.only }}" ]; then
             ONLY_FLAG="--only=${{ inputs.only }}"
           fi
-          node tools/saglayici-nobetci.mjs $ONLY_FLAG --json-out health.json --md-out health.md --write-domains public/alanlar.json
+          NODE_OPTIONS="--dns-result-order=ipv4first" node tools/saglayici-nobetci.mjs $ONLY_FLAG --json-out health.json --md-out health.md --write-domains public/alanlar.json
           cat health.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Commit and push updated domains if changed
+      - name: Regenerate OTA manifest and commit updated domains if changed
         run: |
           if [ -n "$(git status --porcelain -- public/alanlar.json)" ]; then
+            node tools/uzak-paket-uret.mjs
+          fi
+          if [ -n "$(git status --porcelain -- public/alanlar.json public/uzak-paket/manifest.json)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add public/alanlar.json
-            git commit -m "chore(providers): update domains in public/alanlar.json"
+            git add public/alanlar.json public/uzak-paket/manifest.json
+            git commit -m "chore(providers): auto-heal domains & OTA manifest"
             git push
           else
-            echo "public/alanlar.json unchanged; skipping commit."
+            echo "public/alanlar.json and manifest unchanged; skipping commit."
           fi
 
       - name: Alert via GitHub Issues on drift or breakage

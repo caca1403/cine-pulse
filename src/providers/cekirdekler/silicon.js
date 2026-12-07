@@ -28,6 +28,7 @@ import {
   yilUyar,
   kaliteEtiket,
   ilki,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import {
@@ -284,7 +285,7 @@ function altyazilariAyikla(tracks) {
 function m3u8AnalizEt(pl, subtitles) {
   const sesSatirlari = String(pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
   const trSes = sesSatirlari.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:türk|turk|dublaj)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   const trAltyazi = subtitles.some((s) => s.lang === 'tr' || s.lang.startsWith('tr-') || /türk|turk/i.test(s.label));
   const ciftSes = sesSatirlari.length > 1;

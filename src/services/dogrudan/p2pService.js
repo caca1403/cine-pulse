@@ -6,7 +6,7 @@
    testler ağsız koşar. Türkçe UI metinleri burada tutulur.
    ========================================================================== */
 
-import { apiUrl } from '../altyapi/apiOrigin.js';
+import { apiUrl, isLocalDevHost, isNativeCapacitor } from '../altyapi/apiOrigin.js';
 
 // Onay anahtarı sabit — cihazda kalır, hiçbir yere gönderilmez.
 export const P2P_CONSENT_KEY = 'sineflix_p2p_onay_v1';
@@ -23,6 +23,7 @@ export function isP2pAvailable() {
   try {
     if (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true) return true;
     if (typeof navigator !== 'undefined' && (navigator.userAgent || '').includes('CinePulseDesktop')) return true;
+    if (typeof window !== 'undefined' && isLocalDevHost() && !isNativeCapacitor()) return true;
   } catch (_) {}
   return false;
 }
@@ -48,20 +49,22 @@ export function base32ToHex(input) {
 }
 
 // Manyetik adres ya da çıplak hash'ten 40'luk hex infoHash çıkarır.
-// Dönen: { ok: true, hash } | { ok: false, reason: '<turkce>' }
+// Dönen: { ok: true, hash, fileIdx } | { ok: false, reason: '<turkce>' }
 export function extractInfoHash(raw) {
   const text = String(raw || '').trim();
   if (!text) return { ok: false, reason: 'Bağlantı boş — bir magnet adresi yapıştır.' };
 
+  const fiMatch = text.match(/[?&]fi=(\d+)/i);
+  const fileIdx = fiMatch ? Number(fiMatch[1]) : null;
   const magnetMatch = text.match(/btih:([a-zA-Z0-9]+)/i);
   const candidate = (magnetMatch ? magnetMatch[1] : text).toLowerCase();
 
-  if (HEX40.test(candidate)) return { ok: true, hash: candidate };
+  if (HEX40.test(candidate)) return { ok: true, hash: candidate, fileIdx };
 
   // 32 karakterlik base32 adayını çevir; 8/9/0/1 içeriyorsa zaten base32 olamaz.
   if (BASE32_32.test(candidate.toUpperCase())) {
     const hex = base32ToHex(candidate);
-    if (hex) return { ok: true, hash: hex };
+    if (hex) return { ok: true, hash: hex, fileIdx };
   }
 
   return {
@@ -70,12 +73,29 @@ export function extractInfoHash(raw) {
   };
 }
 
-export function buildCheckUrl(infoHash) {
-  return apiUrl(`/torrent-check/${String(infoHash || '').toLowerCase()}`);
+function appendQuery(baseUrl, params) {
+  const pairs = [];
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v === null || v === undefined || v === '' || v === false) continue;
+    pairs.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v === true ? 1 : v))}`);
+  }
+  if (!pairs.length) return baseUrl;
+  return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}${pairs.join('&')}`;
 }
 
-export function buildPlayUrl(infoHash) {
-  return apiUrl(`/torrent/${String(infoHash || '').toLowerCase()}`);
+export function buildCheckUrl(infoHash, fileIdx = null) {
+  const base = apiUrl(`/torrent-check/${String(infoHash || '').toLowerCase()}`);
+  return appendQuery(base, {
+    fi: Number.isInteger(fileIdx) && fileIdx >= 0 ? fileIdx : null,
+  });
+}
+
+export function buildPlayUrl(infoHash, fileIdx = null, { transcode = false } = {}) {
+  const base = apiUrl(`/torrent/${String(infoHash || '').toLowerCase()}`);
+  return appendQuery(base, {
+    fi: Number.isInteger(fileIdx) && fileIdx >= 0 ? fileIdx : null,
+    transcode: transcode ? 1 : null,
+  });
 }
 
 export function isPlayableVideoName(name) {
@@ -89,6 +109,9 @@ export function classifyStatus(json) {
   }
   if (json.error) return { state: 'error', message: String(json.error) };
   if (json.ready) {
+    const playable = typeof json.playable === 'boolean'
+      ? json.playable
+      : isPlayableVideoName(json.videoFile);
     return {
       state: 'ready',
       name: json.name || '',
@@ -97,7 +120,9 @@ export function classifyStatus(json) {
       progress: json.progress || '100%',
       speed: json.downloadSpeed || '',
       peers: Number(json.peers) || 0,
-      playable: isPlayableVideoName(json.videoFile),
+      playable,
+      needsTranscode: typeof json.needsTranscode === 'boolean' ? json.needsTranscode : !playable,
+      ffmpegAvailable: Boolean(json.ffmpegAvailable),
     };
   }
   const peers = Number(json.peers) || 0;
@@ -109,20 +134,23 @@ export function classifyStatus(json) {
 }
 
 // Hazır olana kadar /torrent-check yoklar. fetchImpl/enjeksiyon test içindir.
-// Dönüş: classifyStatus sonucu | { state:'timeout' } | { state:'cancelled' }
+// Dönüş: classifyStatus sonucu | { state:'timeout', message? } | { state:'cancelled' }
 export async function pollTorrentStatus(infoHash, options = {}) {
   const {
+    fileIdx = null,
     onUpdate = null,
     signal = null,
     fetchImpl = null,
-    timeoutMs = 90_000,
+    timeoutMs = 30_000,
+    stallTimeoutMs = 18_000,
     intervalMs = 2_500,
   } = options;
   const doFetch = fetchImpl || ((...args) => fetch(...args));
 
   if (!infoHash) return { state: 'error', message: 'Geçersiz bağlantı.' };
-  const url = buildCheckUrl(infoHash);
+  const url = buildCheckUrl(infoHash, fileIdx);
   const deadline = Date.now() + timeoutMs;
+  let lowPeerSince = null;
 
   while (Date.now() < deadline) {
     if (signal?.aborted) return { state: 'cancelled' };
@@ -136,6 +164,17 @@ export async function pollTorrentStatus(infoHash, options = {}) {
     }
     if (status.state === 'ready') return status;
     if (status.state === 'error') return status;
+    if ((status.peers || 0) <= 1) {
+      if (lowPeerSince === null) lowPeerSince = Date.now();
+      else if (Date.now() - lowPeerSince >= stallTimeoutMs) {
+        return {
+          state: 'timeout',
+          message: `Yeterli eş bulunamadı (${status.peers || 0} peer takılması).`,
+        };
+      }
+    } else {
+      lowPeerSince = null;
+    }
     onUpdate?.(status);
     await new Promise((resolve, reject) => {
       const timer = setTimeout(resolve, intervalMs);
@@ -146,7 +185,7 @@ export async function pollTorrentStatus(infoHash, options = {}) {
     }).catch(() => { return { state: 'cancelled' }; });
     if (signal?.aborted) return { state: 'cancelled' };
   }
-  return { state: 'timeout' };
+  return { state: 'timeout', message: 'Torrent zaman aşımına uğradı.' };
 }
 
 // Onay kaydı — yalnız cihazda (localStorage); ağaç dışına çıkmaz.

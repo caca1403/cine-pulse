@@ -70,6 +70,28 @@ test('cihaz kodu: sır yalnız sunucudan eklenir, durum kodu aynen geçer', asyn
   }
 });
 
+test('Cloudflare Worker env parametresi ve req.env üzerinden sır okunur', async () => {
+  const eski = process.env.TRAKT_CLIENT_SECRET;
+  delete process.env.TRAKT_CLIENT_SECRET;
+  const cagrilan = fetchTaklit({ status: 200, text: '{"access_token":"cf-ok"}' });
+  try {
+    const res1 = sahteRes();
+    await traktTokenKopru(sahteReq(), res1, { code: 'c1', client_id: 'cid-cf' }, { TRAKT_CLIENT_SECRET: 'cf-secret-1' });
+    assert.equal(res1.statusCode, 200);
+    assert.equal(JSON.parse(cagrilan[0].secenek.body).client_secret, 'cf-secret-1');
+
+    const res2 = sahteRes();
+    const req2 = { method: 'POST', env: { TRAKT_CLIENT_SECRET: 'cf-secret-2', TRAKT_CLIENT_ID: 'cf-cid-2' } };
+    await traktTokenKopru(req2, res2, { code: 'c2' });
+    assert.equal(res2.statusCode, 200);
+    const body2 = JSON.parse(cagrilan[1].secenek.body);
+    assert.equal(body2.client_secret, 'cf-secret-2');
+    assert.equal(body2.client_id, 'cf-cid-2');
+  } finally {
+    if (eski !== undefined) process.env.TRAKT_CLIENT_SECRET = eski;
+  }
+});
+
 test('yenileme: /oauth/token ucuna gider ve grant_type taşır', async () => {
   process.env.TRAKT_CLIENT_SECRET = 'test-sir';
   const cagrilan = fetchTaklit({ status: 200, text: '{"access_token":"t"}' });
@@ -83,5 +105,27 @@ test('yenileme: /oauth/token ucuna gider ve grant_type taşır', async () => {
     assert.equal(gonderilen.refresh_token, 'r1');
   } finally {
     delete process.env.TRAKT_CLIENT_SECRET;
+  }
+});
+
+test('Cloudflare Worker env parametresi ve req.env üzerinden sır okunur', async () => {
+  const eski = process.env.TRAKT_CLIENT_SECRET;
+  delete process.env.TRAKT_CLIENT_SECRET;
+  const cagrilan = fetchTaklit({ status: 200, text: '{"access_token":"cf-ok"}' });
+  try {
+    const res1 = sahteRes();
+    await traktTokenKopru(sahteReq(), res1, { code: 'c1', client_id: 'cid-cf' }, { TRAKT_CLIENT_SECRET: 'cf-secret-1' });
+    assert.equal(res1.statusCode, 200);
+    assert.equal(JSON.parse(cagrilan[0].secenek.body).client_secret, 'cf-secret-1');
+
+    const res2 = sahteRes();
+    const req2 = { method: 'POST', env: { TRAKT_CLIENT_SECRET: 'cf-secret-2', TRAKT_CLIENT_ID: 'cf-cid-2' } };
+    await traktTokenKopru(req2, res2, { code: 'c2' });
+    assert.equal(res2.statusCode, 200);
+    const body2 = JSON.parse(cagrilan[1].secenek.body);
+    assert.equal(body2.client_secret, 'cf-secret-2');
+    assert.equal(body2.client_id, 'cf-cid-2');
+  } finally {
+    if (eski !== undefined) process.env.TRAKT_CLIENT_SECRET = eski;
   }
 });

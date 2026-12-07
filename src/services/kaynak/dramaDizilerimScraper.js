@@ -7,7 +7,7 @@
 import { apiUrl } from '../altyapi/apiOrigin.js';
 import { resolvePageInNativeWebView, looksBlocked } from '../platform/androidWebViewResolver.js';
 
-const BASE_URL = 'https://dramadizilerim.com';
+const BASE_URL = 'https://dramadizilerim1.com';
 const PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 function toTurkishSlug(title) {
@@ -55,6 +55,7 @@ export function identityKey(value) {
       Ğ: 'g', Ü: 'u', Ş: 's', İ: 'i', Ö: 'o', Ç: 'c'
     }[ch]))
     .replace(/['’ʼ`]/g, '')          // kesme işareti kelimeyi bölmez: Kraliçe'nin ≡ Kralicenin
+    .replace(/\b\d+\s*bolum\b/gi, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     // Tek harf ek artıkları ("Aşk-ı" → "i") ve yıl süsleri anahtar dışında;
@@ -115,7 +116,7 @@ async function fetchSafe(pathUrl, options = {}) {
         'Referer': BASE_URL,
         ...(options.headers || {})
       },
-      signal: AbortSignal.timeout(options.timeout || 6000)
+      signal: AbortSignal.timeout(options.timeout || 14000)
     }).catch(() => null);
 
     if (res && typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true) {
@@ -222,6 +223,9 @@ function cleanDramaTitle(rawTitle, fallback = '') {
     .replace(/&#039;/g, "'")
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
+    .replace(/\s*(?:İzle|Izle)?\s*[—–\-|]\s*(?:T[üu]rk[çc]e\s*)?(?:Dublajl?[ıi]|Altyaz[ıi]l?[ıi])(?:\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m)?[\s\S]*$/i, '')
+    .replace(/\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m[\s\S]*$/i, '')
+    .replace(/\s*[—–\-|]\s*T[üu]m\s*B[öo]l[üu]mler[\s\S]*$/i, '')
     .replace(/\s+poster$/i, '')
     .replace(/\s*dizi afişi$/i, '')
     .replace(/\s*dizi afi[şs]i$/i, '')
@@ -249,7 +253,7 @@ export async function searchDramaDizilerim(query, page = 1) {
 
   const cleanQuery = query.trim();
   const pageNumber = Math.max(1, Number(page) || 1);
-  const searchPath = `/search?q=${encodeURIComponent(cleanQuery)}${pageNumber > 1 ? `&page=${pageNumber}` : ''}`;
+  const searchPath = `/diziler?q=${encodeURIComponent(cleanQuery)}${pageNumber > 1 ? `&page=${pageNumber}` : ''}`;
   // YAVAŞ AĞ (2026-10-18): site TTFB'si 3.3–3.6 sn'ye çıkabiliyor; 6 sn'lik
   // pencere yetmiyor, arama "0 sonuç" dönüyordu (kullanıcı: "kardeşim değilsin
   // çıkmıyor"). Pencere büyütüldü.
@@ -263,7 +267,7 @@ export async function searchDramaDizilerim(query, page = 1) {
   if (!html) return [];
 
   const results = [];
-  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim1?\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
 
   while ((match = cardRegex.exec(html)) !== null) {
@@ -282,8 +286,9 @@ function dramaKartindanCikar(inner, slug, { badge = false } = {}) {
   const poster = extractCleanImageUrl(imgMatch[1].replace(/&amp;/g, '&'));
   if (!poster) return null;
   const titleMatch = inner.match(/alt=["']([^"']+)["']/i) || inner.match(/<h[2-6][^>]*>(.*?)<\/h[2-6]>/i);
-  const title = cleanDramaTitle(titleMatch ? titleMatch[1] : null, slug);
-  const isDubbed = title.toLowerCase().includes('dublaj');
+  const rawTitle = titleMatch ? titleMatch[1] : '';
+  const title = cleanDramaTitle(rawTitle, slug);
+  const isDubbed = /dublaj/i.test(`${rawTitle} ${slug} ${title}`);
   const card = { slug, title, poster, isDubbed, url: `${BASE_URL}/dizi/${slug}` };
   if (badge) card.badge = isDubbed ? '🇹🇷 DUBLAJ' : 'TR ALTYAZI';
   return card;
@@ -300,7 +305,7 @@ async function fetchTrendingDramasCanli() {
   if (!html) return [];
 
   const cards = [];
-  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim1?\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
 
   while ((match = cardRegex.exec(html)) !== null) {
@@ -327,7 +332,7 @@ async function fetchDramaCatalogCanli({ page = 1, query = '' } = {}) {
   if (!html) return [];
 
   const cards = [];
-  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const cardRegex = /<a[^>]+href=["'](?:https:\/\/dramadizilerim1?\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
 
   while ((match = cardRegex.exec(html)) !== null) {
@@ -351,7 +356,9 @@ export async function fetchDramaDetails(slug) {
   if (!html) return null;
 
   const titleMatch = html.match(/<h1[^>]*>(.*?)<\/h1>/i);
-  const title = cleanDramaTitle(titleMatch ? titleMatch[1] : null, slug);
+  const rawTitle = titleMatch ? titleMatch[1] : '';
+  const title = cleanDramaTitle(rawTitle, slug);
+  const detailsIsDubbed = /dublaj/i.test(`${rawTitle} ${slug} ${title}`);
 
   // Extract complete, untruncated drama synopsis
   let description = '';
@@ -507,7 +514,7 @@ export async function fetchDramaDetails(slug) {
     title,
     poster,
     description,
-    isDubbed: title.toLowerCase().includes('dublaj'),
+    isDubbed: detailsIsDubbed,
     totalEpisodes,
     episodes
   };
@@ -637,13 +644,32 @@ export async function fetchDramaDizilerimEpisodeSources({
   let matchedSlug = null;
   let matchedItem = null;
 
-  // 1. Direct slug test — site bilinmeyen slug'larda 404 dönüyor (ölçüldü),
-  //    yayın sayfası başlığı aşağıda ayrıca kimlik denetiminden geçer.
+  // 1. Doğrudan ddz_ slug'ı veya başlıktan türetilen slug (+ Türkçe dublaj öneki) ile kontrol
+  const slugAdaylari = [];
+  const ekleSlug = (s) => {
+    const temiz = String(s || '').replace(/^ddz_/, '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (temiz && !slugAdaylari.includes(temiz)) slugAdaylari.push(temiz);
+  };
   for (const t of allTitles) {
+    if (t.startsWith('ddz_')) {
+      const ham = t.slice(4).trim();
+      ekleSlug(ham);
+      if (isDub === true && !ham.startsWith('dublajli-')) ekleSlug(`dublajli-${ham}`);
+      if (isDub === false && ham.startsWith('dublajli-')) ekleSlug(ham.replace(/^dublajli-/, ''));
+    }
+  }
+  for (const t of allTitles) {
+    if (/^(?:ddz_|dml_|sz_)/.test(t)) continue;
     const s = toTurkishSlug(t);
     if (!s) continue;
+    if (isDub === true && !s.startsWith('dublajli-')) ekleSlug(`dublajli-${s}`);
+    ekleSlug(s);
+    if (s.startsWith('dublajli-')) ekleSlug(s.replace(/^dublajli-/, ''));
+  }
+
+  for (const s of slugAdaylari) {
     const testPath = `/izle/${s}?s=${seasonNum}&e=${episodeNum}`;
-    const headCheck = await fetchSafe(testPath, { method: 'HEAD', timeout: 3500 });
+    const headCheck = await fetchSafe(testPath, { method: 'HEAD', timeout: 6000 });
     if (headCheck && headCheck.ok) {
       matchedSlug = s;
       break;
@@ -654,13 +680,15 @@ export async function fetchDramaDizilerimEpisodeSources({
   //    eşleşme şart. Eski 0.75 benzerlik eşiği ve içeren/içerilen (substring)
   //    yedek eşleştirme kaldırıldı; kısa dizi markaları kısa ad taşıdığı için
   //    substring NORMAL dizi sorgularında başka yapımı döndürüyordu.
+  const searchTitles = allTitles.filter(t => !/^(?:ddz_|dml_|sz_)/.test(t));
   if (!matchedSlug) {
-    for (const t of allTitles) {
+    for (const t of searchTitles) {
       const searchResults = await searchDramaDizilerim(t);
-      const best = searchResults.find(r =>
-        shortDramaIdentityMatch(r.title, allTitles, targetYear) ||
-        (!!identityKey(r.slug) && allTitles.some(x => identityKey(x) === identityKey(r.slug)))
+      const matching = searchResults.filter(r =>
+        shortDramaIdentityMatch(r.title, searchTitles.length ? searchTitles : allTitles, targetYear) ||
+        (!!identityKey(r.slug) && allTitles.some(x => identityKey(x.replace(/^ddz_/, '')) === identityKey(r.slug)))
       );
+      const best = matching.find(r => Boolean(r.isDubbed) === Boolean(isDub)) || matching[0];
       if (best) {
         matchedSlug = best.slug;
         matchedItem = best;
@@ -687,7 +715,10 @@ export async function fetchDramaDizilerimEpisodeSources({
     .replace(/\s*\d+\s*\.?\s*(?:b[oö]l[uü]m|sezon)\b[\s\S]*$/i, '')
     .replace(/\s*[|\-–]\s*Drama\s*Dizilerim[\s\S]*$/i, '')
     .trim();
-  if (watchTitle && !shortDramaIdentityMatch(watchTitle, allTitles, targetYear)) return [];
+  const verifyTitles = searchTitles.length ? searchTitles : [matchedSlug.replace(/^dublajli-/, '')];
+  if (watchTitle && !shortDramaIdentityMatch(watchTitle, verifyTitles, targetYear) && !allTitles.some(t => t === `ddz_${matchedSlug}`)) {
+    return [];
+  }
 
   // 4. Extract episodeId from watch page (yeni site yapısı: /api/playback)
   let episodeId = '';
@@ -695,24 +726,30 @@ export async function fetchDramaDizilerimEpisodeSources({
   if (idMatch) {
     episodeId = idMatch[1];
   } else {
-    const rscMatch = watchHtml.match(/"episodeId":"(legacy-[^"]+)"/i);
+    const rscMatch = watchHtml.match(/"episodeId":"((?:legacy-|ep-|cm-)?[^"]+)"/i);
     if (rscMatch) episodeId = rscMatch[1];
   }
 
   const streams = [];
 
-  // 5. /api/playback?episodeId=... → HLS stream
+  // 5. /api/playback?episodeId=... → HLS / MP4 stream
   if (episodeId) {
     const playbackRes = await fetchSafe(`/api/playback?episodeId=${encodeURIComponent(episodeId)}`, {
-      headers: { 'Referer': `${BASE_URL}${watchPath}` }
+      headers: {
+        'Referer': `${BASE_URL}${watchPath}`,
+        'Origin': BASE_URL,
+        'Sec-Fetch-Site': 'same-origin'
+      }
     });
     if (playbackRes) {
       const playback = await playbackRes.json().catch(() => null);
-      if (playback && playback.url) {
-        let streamUrl = playback.url;
+      const adayUrller = [playback?.url, ...(Array.isArray(playback?.fallbackUrls) ? playback.fallbackUrls : [])]
+        .filter(u => typeof u === 'string' && u.trim().length > 0);
+      for (const rawUrl of adayUrller.slice(0, 2)) {
+        let streamUrl = rawUrl.trim();
         if (streamUrl.startsWith('/')) streamUrl = `${BASE_URL}${streamUrl}`;
-        const isM3U8 = playback.kind === 'hls' || streamUrl.includes('.m3u8');
-        const titleText = (matchedItem?.title || matchedSlug).toLowerCase();
+        const isM3U8 = playback?.kind === 'hls' || /\.m3u8(?:$|\?)/i.test(streamUrl);
+        const titleText = `${matchedItem?.title || ''} ${matchedSlug} ${watchTitleRaw}`.toLowerCase();
         const sourceIsDub = titleText.includes('dublaj') || isDub === true;
 
         const label = sourceIsDub
@@ -726,7 +763,7 @@ export async function fetchDramaDizilerimEpisodeSources({
         };
 
         streams.push({
-          id: `ddz_ep_${matchedSlug}_${seasonNum}_${episodeNum}`,
+          id: `ddz_ep_${matchedSlug}_${seasonNum}_${episodeNum}${streams.length ? `_${streams.length}` : ''}`,
           name: label,
           displayName: label,
           badge: '🎭 Rhea',
@@ -736,8 +773,14 @@ export async function fetchDramaDizilerimEpisodeSources({
           rawStreamUrl: streamUrl,
           headers,
           quality: '1080p HD',
+          format: isM3U8 ? 'm3u8' : 'mp4',
           isHls: isM3U8,
           isDirectVideo: true,
+          oncedenDogrulandi: true,
+          diller: [sourceIsDub ? 'dublaj' : 'altyazi'],
+          trSes: sourceIsDub,
+          trAltyazi: !sourceIsDub,
+          dilDurumu: sourceIsDub ? 'dublaj' : 'altyazi',
           priority: 2,
           subtitles: [],
           getUrl: () => streamUrl
@@ -835,12 +878,18 @@ export async function fetchDramaDizilerimEpisodeSources({
           streamUrl: szResult.streamUrl,
           rawStreamUrl: szResult.streamUrl,
           headers: szResult.headers || {
-            Referer: 'https://shortizle.com/',
+            Referer: 'https://shortizle.net/',
             'User-Agent': PLAYER_UA
           },
           quality: '1080p HD',
+          format: szResult.isHls ? 'm3u8' : 'mp4',
           isHls: szResult.isHls,
           isDirectVideo: true,
+          oncedenDogrulandi: true,
+          diller: [isDub ? 'dublaj' : 'altyazi'],
+          trSes: Boolean(isDub),
+          trAltyazi: !isDub,
+          dilDurumu: isDub ? 'dublaj' : 'altyazi',
           priority: 3,
           subtitles: szResult.subtitles || [],
           getUrl: () => szResult.streamUrl

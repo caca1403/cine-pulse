@@ -54,8 +54,9 @@ async function withBody(req, cfRequest) {
  * başlatıp await etmeden dönerse (hls_proxy akışları) akış 'finish'
  * olayına kadar açık kalır.
  */
-export async function runNodeHandler(handler, cfRequest) {
+export async function runNodeHandler(handler, cfRequest, env = null) {
   const req = await withBody(buildRequest(cfRequest), cfRequest);
+  if (env && typeof env === 'object') req.env = env;
 
   let controller = null;
   let streamClosed = false;
@@ -122,7 +123,7 @@ export async function runNodeHandler(handler, cfRequest) {
 
   let handlerError = null;
   try {
-    await handler(req, res);
+    await handler(req, res, env);
   } catch (err) {
     handlerError = err;
   }

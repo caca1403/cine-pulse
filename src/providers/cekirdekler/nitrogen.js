@@ -24,6 +24,8 @@ import {
   m3u8eCevir,
   kaliteEtiket,
   ilki,
+  trSesAdiMi,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import {
@@ -245,14 +247,8 @@ async function oynaticiCoz(slug, host, referer) {
   const seslerJson = Array.isArray(veri.audios) ? veri.audios : [];
   const seslerM3u8 = String(pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
 
-  const trSesJson = seslerJson.some((a) => {
-    const l = String(a?.lang || '').toLowerCase();
-    const ad = String(a?.label || '').toLowerCase();
-    return l === 'tr' || l === 'tur' || /dublaj|türk|turk/i.test(ad);
-  });
-  const trSesM3u8 = seslerM3u8.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk)[^"]*"/i.test(s),
-  );
+  const trSesJson = seslerJson.some((a) => trSesAdiMi(a?.label || '', a?.lang || ''));
+  const trSesM3u8 = seslerM3u8.some(m3u8AudioSatiriTrMi);
   const trSes = trSesJson || trSesM3u8;
 
   const trAltyazi = subtitles.some((s) => s.lang.startsWith('tr') || /türk|turk/i.test(s.label));

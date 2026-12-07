@@ -18,6 +18,7 @@
    ========================================================================== */
 
 import { adayBasliklar, tmdbBilgi } from '../ortakCekirdek.js';
+import { alanYaniti } from '../alanlar.js';
 import { apiUrl } from '../../services/altyapi/apiOrigin.js';
 import {
   resolvePageInNativeWebView,
@@ -28,14 +29,33 @@ import {
 const AD = 'Fluorine';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-const KOK_A = 'https://dramadizilerim.com';
-const KOK_B = 'https://shortizle.com';
+const VARSAYILAN_KOK_A = 'https://dramadizilerim1.com';
+const KOK_B = 'https://shortizle.net';
+
+function kokAAl() {
+  try {
+    const canli = alanYaniti()?.domains?.[AD];
+    if (canli && /^https?:\/\//i.test(canli)) return String(canli).replace(/\/+$/, '');
+  } catch (_) {}
+  return VARSAYILAN_KOK_A;
+}
 
 const KIMLIK_GURULTU = new Set([
   'hd', 'full', 'vip', 'izle', 'seyret', 'film', 'dizi', 'anime', 'turkce',
   'dublaj', 'dublajli', 'dublaji', 'altyazili', 'altyazi', 'sezon', 'bolum',
-  'fragman', 'filmi', 'dizisi',
+  'bolumu', 'bolumler', 'tum', 'fragman', 'filmi', 'dizisi', 'tr', 'dub', 'sub',
+  'kisa', 'kisadizi', 'mini', 'ozel', 'sesli', 'seslendirme',
 ]);
+
+function baslikTemizle(raw) {
+  return String(raw || '')
+    .replace(/^\s*(?:\(|\[)?\s*(?:t[üu]rk[çc]e\s*)?(?:dublaj(?:l[ıi])?|altyaz[ıi](?:l[ıi])?|tr\s*dublaj|tr\s*altyaz[ıi])\s*(?:\)|\])?\s*[:\-–—|]*\s*/i, '')
+    .replace(/\s*(?:\(|\[)\s*(?:t[üu]rk[çc]e\s*)?(?:dublaj(?:l[ıi])?|altyaz[ıi](?:l[ıi])?|tr\s*dublaj|tr\s*altyaz[ıi]|full|hd|1080p)\s*(?:\)|\])\s*$/i, '')
+    .replace(/\s*(?:[İI]zle)?\s*[—–\-|]\s*(?:T[üu]rk[çc]e\s*)?(?:Dublaj(?:l[ıi])?|Altyaz[ıi](?:l[ıi])?)(?:\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m)?[\s\S]*$/i, '')
+    .replace(/\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m[\s\S]*$/i, '')
+    .replace(/\s+(?:t[üu]rk[çc]e\s+)?(?:dublaj(?:l[ıi])?|altyaz[ıi](?:l[ıi])?|full\s*hd|izle)\s*$/i, '')
+    .trim();
+}
 
 function htmlTemizle(raw) {
   return String(raw || '')
@@ -68,7 +88,8 @@ function turkceSlug(baslik) {
 
 function slugInsanlastir(slug) {
   return String(slug || '')
-    .replace(/^(?:ddz_|dml_|sz_)/i, '')
+    .replace(/^(?:ddz_|dml_|sz_|dp_|sdp_|diz_)/i, '')
+    .replace(/^dublajli[-_]/i, '')
     .replace(/-[a-z0-9]{4}$/i, '') // shortizle rastgele 4 karakter soneki
     .replace(/[-_]+/g, ' ')
     .trim();
@@ -125,7 +146,7 @@ function vttSrtMi(metin, contentType = '') {
 
 /* ── HTTP Yardımcıları (Tarayıcı/Masaüstü proxy + Node doğrudan + CF WebView) ─ */
 
-async function istekAt(url, { headers = {}, timeout = 10000, method = 'GET', rotaKodu = '', cookieKovasi = null } = {}) {
+async function istekAt(url, { headers = {}, timeout = 18000, method = 'GET', rotaKodu = '', cookieKovasi = null } = {}) {
   const tarayici = typeof window !== 'undefined';
   let hedef = url;
 
@@ -210,15 +231,20 @@ async function istekAt(url, { headers = {}, timeout = 10000, method = 'GET', rot
   return null;
 }
 
+function loopbackProxyMi(url) {
+  if (!url) return true;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(url) || /\/api\/(?:hls_)?proxy/i.test(url);
+}
+
 /* Canlı akış doğrulama: HLS (#EXTM3U) veya MP4 (200/206 + HTML değil). */
 async function akisDogrula(url, format, headers) {
-  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (!url || !/^https?:\/\//i.test(url) || loopbackProxyMi(url)) return false;
   try {
     if (format === 'm3u8') {
       const r = await fetch(url, {
         headers: { 'User-Agent': UA, ...headers, Accept: '*/*' },
         redirect: 'follow',
-        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+        signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(12000) : undefined,
       });
       if (!r.ok) return false;
       const body = await r.text().catch(() => '');
@@ -261,149 +287,168 @@ async function altyaziDogrula(adaylar) {
 
 /* ── HAT A: DramaDizilerim (/izle + /api/playback) ─────────────────────────── */
 
-async function hatAGetir({ basliklar, dogrudanSlug = '', yil = null, sezon = 1, bolum = 1 }) {
-  let slug = dogrudanSlug;
-  let kartBaslik = '';
+async function hatAGetir({ basliklar, dogrudanSlug = '', yil = null, sezon = 1, bolum = 1, dublajTercihi = false }) {
+  const kokA = kokAAl();
+  const adaySluglar = [];
+  const gorulenSlug = new Set();
+  const adayEkle = (s, kartBaslik = '') => {
+    if (!s || gorulenSlug.has(s)) return;
+    gorulenSlug.add(s);
+    adaySluglar.push({ slug: s, kartBaslik });
+  };
 
-  // 1) Doğrudan slug denemesi (HEAD hızlı kontrol)
-  if (!slug) {
+  if (dogrudanSlug) {
+    adayEkle(dogrudanSlug, '');
+  } else {
+    // 1) Doğrudan slug denemesi (HEAD hızlı kontrol; dublaj tercihi varsa dublajli- öneki önce)
     for (const b of basliklar.slice(0, 3)) {
       const s = turkceSlug(b);
       if (!s) continue;
-      const yol = bolum <= 1 && sezon <= 1 ? `/izle/${s}` : `/izle/${s}?s=${sezon}&e=${bolum}`;
-      const r = await istekAt(`${KOK_A}${yol}`, {
-        method: 'HEAD',
-        timeout: 4000,
-        rotaKodu: 'ddz',
-        headers: { Referer: `${KOK_A}/` },
-      });
-      if (r && r.ok) {
-        slug = s;
-        break;
-      }
-    }
-  }
-
-  // 2) Arama + strict kimlik kapısı
-  if (!slug) {
-    for (const b of basliklar.slice(0, 3)) {
-      if (b.length < 2) continue;
-      const r = await istekAt(`${KOK_A}/search?q=${encodeURIComponent(b)}`, {
-        timeout: 10000,
-        rotaKodu: 'ddz',
-        headers: { Referer: `${KOK_A}/` },
-      });
-      if (!r) continue;
-      const html = await r.text().catch(() => '');
-      if (!html) continue;
-
-      const kartRe = /<a[^>]+href=["'](?:https?:\/\/dramadizilerim\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-      let m;
-      while ((m = kartRe.exec(html)) !== null) {
-        const s = m[1];
-        const ic = m[2];
-        if (!/<img\b/i.test(ic) && !/url\(/i.test(ic)) continue;
-        const tM = ic.match(/alt=["']([^"']+)["']/i) || ic.match(/<h[2-6][^>]*>([\s\S]*?)<\/h[2-6]>/i);
-        const ad = htmlTemizle(tM ? tM[1] : '')
-          .replace(/\s+poster$/i, '')
-          .replace(/\s*dizi afi[şs]i$/i, '')
-          .trim() || slugInsanlastir(s);
-        if (kimlikEslesirMi(ad, basliklar, yil) || kimlikEslesirMi(slugInsanlastir(s), basliklar, yil)) {
-          slug = s;
-          kartBaslik = ad;
+      const slugDenemeleri = dublajTercihi ? [`dublajli-${s}`, s] : [s];
+      for (const denemeSlug of slugDenemeleri) {
+        const yol = bolum <= 1 && sezon <= 1 ? `/izle/${denemeSlug}` : `/izle/${denemeSlug}?s=${sezon}&e=${bolum}`;
+        const r = await istekAt(`${kokA}${yol}`, {
+          method: 'HEAD',
+          timeout: 10000,
+          rotaKodu: 'ddz',
+          headers: { Referer: `${kokA}/` },
+        });
+        if (r && r.ok) {
+          adayEkle(denemeSlug, '');
           break;
         }
       }
-      if (slug) break;
+      if (adaySluglar.length) break;
+    }
+
+    // 2) Arama + strict kimlik kapısı (tüm eşleşen slug'ları topla; dublaj tercihi varsa dublajli- öne al)
+    if (!adaySluglar.length) {
+      for (const b of basliklar.slice(0, 3)) {
+        if (b.length < 2) continue;
+        const r = await istekAt(`${kokA}/diziler?q=${encodeURIComponent(b)}`, {
+          timeout: 18000,
+          rotaKodu: 'ddz',
+          headers: { Referer: `${kokA}/` },
+        });
+        if (!r) continue;
+        const html = await r.text().catch(() => '');
+        if (!html) continue;
+
+        const bulunanlar = [];
+        const kartRe = /<a[^>]+href=["'](?:https?:\/\/dramadizilerim1?\.com)?\/dizi\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+        let m;
+        while ((m = kartRe.exec(html)) !== null) {
+          const s = m[1];
+          const ic = m[2];
+          if (!/<img\b/i.test(ic) && !/url\(/i.test(ic)) continue;
+          const tM = ic.match(/alt=["']([^"']+)["']/i) || ic.match(/<h[2-6][^>]*>([\s\S]*?)<\/h[2-6]>/i);
+          const ad = htmlTemizle(tM ? tM[1] : '')
+            .replace(/\s*(?:İzle|Izle)?\s*[—–\-|]\s*(?:Türkçe\s*)?(?:Dublajl?[ıi]|Altyaz[ıi]l?[ıi])(?:\s*[·•|\-–—]\s*\d+\s*Bölüm)?[\s\S]*$/i, '')
+            .replace(/\s*[·•|\-–—]\s*\d+\s*Bölüm[\s\S]*$/i, '')
+            .replace(/\s+poster$/i, '')
+            .replace(/\s*dizi afi[şs]i$/i, '')
+            .trim() || slugInsanlastir(s);
+          if (kimlikEslesirMi(ad, basliklar, yil) || kimlikEslesirMi(slugInsanlastir(s), basliklar, yil)) {
+            bulunanlar.push({ slug: s, kartBaslik: ad, dublaj: /dublaj/i.test(s) });
+          }
+        }
+        if (bulunanlar.length) {
+          bulunanlar.sort((a, b2) => (dublajTercihi ? (b2.dublaj - a.dublaj) : (a.dublaj - b2.dublaj)));
+          for (const item of bulunanlar.slice(0, 3)) adayEkle(item.slug, item.kartBaslik);
+          break;
+        }
+      }
     }
   }
 
-  if (!slug) return [];
+  if (!adaySluglar.length) return [];
 
-  // 3) İzleme sayfası
-  const izleYol = bolum <= 1 && sezon <= 1 ? `/izle/${slug}` : `/izle/${slug}?s=${sezon}&e=${bolum}`;
-  const izleUrl = `${KOK_A}${izleYol}`;
-  const wr = await istekAt(izleUrl, {
-    timeout: 10000,
-    rotaKodu: 'ddz',
-    headers: { Referer: `${KOK_A}/` },
-  });
-  if (!wr) return [];
-  const html = await wr.text().catch(() => '');
-  if (!html) return [];
+  for (const { slug, kartBaslik } of adaySluglar) {
+    // 3) İzleme sayfası
+    const izleYol = bolum <= 1 && sezon <= 1 ? `/izle/${slug}` : `/izle/${slug}?s=${sezon}&e=${bolum}`;
+    const izleUrl = `${kokA}${izleYol}`;
+    const wr = await istekAt(izleUrl, {
+      timeout: 10000,
+      rotaKodu: 'ddz',
+      headers: { Referer: `${kokA}/` },
+    });
+    if (!wr) continue;
+    const html = await wr.text().catch(() => '');
+    if (!html) continue;
 
-  // 3b) Sayfa başlığı kimlik kapısı (doğrudan slug verilmediyse)
-  const sayfaBaslikHam = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
-  const sayfaBaslik = htmlTemizle(sayfaBaslikHam)
-    .replace(/\s*\d+\s*\.?\s*(?:b[oö]l[uü]m|sezon)\b[\s\S]*$/i, '')
-    .replace(/\s*[|\-–]\s*Drama\s*Dizilerim[\s\S]*$/i, '')
-    .trim();
-  if (!dogrudanSlug && sayfaBaslik && !kimlikEslesirMi(sayfaBaslik, basliklar, yil)) {
-    return [];
-  }
+    // 3b) Sayfa başlığı kimlik kapısı (doğrudan slug verilmediyse)
+    const sayfaBaslikHam = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+    const sayfaBaslik = htmlTemizle(sayfaBaslikHam)
+      .replace(/\s*\d+\s*\.?\s*(?:b[oö]l[uü]m|sezon)\b[\s\S]*$/i, '')
+      .replace(/\s*[|\-–]\s*Drama\s*Dizilerim[\s\S]*$/i, '')
+      .trim();
+    if (!dogrudanSlug && sayfaBaslik && !kimlikEslesirMi(sayfaBaslik, basliklar, yil)) {
+      continue;
+    }
 
-  // 4) episodeId → /api/playback (Sec-Fetch-Site: same-origin zorunlu)
-  const epId = html.match(/data-episode-id=["']([^"']+)["']/i)?.[1]
-    || html.match(/"episodeId":"([^"]+)"/i)?.[1]
-    || '';
-  if (!epId) return [];
+    // 4) episodeId → /api/playback (Sec-Fetch-Site: same-origin zorunlu)
+    const epId = html.match(/data-episode-id=["']([^"']+)["']/i)?.[1]
+      || html.match(/"episodeId":"([^"]+)"/i)?.[1]
+      || '';
+    if (!epId) continue;
 
-  const pbRes = await istekAt(`${KOK_A}/api/playback?episodeId=${encodeURIComponent(epId)}`, {
-    timeout: 10000,
-    rotaKodu: 'ddz',
-    headers: {
+    const pbRes = await istekAt(`${kokA}/api/playback?episodeId=${encodeURIComponent(epId)}`, {
+      timeout: 10000,
+      rotaKodu: 'ddz',
+      headers: {
+        Referer: izleUrl,
+        Accept: '*/*',
+        'Sec-Fetch-Dest': 'empty',
+        'Sec-Fetch-Mode': 'cors',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+    });
+    if (!pbRes) continue;
+    const pb = await pbRes.json().catch(() => null);
+    if (!pb || !pb.url) continue;
+
+    const adayUrller = [pb.url, ...(Array.isArray(pb.fallbackUrls) ? pb.fallbackUrls : [])]
+      .filter((u) => typeof u === 'string' && u.trim())
+      .map((u) => (u.startsWith('/') ? `${kokA}${u}` : u));
+
+    const dublaj = /dublaj/i.test(`${kartBaslik} ${sayfaBaslik} ${slug}`);
+    const akisBasliklari = {
       Referer: izleUrl,
-      Accept: '*/*',
-      'Sec-Fetch-Dest': 'empty',
-      'Sec-Fetch-Mode': 'cors',
-      'Sec-Fetch-Site': 'same-origin',
-    },
-  });
-  if (!pbRes) return [];
-  const pb = await pbRes.json().catch(() => null);
-  if (!pb || !pb.url) return [];
+      Origin: kokA,
+      'User-Agent': UA,
+    };
 
-  const adayUrller = [pb.url, ...(Array.isArray(pb.fallbackUrls) ? pb.fallbackUrls : [])]
-    .filter((u) => typeof u === 'string' && u.trim())
-    .map((u) => (u.startsWith('/') ? `${KOK_A}${u}` : u));
-
-  const dublaj = /dublaj/i.test(`${kartBaslik} ${sayfaBaslik} ${slug}`);
-  const akisBasliklari = {
-    Referer: izleUrl,
-    Origin: KOK_A,
-    'User-Agent': UA,
-  };
-
-  // Altyazı adayları (varsa)
-  const hamAltyazilar = [];
-  if (Array.isArray(pb.captions)) {
-    for (const c of pb.captions) {
-      const cu = typeof c === 'string' ? c : (c?.url || c?.src || '');
-      if (!cu) continue;
-      const tam = cu.startsWith('/') ? `${KOK_A}${cu}` : cu;
-      hamAltyazilar.push({
-        url: tam,
-        src: tam,
-        label: (typeof c === 'object' && c?.label) || 'Türkçe',
-        language: (typeof c === 'object' && (c?.lang || c?.language || c?.locale)) || 'tr',
-        headers: { Referer: `${KOK_A}/`, 'User-Agent': UA },
-      });
+    // Altyazı adayları (varsa)
+    const hamAltyazilar = [];
+    if (Array.isArray(pb.captions)) {
+      for (const c of pb.captions) {
+        const cu = typeof c === 'string' ? c : (c?.url || c?.src || '');
+        if (!cu) continue;
+        const tam = cu.startsWith('/') ? `${kokA}${cu}` : cu;
+        hamAltyazilar.push({
+          url: tam,
+          src: tam,
+          label: (typeof c === 'object' && c?.label) || 'Türkçe',
+          language: (typeof c === 'object' && (c?.lang || c?.language || c?.locale)) || 'tr',
+          headers: { Referer: `${kokA}/`, 'User-Agent': UA },
+        });
+      }
     }
-  }
 
-  for (const streamUrl of adayUrller) {
-    const format = (pb.kind === 'hls' || /\.m3u8(\?|$)|mpegurl/i.test(streamUrl)) ? 'm3u8' : 'mp4';
-    const dogru = await akisDogrula(streamUrl, format, akisBasliklari);
-    if (!dogru) continue;
-    const subtitles = hamAltyazilar.length ? await altyaziDogrula(hamAltyazilar) : [];
-    return [{
-      url: streamUrl,
-      format,
-      quality: '1080p',
-      dublaj,
-      subtitles,
-      headers: akisBasliklari,
-    }];
+    for (const streamUrl of adayUrller) {
+      const format = (pb.kind === 'hls' || /\.m3u8(\?|$)|mpegurl/i.test(streamUrl)) ? 'm3u8' : 'mp4';
+      const dogru = await akisDogrula(streamUrl, format, akisBasliklari);
+      if (!dogru) continue;
+      const subtitles = hamAltyazilar.length ? await altyaziDogrula(hamAltyazilar) : [];
+      return [{
+        url: streamUrl,
+        format,
+        quality: '1080p',
+        dublaj,
+        subtitles,
+        headers: akisBasliklari,
+      }];
+    }
   }
 
   return [];
@@ -486,11 +531,11 @@ async function hatBGetir({ basliklar, dogrudanSlug = '', yil = null, sezon = 1, 
   const cookieKovasi = new Map();
   let slug = dogrudanSlug;
 
-  // 1) Arama + strict kimlik kapısı (<h3> başlığını önce oku; img alt platform logosu olabiliyor)
+  // 1) Arama + strict kimlik kapısı (shortizle.net yeni /{slug}/{bolum}/ ve eski /icerik/)
   if (!slug) {
     for (const b of basliklar.slice(0, 3)) {
       if (b.length < 2) continue;
-      const r = await istekAt(`${KOK_B}/search?q=${encodeURIComponent(b)}`, {
+      const r = await istekAt(`${KOK_B}/arama/?q=${encodeURIComponent(b)}`, {
         timeout: 10000,
         cookieKovasi,
         headers: { Referer: `${KOK_B}/`, 'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8' },
@@ -499,7 +544,24 @@ async function hatBGetir({ basliklar, dogrudanSlug = '', yil = null, sezon = 1, 
       const html = await r.text().catch(() => '');
       if (!html) continue;
 
-      const kartRe = /<a[^>]+href=["'](?:https?:\/\/shortizle\.com)?\/icerik\/([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      for (const lm of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+        try {
+          const ld = JSON.parse(lm[1]);
+          const items = ld?.mainEntity?.itemListElement || ld?.itemListElement || [];
+          for (const it of items) {
+            const sM = String(it?.url || '').match(/shortizle\.(?:net|com)\/([a-z0-9-]+)\/?$/i);
+            const ad = htmlTemizle(it?.name || '');
+            if (sM && (kimlikEslesirMi(ad, basliklar, yil) || kimlikEslesirMi(slugInsanlastir(sM[1]), basliklar, yil))) {
+              slug = sM[1];
+              break;
+            }
+          }
+          if (slug) break;
+        } catch (_) {}
+      }
+      if (slug) break;
+
+      const kartRe = /<a[^>]+href=["'](?:https?:\/\/shortizle\.(?:net|com))?\/(?:icerik\/)?([a-zA-Z0-9_-]{4,})\/?["'][^>]*>([\s\S]*?)<\/a>/gi;
       let m;
       while ((m = kartRe.exec(html)) !== null) {
         const s = m[1];
@@ -517,7 +579,26 @@ async function hatBGetir({ basliklar, dogrudanSlug = '', yil = null, sezon = 1, 
 
   if (!slug) return [];
 
-  // 2) İzleme sayfası (çerezleri yakala)
+  // 2) Yeni shortizle.net /{slug}/{bolum}/ doğrudan .mp4 dene, yoksa klasik /watch/{slug}/{S}/{E}
+  const newWatchUrl = `${KOK_B}/${encodeURIComponent(slug)}/${bolum}/`;
+  const newWr = await istekAt(newWatchUrl, {
+    timeout: 12000,
+    cookieKovasi,
+    headers: { Referer: `${KOK_B}/`, 'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8' },
+  });
+  const newHtml = newWr ? await newWr.text().catch(() => '') : '';
+  if (newHtml) {
+    const mp4M = newHtml.match(/https?:\/\/[^"'\s\\<>]+(?:\.mp4|\.m3u8)[^"'\s\\<>]*/i);
+    if (mp4M && !/trailer|fragman/i.test(mp4M[0])) {
+      const format = /\.m3u8/i.test(mp4M[0]) ? 'm3u8' : 'mp4';
+      const hdr = { Referer: newWatchUrl, Origin: KOK_B, 'User-Agent': UA };
+      if (await akisDogrula(mp4M[0], format, hdr)) {
+        const dub = /dublaj/i.test(newHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || slug);
+        return [{ url: mp4M[0], format, quality: '1080p', dublaj: dub, subtitles: [], headers: hdr }];
+      }
+    }
+  }
+
   const watchUrl = `${KOK_B}/watch/${encodeURIComponent(slug)}/${sezon}/${bolum}`;
   const wr = await istekAt(watchUrl, {
     timeout: 12000,
@@ -604,21 +685,28 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
   let dogrudanSzSlug = '';
   let aramaBasliklari = [];
   let hedefYil = null;
+  const dublajTercihi = /dublaj/i.test(hamKimlik);
 
   if (/^ddz_/i.test(hamKimlik)) {
     dogrudanDdzSlug = hamKimlik.slice(4);
-    aramaBasliklari = [slugInsanlastir(dogrudanDdzSlug)].filter(Boolean);
+    const insan = slugInsanlastir(dogrudanDdzSlug);
+    const arinmis = baslikTemizle(insan);
+    aramaBasliklari = [...new Set([arinmis || insan].filter((s) => s.length >= 2))];
   } else if (/^sz_/i.test(hamKimlik)) {
     dogrudanSzSlug = hamKimlik.slice(3);
-    aramaBasliklari = [slugInsanlastir(dogrudanSzSlug)].filter(Boolean);
+    const insan = slugInsanlastir(dogrudanSzSlug);
+    const arinmis = baslikTemizle(insan);
+    aramaBasliklari = [...new Set([arinmis || insan].filter((s) => s.length >= 2))];
   } else {
     const bilgi = await tmdbBilgi(hamKimlik, 'tv');
     if (bilgi) {
-      aramaBasliklari = adayBasliklar(bilgi);
+      aramaBasliklari = [...new Set(adayBasliklar(bilgi).map((b) => baslikTemizle(b) || b).filter((s) => s.length >= 2))];
       hedefYil = bilgi.yil || null;
     } else {
-      const temiz = hamKimlik.replace(/^dml_/i, '').trim();
-      aramaBasliklari = [...new Set([temiz, slugInsanlastir(temiz)].filter((s) => s.length >= 2))];
+      const onTemiz = hamKimlik.replace(/^(?:dml_|dp_|sdp_|diz_)/i, '').trim();
+      const arinmis = baslikTemizle(onTemiz);
+      const insan = baslikTemizle(slugInsanlastir(onTemiz));
+      aramaBasliklari = [...new Set([arinmis || onTemiz, insan].filter((s) => s.length >= 2))];
     }
   }
 
@@ -634,6 +722,7 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
       yil: hedefYil,
       sezon: sNo,
       bolum: bNo,
+      dublajTercihi,
     }).catch(() => []),
     hatBGetir({
       basliklar: aramaBasliklari,
@@ -676,5 +765,6 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
   return sonuc;
 }
 
+export { baslikTemizle, kimlikAnahtari, kimlikEslesirMi };
 if (typeof globalThis !== 'undefined') globalThis.getStreams = getStreams;
 export default getStreams;

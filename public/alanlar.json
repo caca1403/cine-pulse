@@ -53,7 +53,9 @@
     },
     "Potassium": {
       "primary": "https://www.setfilmizle.ltd",
-      "mirrors": []
+      "mirrors": [
+        "https://www.setfilmizle.lol"
+      ]
     },
     "Calcium": {
       "primary": "https://webteizle.info",
@@ -70,6 +72,10 @@
       "mirrors": [
         "https://www.hdfilmcehennemi.nl"
       ]
+    },
+    "Vanadium": {
+      "primary": "https://www.hdfilmcehennemi.land",
+      "mirrors": []
     },
     "Chromium": {
       "primary": "https://fullhdfilm.org",
@@ -99,6 +105,124 @@
     },
     "Zinc": {
       "primary": "https://a.psrectv80.xyz",
+      "mirrors": []
+    },
+    "Gallium": {
+      "primary": "https://diziroom.com",
+      "mirrors": []
+    },
+    "Germanium": {
+      "primary": "https://ha.vixolity.com",
+      "mirrors": []
+    },
+    "Arsenic": {
+      "primary": "https://vixsrc.to",
+      "mirrors": []
+    },
+    "Rubidium": {
+      "primary": "https://ha.vixolity.com",
+      "mirrors": []
+    },
+    "Strontium": {
+      "primary": "https://filmmodu.cafe",
+      "mirrors": [
+        "https://www.filmmodu.one"
+      ]
+    },
+    "Yttrium": {
+      "primary": "https://ddizimom.biz",
+      "mirrors": []
+    },
+    "Palladium": {
+      "primary": "https://hdfilmdelisi1.com",
+      "mirrors": [
+        "https://hdfilmdelisi2.com",
+        "https://hdfilmdelisi3.com",
+        "https://hdfilmdelisi4.com",
+        "https://hdfilmdelisi.one"
+      ]
+    },
+    "Zirconium": {
+      "primary": "https://www.sinemacc.com",
+      "mirrors": []
+    },
+    "Rhodium": {
+      "primary": "https://www.ddizi.tel",
+      "mirrors": []
+    },
+    "Rhodium2": {
+      "primary": "https://belgeselx.com",
+      "mirrors": [
+        "https://www.dmax.com.tr",
+        "https://www.tlctv.com.tr"
+      ]
+    },
+    "Molybdenum": {
+      "primary": "https://api.sonanime.com",
+      "mirrors": []
+    },
+    "Ruthenium": {
+      "primary": "https://next.seicode.net",
+      "mirrors": []
+    },
+    "Iodine": {
+      "primary": "https://jetfilmizle.eu",
+      "mirrors": [
+        "https://jetfilmizle.now"
+      ]
+    },
+    "Cesium": {
+      "primary": "https://puhutv.com",
+      "mirrors": []
+    },
+    "Silver": {
+      "primary": "https://www.minikago.com.tr",
+      "mirrors": [
+        "https://www.minikacocuk.com.tr"
+      ]
+    },
+    "Cadmium": {
+      "primary": "https://webdramaturkey2.com",
+      "mirrors": [
+        "https://asyafanatikleri.vip"
+      ]
+    },
+    "Tellurium": {
+      "primary": "https://www.minikago.com.tr",
+      "mirrors": [
+        "https://www.minikacocuk.com.tr"
+      ]
+    },
+    "Lanthanum": {
+      "primary": "https://webdramaturkey2.com",
+      "mirrors": [
+        "https://asyafanatikleri.vip",
+        "https://asyafanatikleri.com"
+      ]
+    },
+    "Cerium": {
+      "primary": "https://shortdizipal.com",
+      "mirrors": [
+        "https://api.dramaplus.tv",
+        "https://dramaplus.tv"
+      ]
+    },
+    "Praseodymium": {
+      "primary": "https://ddizibox.org",
+      "mirrors": [
+        "https://diziizle3.biz",
+        "https://ddizibox.click",
+        "https://ddizici.com",
+        "https://ddizici.icu",
+        "https://dizi89.life"
+      ]
+    },
+    "Neodymium": {
+      "primary": "https://siyahfilmizle.vip",
+      "mirrors": []
+    },
+    "Promethium": {
+      "primary": "https://dizilab.cc",
       "mirrors": []
     }
   }

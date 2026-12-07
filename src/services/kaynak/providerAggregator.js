@@ -12,6 +12,8 @@
 
 import { fetchDramaDizilerimEpisodeSources } from './dramaDizilerimScraper.js';
 import { fetchDramalarEpisodeSources } from './dramalarScraper.js';
+import { fetchDramaPlusEpisodeSources } from './dramaPlusScraper.js';
+import { fetchDramaIzleseneEpisodeSources } from './dramaIzleseneScraper.js';
 import { dogrulanmislariAyir } from './kaynakDogrulayici.js';
 import { torrentKaynaklariBul } from './torrentKaynak.js';
 import { kaynakTara, gercekKaynakEtiketi, oynatmaAdresi } from '../../providers/vekil.js';
@@ -895,7 +897,7 @@ export async function getStreamingServersProgressive({
     await Promise.allSettled([
       kahramanTaramasi,
       // Torrent yedek kaynakları (YTS / EZTV / apibay) — paralel, 6 sn timeout, subtitled havuzuna
-      !kisaDizi && (imdbId || targetTitle) && torrentKaynaklariBul({ type, imdbId, title: targetTitle, season, episode, signal })
+      !kisaDizi && imdbId && torrentKaynaklariBul({ type, imdbId, title: targetTitle, season, episode, signal })
         .then(res => addStreams(res, 'subtitled')).catch(() => []),
       // Dora — kesintisiz CDN 1080p HLS
       // (.catch(()=>[]) dönüş değeri AYNI; hata artık saglayiciHatasi'nda kodlanır — D-2)
@@ -907,7 +909,17 @@ export async function getStreamingServersProgressive({
       kisaDizi && fetchDramaDizilerimEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
         .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('rhea-sesli', agHataKodu(h)); return []; }),
       kisaDizi && fetchDramaDizilerimEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
-        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('rhea-altyazi', agHataKodu(h)); return []; })
+        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('rhea-altyazi', agHataKodu(h)); return []; }),
+      // Nova — DramaPlus kısa dizi hattı
+      kisaDizi && fetchDramaPlusEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+        .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('nova-sesli', agHataKodu(h)); return []; }),
+      kisaDizi && fetchDramaPlusEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('nova-altyazi', agHataKodu(h)); return []; }),
+      // Vega — DramaIzlesene kısa dizi hattı
+      kisaDizi && fetchDramaIzleseneEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+        .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('vega-sesli', agHataKodu(h)); return []; }),
+      kisaDizi && fetchDramaIzleseneEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('vega-altyazi', agHataKodu(h)); return []; })
     ]);
 
     /* DOĞRULAMA KAPISI KAPANIŞI — tüm sağlayıcılar bitti, kuyrukta kalan

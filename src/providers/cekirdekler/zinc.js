@@ -204,6 +204,15 @@ function kaliteCikar(src, master = '') {
   return '720p';
 }
 
+function gercekAkisUrl(yanitUrl, hamUrl) {
+  const u = String(yanitUrl || '').trim();
+  if (!u) return hamUrl;
+  if (/\/api\/(?:proxy|hls_proxy)|^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/api\//i.test(u)) {
+    return hamUrl;
+  }
+  return u;
+}
+
 async function kaynakDogrula(src, meta) {
   const url = String(src?.url || '').trim();
   if (!/^https?:\/\//i.test(url)) return null;
@@ -221,7 +230,7 @@ async function kaynakDogrula(src, meta) {
         name: AD,
         title: `${AD} ${kal} · ${meta.ek}`,
         displayName: `${AD} ${kal} · ${meta.ek}`,
-        url: r.url || url,
+        url: gercekAkisUrl(r.url, url),
         quality: kal,
         format: 'm3u8',
         isHls: true,
@@ -249,7 +258,7 @@ async function kaynakDogrula(src, meta) {
         name: AD,
         title: `${AD} ${kal} · ${meta.ek}`,
         displayName: `${AD} ${kal} · ${meta.ek}`,
-        url: r.url || url,
+        url: gercekAkisUrl(r.url, url),
         quality: kal,
         format: 'mp4',
         isHls: false,

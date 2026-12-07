@@ -2,7 +2,9 @@ import { getAnonymousSourceLabel, getSourceFamily, SOURCE_FAMILIES } from '../..
 import { tmdbBilgiTohumla } from '../../providers/ortakCekirdek.js';
 import { nativeOynaticiVar, nativeOynat, nativeKapat, nativeModAc, nativeKonumSaniye, nativeSureSaniye, nativeOynuyorMu, nativeSarmala, nativeAtla, nativeDevam, nativeDuraklat, nativeDurumDegistir, nativeHiz, nativeSes, nativeBackdrop, nativeKaynakDurumuGonder, nativeDurum, nativeIzler, nativeIzSec, nativeOran, nativeDondur, androidDogrulamaKopru } from '../../services/platform/nativePlayer.js';
 import { motorVar as torrentMotorVar, motorBaslat as torrentMotorBaslat, motorDurdur as torrentMotorDurdur } from '../../services/platform/torrentYerel.js';
+import { extractInfoHash, buildPlayUrl, pollTorrentStatus, isP2pAvailable } from '../../services/dogrudan/p2pService.js';
 import { nativeAltyazilariHazirla } from '../../services/icerik/altyaziServisi.js';
+import { hibritTrDublajBagla } from '../../services/dogrudan/multiDubEndgame.js';
 import { yayinSesBilgisi, sesEtiketi, dilAlgila } from '../../services/icerik/sesIzleyici.js';
 import { kaliteUyar, kaliteFiltrele, normalizeKaliteTercihi } from '../../services/icerik/kaliteFiltre.js';
 import { createPlayerScope, renderPlayerIcons } from './playerLifecycle.js';
@@ -922,7 +924,7 @@ export async function openPlayerModal({
           }
           nativeOynatma.aktif = false;
           nativeBekcisiniDurdur();
-        } else if (++akilliSn >= (torrentCanli ? 120 : 35)) {
+        } else if (++akilliSn >= (torrentCanli ? 120 : (playerVariant === 'short-drama' ? 45 : 35))) {
           /* Torrent akışı ExoPlayer'a bağlandığında ilk parçalar (mkv Cues
              dosya sonunda) inmeden süre 0 kalır; 35 sn "sinyal yok" failover'ı
              torrent'u her seferinde oynatamadan atıyordu (ölçüldü 2026-10-25).
@@ -1185,6 +1187,26 @@ export async function openPlayerModal({
   let currentServerIndex = 0;
   const getSourceContentKey = () => `${type}:${tmdbId || cleanSeriesName}:s${currentSeason}:e${currentEpisode}`;
   let categorizedServers = { dubbed: [], subtitled: [] };
+  let hariciTrSes = null; // { url, name, isHls, headers, isBlob }
+  const hibritSesUygula = (srvObj) => {
+    if (!srvObj || typeof srvObj !== 'object') return;
+    const havuz = [
+      ...(Array.isArray(categorizedServers?.dubbed) ? categorizedServers.dubbed : []),
+      ...(Array.isArray(activeServers) ? activeServers : []),
+    ];
+    hibritTrDublajBagla(
+      srvObj,
+      havuz,
+      hariciTrSes
+        ? {
+          hariciSesUrl: hariciTrSes.url,
+          hariciSesAdi: hariciTrSes.name,
+          hariciSesIsHls: hariciTrSes.isHls,
+          hariciSesHeaders: hariciTrSes.headers || null,
+        }
+        : {},
+    );
+  };
   let isSearching = true;
   let hasPlayerStartedPlaying = false;
   let currentImdbId = null; // Resolved asynchronously when available
@@ -2060,10 +2082,11 @@ export async function openPlayerModal({
   // (ExoPlayer) sıradan bir satır gibi oynar. Tarayıcı/WebTorrent penceresi
   // Android'de ASLA açılmaz — kullanıcı kuralı.
   var torrentCanli = null; // { magnet, url } — akış bağlanınca dolar (var: updateActiveSourceLabel daha erken çağrılabilir)
+  let torrentMasaustuAbort = null;
 
-  const torrentSatiraGec = (url) => {
+  const torrentSatiraGec = (url, zorla = false) => {
     const idx = activeServers.findIndex(x => x.streamUrl === url);
-    if (idx < 0 || (currentServerIndex === idx && hasPlayerStartedPlaying)) return;
+    if (idx < 0 || (!zorla && currentServerIndex === idx && hasPlayerStartedPlaying)) return;
     currentServerIndex = idx;
     failoverCountInSession = 0;
     updateActiveSourceLabel();
@@ -2072,18 +2095,123 @@ export async function openPlayerModal({
     playerDurumGizle();
   };
 
-  const torrentYedekAc = (magnet, neden = 'Bağlanamadı.') => {
+  const torrentYedekAc = (magnet, neden = 'Bağlanamadı.', hedefSrv = null) => {
     // KULLANICI KURALI (2026-10-25): tarayıcı/tabanlı torrent penceresi bu
     // uygulamanın HİÇBİR platformunda açılmaz — eski oynatıcı tamamen silindi.
-    // Motor yoksa ya da bağlanamadıysa dürüst mesaj verilir.
+    // Motor yoksa ya da bağlanamadıysa (örn. 1 peer takılması) satır
+    // başarısız işaretlenir ve diğer canlı kaynağa otomatik düşülür.
     void magnet;
-    playerDurumGoster('Torrent açılamadı', `${neden} Başka bir torrent satırı dene.`);
-    showToast(`Torrent açılamadı: ${neden}`, 'error');
+    if (torrentMasaustuAbort) {
+      try { torrentMasaustuAbort.abort(); } catch (_) { }
+      torrentMasaustuAbort = null;
+    }
+    torrentCanli = null;
+    try { torrentMotorDurdur(); } catch (_) { }
+    const hedef = hedefSrv || activeServers[currentServerIndex];
+    if (hedef) {
+      hedef.failed = true;
+      hedef.failReason = neden;
+      if (!isOfflinePlayback) {
+        try { rememberFailedSource({ contentKey: getSourceContentKey(), category: currentCategory, source: hedef }); } catch (_) { }
+      }
+    }
+    const ayniDilKalan = (activeServers || []).some((s) => s && s !== hedef && !s.failed && s.autoPlayable !== false);
+    const karsiDil = currentCategory === 'dubbed' ? 'subtitled' : 'dubbed';
+    const karsiDilKalan = (categorizedServers?.[karsiDil] || []).some((s) => s && s !== hedef && !s.failed && s.autoPlayable !== false);
+    if (ayniDilKalan || karsiDilKalan) {
+      playerDurumGoster('Torrent eşleri bulunamadığı için hata', `${neden} Sonraki oynatılabilir kaynağa geçiliyor…`);
+      showToast('Torrent eşleri bulunamadığı için hata — sonraki kaynağa geçiliyor.', 'error');
+      triggerAutoFailover(neden);
+      return;
+    }
+    playerDurumGoster('Torrent eşleri bulunamadığı için hata', `${neden} Başka bir kaynak dene.`);
+    showToast('Torrent eşleri bulunamadığı için hata', 'error');
   };
 
-  const torrentYerelOynat = (magnet) => {
+  const torrentMasaustuOynat = async (magnet, hedefSrv = null) => {
+    const parsed = extractInfoHash(magnet);
+    if (!parsed.ok) {
+      torrentYedekAc(magnet, parsed.reason, hedefSrv);
+      return;
+    }
+    if (torrentMasaustuAbort) {
+      try { torrentMasaustuAbort.abort(); } catch (_) { }
+    }
+    const ctrl = new AbortController();
+    torrentMasaustuAbort = ctrl;
+    playbackScope.add(() => { try { ctrl.abort(); } catch (_) { } });
+
+    torrentCanli = null;
+    playerDurumGoster('Torrent bağlanıyor', 'Eşler aranıyor; yayın hazır olunca oynatıcıda başlar…');
+    showToast('⏳ Torrent eşleri aranıyor — hazır olunca yayın başlayacak.', 'info');
+
+    let final;
+    try {
+      final = await pollTorrentStatus(parsed.hash, {
+        fileIdx: parsed.fileIdx,
+        timeoutMs: 25000,
+        stallTimeoutMs: 14000,
+        intervalMs: 1500,
+        signal: ctrl.signal,
+        onUpdate: (st) => {
+          if (closed || ctrl.signal.aborted) return;
+          playerDurumGoster('Torrent bağlanıyor', `${st.message || 'Eşler aranıyor…'} (${st.peers || 0} eş)`);
+        },
+      });
+    } catch (err) {
+      if (!closed && !ctrl.signal.aborted) {
+        torrentYedekAc(magnet, err?.message || 'Yerel torrent sunucusuna bağlanılamadı.', hedefSrv);
+      }
+      return;
+    }
+
+    if (closed || ctrl.signal.aborted || final.state === 'cancelled') return;
+    if (final.state === 'ready') {
+      if (final.playable === false && !final.ffmpegAvailable) {
+        torrentYedekAc(magnet, 'Tarayıcı bu torrent biçimini (MKV/HEVC) desteklemiyor.', hedefSrv);
+        return;
+      }
+      let playUrl = '';
+      try {
+        playUrl = buildPlayUrl(parsed.hash, parsed.fileIdx, {
+          transcode: Boolean(final.playable === false && final.ffmpegAvailable),
+        });
+      } catch (err) {
+        torrentYedekAc(magnet, err?.message || 'Yerel akış adresi oluşturulamadı.', hedefSrv);
+        return;
+      }
+      torrentCanli = { magnet, url: playUrl };
+      if (hedefSrv) {
+        hedefSrv.streamUrl = playUrl;
+        hedefSrv.url = playUrl;
+        hedefSrv.isDirectVideo = true;
+        hedefSrv.isTorrent = true;
+        if (final.videoFile) hedefSrv.baslik = final.videoFile;
+      } else if (!activeServers.some(x => x.streamUrl === playUrl)) {
+        activeServers.push({
+          streamUrl: playUrl,
+          url: playUrl,
+          isDirectVideo: true,
+          isTorrent: true,
+          kalite: 'auto',
+          source: 'Torrent',
+          eklentiAdi: 'Torrent',
+          baslik: final.videoFile || final.name || 'Torrent yayını',
+        });
+      }
+      const hedefTorrentSrv = hedefSrv || activeServers.find(x => x.streamUrl === playUrl);
+      hibritSesUygula(hedefTorrentSrv);
+      torrentSatiraGec(playUrl, true);
+      showToast(`🔽 Torrent bağlı: ${final.videoFile || final.name || 'yayın'}`, 'success');
+      return;
+    }
+    torrentYedekAc(magnet, final.message || 'Torrent eşleri bulunamadığı için hata', hedefSrv);
+  };
+
+  const torrentYerelOynat = (magnet, hedefSrv = null) => {
     torrentCanli = null; // yeni tarama: eski akışın durdurma koruması devre dışı
     let yayindaGeldi = false;
+    let ilkDusukPeerZamani = null;
     // YEREL HAT (2026-10-26): kullanıcı torrent'i seçince mevcut normal kanal
     // akmaya devam ediyordu → kullanıcı "yanıt yok" sanıp normal kanala
     // dönüyordu. Tap'la mevcut oynatmayı duraklat; sayfanın görünür durumu
@@ -2091,55 +2219,93 @@ export async function openPlayerModal({
     try { nativeDuraklat(); } catch (_) { }
     playerDurumGoster('Torrent bağlanıyor', 'Parçalar indiriliyor; yayın hazır olunca ExoPlayer ile başlar. (~10-30 sn)');
     showToast('⏳ Torrent motoru açılıyor — parçalar inince yayın bağlanacak.', 'info');
-    // Sessiz asılı kalma koruması: 120 sn'de hiçbir olay gelmezse dürüst mesaj
-    // (45 sn, yavaş peer/atmosfer'de metadata'yı kaçırıyordu — ölçüldü 2026-10-26).
+    // Sessiz asılı kalma koruması: 35 sn'de yayın bağlanmazsa sıradaki kaynağa geç.
     const zamanAsimi = setTimeout(() => {
       if (closed || yayindaGeldi || torrentCanli) return;
-      torrentYedekAc(magnet, 'Torrent 120 saniyede bağlanamadı (peer bulunamadı).');
-    }, 120000);
+      torrentYedekAc(magnet, 'Torrent 35 saniyede bağlanamadı (peer bulunamadı).', hedefSrv);
+    }, 35000);
     const basladi = torrentMotorBaslat(magnet, (o) => {
       if (closed) return;
       if (o.durum === 'yayinda') {
+        if (yayindaGeldi && torrentCanli && torrentCanli.url === o.url) return;
         yayindaGeldi = true;
         clearTimeout(zamanAsimi);
         torrentCanli = { magnet, url: o.url };
-        if (!activeServers.some(x => x.streamUrl === o.url)) {
+        if (hedefSrv) {
+          hedefSrv.streamUrl = o.url;
+          hedefSrv.url = o.url;
+          hedefSrv.isDirectVideo = true;
+          hedefSrv.isTorrent = true;
+          if (o.ad) hedefSrv.baslik = o.ad;
+        } else if (!activeServers.some(x => x.streamUrl === o.url)) {
           activeServers.push({
             streamUrl: o.url,
+            url: o.url,
             isDirectVideo: true,
+            isTorrent: true,
             kalite: 'auto',
             source: 'Torrent',
             eklentiAdi: 'Torrent',
             baslik: o.ad || 'Torrent yayını'
           });
         }
-        torrentSatiraGec(o.url);
+        const hedefAndroidTorrent = hedefSrv || activeServers.find(x => x.streamUrl === o.url);
+        hibritSesUygula(hedefAndroidTorrent);
+        torrentSatiraGec(o.url, true);
         showToast(`🔽 Torrent bağlı: ${o.ad || 'dosya'} — ExoPlayer ile oynuyor.`, 'success');
+      } else if (o.durum === 'durum' && !yayindaGeldi && !torrentCanli) {
+        const peerSayisi = Number(o.peer) || 0;
+        const ilerle = Number(o.ilerle) || 0;
+        if (peerSayisi <= 1 && ilerle === 0) {
+          if (ilkDusukPeerZamani === null) ilkDusukPeerZamani = Date.now();
+          else if (Date.now() - ilkDusukPeerZamani >= 18000) {
+            clearTimeout(zamanAsimi);
+            torrentYedekAc(magnet, `Yeterli eş bulunamadı (${peerSayisi} peer takılması).`, hedefSrv);
+          }
+        } else {
+          ilkDusukPeerZamani = null;
+        }
       } else if (o.durum === 'hata' && !torrentCanli) {
         clearTimeout(zamanAsimi);
-        torrentYedekAc(magnet, o.mesaj);
+        torrentYedekAc(magnet, o.mesaj, hedefSrv);
       }
       // 'durum' olayı (hb/peer/ilerle): oynatıcı tamponlaması gösterge için yeterli.
     });
-    if (!basladi) { clearTimeout(zamanAsimi); torrentYedekAc(magnet, 'Torrent motoru bu cihazda başlatılamadı.'); }
+    if (!basladi) { clearTimeout(zamanAsimi); torrentYedekAc(magnet, 'Torrent motoru bu cihazda başlatılamadı.', hedefSrv); }
   };
 
-  const pulsarMagnetAc = (magnet) => {
+  const pulsarMagnetAc = (magnet, hedefSrv = null) => {
     const m = String(magnet || '');
     if (!m.startsWith('magnet:')) return;
-    // Masaüstünde yerel P2P motoru varsa içeride oynat (#5 eklenti magnetleri).
-    if (window.CinePulseDesktop?.isDesktop) {
-      import('../modals/P2pModal.js').then(({ openP2pModal }) => openP2pModal({ magnet: m })).catch(() => { });
+    if (isP2pAvailable()) {
+      if (torrentCanli && torrentCanli.magnet === m) {
+        if (hedefSrv) {
+          hedefSrv.streamUrl = torrentCanli.url;
+          hedefSrv.url = torrentCanli.url;
+          hedefSrv.isDirectVideo = true;
+        }
+        torrentSatiraGec(torrentCanli.url, true);
+        return;
+      }
+      torrentMasaustuOynat(m, hedefSrv);
       return;
     }
     if (torrentMotorVar()) {
       // Aynı torrent zaten akıyor → motoru yeniden başlatmadan satırına geç.
-      if (torrentCanli && torrentCanli.magnet === m) { torrentSatiraGec(torrentCanli.url); return; }
-      torrentYerelOynat(m);
+      if (torrentCanli && torrentCanli.magnet === m) {
+        if (hedefSrv) {
+          hedefSrv.streamUrl = torrentCanli.url;
+          hedefSrv.url = torrentCanli.url;
+          hedefSrv.isDirectVideo = true;
+        }
+        torrentSatiraGec(torrentCanli.url, true);
+        return;
+      }
+      torrentYerelOynat(m, hedefSrv);
       return;
     }
-    // Mobil/web (motor yok): uygulama içi WebTorrent motoru (#5 yedeği).
-    torrentYedekAc(m);
+    // Mobil/web (motor yok): dürüst mesaj göster ve varsa diğer kaynağa geç.
+    torrentYedekAc(m, 'Torrent motoru bu platformda kullanılamıyor (masaüstü veya Android uygulaması gerekir).', hedefSrv);
   };
 
   const pulsarSatirlariEkle = (listEl) => {
@@ -2965,7 +3131,7 @@ export async function openPlayerModal({
           referer: currentSrv.referer || '',
           headers: currentSrv.headers || undefined,
           cache: false,
-          timeoutMs: 12000
+          timeoutMs: playerVariant === 'short-drama' ? 20000 : 12000
         }).then((cozuldu) => {
           if (closed || activeServers[currentServerIndex] !== currentSrv) return;
           if (cozuldu?.streamUrl) {
@@ -3052,7 +3218,7 @@ export async function openPlayerModal({
     // are priority-sorted, so a manually selected low-priority source may be
     // the last item; wrap to the beginning instead of stranding the viewer on
     // an error screen.
-    const isCurrentDirect = currentSrv && (currentSrv.isDirectVideo || currentSrv.isHls || currentSrv.isMkv || !currentSrv.isTorrent);
+    const isCurrentDirect = Boolean(currentSrv && !currentSrv.isTorrent && (currentSrv.isDirectVideo || currentSrv.isHls || currentSrv.isMkv));
     let nextIndex = -1;
     for (let offset = 1; offset < activeServers.length; offset++) {
       const idx = (currentServerIndex + offset) % activeServers.length;
@@ -3450,31 +3616,44 @@ export async function openPlayerModal({
     const isDirectPlayable = Boolean(
       srv.isDirectVideo ||
       srv.isHls ||
-      (srv.streamUrl && !srv.streamUrl.startsWith('magnet:') && (srv.streamUrl.includes('.m3u8') || srv.streamUrl.includes('.mp4') || srv.streamUrl.includes('.mkv') || srv.streamUrl.includes('/torrent/')))
+      (srv.streamUrl && !srv.streamUrl.startsWith('magnet:') && (
+        srv.streamUrl.includes('.m3u8') ||
+        srv.streamUrl.includes('.mp4') ||
+        srv.streamUrl.includes('.mkv') ||
+        srv.streamUrl.includes('/torrent/') ||
+        /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:f|torrent\/)/i.test(srv.streamUrl)
+      ))
     );
 
     if (isDirectPlayable) {
+      hibritSesUygula(srv);
       const streamUrl = getStreamSafeUrl(srv);
 
-      // Dual-Audio Toggle Bar (shown when hybrid dubbed audio is available and separate from main video)
+      // Dual-Audio Toggle Bar (shown when hybrid dubbed audio is available or torrent stream can attach external TR audio)
       const isSameStream = srv.dubbedAudioUrl && (streamUrl === srv.dubbedAudioUrl);
       const hasDubbedAudio = srv.dubbedAudioUrl && srv.dubbedAudioUrl.length > 5 && !isSameStream;
-      const dualAudioBarHTML = hasDubbedAudio ? `
+      const showDualAudioBar = hasDubbedAudio || Boolean(srv.isTorrent && !isNativeAndroidApp());
+      const dualAudioBarHTML = showDualAudioBar ? `
         <div class="dual-audio-bar" id="dual-audio-bar">
           <div class="dual-audio-label">
             <i data-lucide="headphones" style="width: 14px; height: 14px; color: #dfff76;"></i>
             <span>Ses Kaynağı:</span>
           </div>
           <div class="dual-audio-toggle">
-            <button id="btn-audio-original" class="dual-audio-btn ${currentCategory === 'subtitled' ? 'active' : ''}" title="Orijinal Ses">
+            <button id="btn-audio-original" class="dual-audio-btn ${(!hasDubbedAudio || currentCategory === 'subtitled') ? 'active' : ''}" title="Orijinal Ses">
               <span>🇬🇧 Orijinal</span>
             </button>
+            ${hasDubbedAudio ? `
             <button id="btn-audio-dubbed" class="dual-audio-btn ${currentCategory === 'dubbed' ? 'active' : ''}" title="Türkçe Dublaj Sesi">
               <span>🎙️ TR Dublaj</span>
+            </button>` : ''}
+            <button id="btn-external-tr-audio" class="dual-audio-btn" title="Harici Türkçe ses dosyası seç">
+              <span>📂 Harici TR Ses</span>
             </button>
+            <input type="file" id="cp-external-tr-audio-input" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav,.opus,.m3u8" style="display:none;" />
           </div>
           <span class="dual-audio-source-name" title="${srv.dubbedAudioName || ''}">
-            Ses: ${srv.dubbedAudioName || 'TR Dublaj'}
+            ${hasDubbedAudio ? `Ses: ${srv.dubbedAudioName || 'TR Dublaj'}` : 'Harici TR ses bağlanabilir'}
           </span>
         </div>
       ` : '';
@@ -7132,6 +7311,11 @@ export async function openPlayerModal({
     }
 
     let srv = activeServers[currentServerIndex];
+    const hamTorrentUrl = String(srv?.streamUrl || srv?.url || '').trim();
+    if (srv && (srv.isTorrent || hamTorrentUrl.startsWith('magnet:')) && hamTorrentUrl.startsWith('magnet:')) {
+      pulsarMagnetAc(hamTorrentUrl, srv);
+      return;
+    }
     /* TEŞHİS (2026-11-13): "Devam Et" kaynak sürekliliğinin canlı E2E'de
        doğrulanabilmesi için seçilen ilk kaynak ailesi kaydedilir. Üretim
        davranışını etkilemez; yalnız pencere üzerinde küçük bir geçmiş tutar. */
@@ -7279,7 +7463,14 @@ export async function openPlayerModal({
     const isDirectPlayable = Boolean(
       srv?.isDirectVideo ||
       srv?.isHls ||
-      (srv?.streamUrl && !srv.streamUrl.startsWith('magnet:') && (srv.streamUrl.includes('.m3u8') || srv.streamUrl.includes('.txt') || srv.streamUrl.includes('.mp4') || srv.streamUrl.includes('.mkv') || srv.streamUrl.includes('/torrent/')))
+      (srv?.streamUrl && !srv.streamUrl.startsWith('magnet:') && (
+        srv.streamUrl.includes('.m3u8') ||
+        srv.streamUrl.includes('.txt') ||
+        srv.streamUrl.includes('.mp4') ||
+        srv.streamUrl.includes('.mkv') ||
+        srv.streamUrl.includes('/torrent/') ||
+        /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:f|torrent\/)/i.test(srv.streamUrl)
+      ))
     );
     // GEÇİCİ TANI (2026-10-25): halka tampon — CDP ile okunur.
     try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'GIRIS', (srv?.displayName || srv?.name || '?'), isDirectPlayable ? 'D' : 'E', String(srv?.streamUrl || srv?.url || '').slice(0, 90)]); if (window.__cpLog.length > 120) window.__cpLog.shift(); } catch (_) { }
@@ -7339,11 +7530,16 @@ export async function openPlayerModal({
             season: currentSeason,
             episode: currentEpisode
           };
+          const isLocalLoopbackTorrent = Boolean(
+            srv?.isTorrent || /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(String(streamUrl || ''))
+          );
           const [sesBilgi, altyazilar] = await Promise.all([
-            Promise.race([
-              yayinSesBilgisi(streamUrl).catch(() => null),
-              new Promise((cozum) => setTimeout(() => cozum(null), 2500))
-            ]),
+            isLocalLoopbackTorrent
+              ? Promise.resolve(null)
+              : Promise.race([
+                yayinSesBilgisi(streamUrl).catch(() => null),
+                new Promise((cozum) => setTimeout(() => cozum(null), 2500))
+              ]),
             Promise.race([
               nativeAltyazilariHazirla(altyaziGirdisi, { enFazla: 3, srv }).catch(() => []),
               new Promise((cozum) => setTimeout(() => cozum([]), 6000))
@@ -7367,10 +7563,13 @@ export async function openPlayerModal({
           }
           let kaynakMetni = String(srv?.displayName || srv?.name || '');
           try { kaynakMetni = getSourceLabel(srv) + ' ' + kaynakMetni; } catch (_) { }
-          const dilTahmini = dilAlgila({
+          let dilTahmini = dilAlgila({
             kaynakAdi: kaynakMetni,
             url: streamUrl, bilgi: sesBilgi, altyaziVar: altyazilar.length > 0
           });
+          if (currentCategory === 'dubbed' && (srv?.trSes === true || srv?.dilDurumu === 'dublaj' || sesBilgi?.turkceVar)) {
+            dilTahmini = 'dublaj';
+          }
           try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'DIL', dilTahmini || '-', kaynakMetni.slice(0, 40)]); } catch (_) { }
           syncNativeKaynakDurumu();
           if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini)) {
@@ -7438,11 +7637,16 @@ export async function openPlayerModal({
             season: currentSeason,
             episode: currentEpisode
           };
+          const isLocalLoopbackTorrent = Boolean(
+            srv?.isTorrent || /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\//i.test(String(streamUrl || ''))
+          );
           const [sesBilgi, altyazilar] = await Promise.all([
-            Promise.race([
-              yayinSesBilgisi(streamUrl).catch(() => null),
-              new Promise((cozum) => setTimeout(() => cozum(null), 2500))
-            ]),
+            isLocalLoopbackTorrent
+              ? Promise.resolve(null)
+              : Promise.race([
+                yayinSesBilgisi(streamUrl).catch(() => null),
+                new Promise((cozum) => setTimeout(() => cozum(null), 2500))
+              ]),
             Promise.race([
               nativeAltyazilariHazirla(altyaziGirdisi, { enFazla: 3, srv }).catch(() => []),
               new Promise((cozum) => setTimeout(() => cozum([]), 6000))
@@ -7461,10 +7665,13 @@ export async function openPlayerModal({
           }
           let kaynakMetni = String(srv?.displayName || srv?.name || '');
           try { kaynakMetni = getSourceLabel(srv) + ' ' + kaynakMetni; } catch (_) { }
-          const dilTahmini = dilAlgila({
+          let dilTahmini = dilAlgila({
             kaynakAdi: kaynakMetni,
             url: streamUrl, bilgi: sesBilgi, altyaziVar: altyazilar.length > 0
           });
+          if (currentCategory === 'dubbed' && (srv?.trSes === true || srv?.dilDurumu === 'dublaj' || sesBilgi?.turkceVar)) {
+            dilTahmini = 'dublaj';
+          }
           try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'DIL', dilTahmini || '-', kaynakMetni.slice(0, 40)]); } catch (_) { }
           syncNativeKaynakDurumu();
           if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini)) {
@@ -7510,6 +7717,9 @@ export async function openPlayerModal({
             const parsed = new URL(streamUrl);
             if (
               parsed.origin !== window.location.origin &&
+              parsed.hostname !== '127.0.0.1' &&
+              parsed.hostname !== 'localhost' &&
+              !streamUrl.includes('/torrent/') &&
               !streamUrl.includes('/api/stream-proxy') &&
               !streamUrl.includes('/api/hls_proxy')
             ) {
@@ -7638,21 +7848,24 @@ export async function openPlayerModal({
               triggerAutoFailover('Yayın akışı durdu (otomatik yedek)');
             }
           }, 3000);
+          const hlsTrSesMi = (t) => /t[üu]rk|dublaj|\b(?:tr|tur|trk)\b/i.test(String(t?.name || ''))
+            || /^(?:tr|tur|trk)(?:[-_]|$)/i.test(String(t?.lang || '').trim());
+          const hlsSesIziniUygula = () => {
+            if (!hls.audioTracks || hls.audioTracks.length <= 1) return;
+            const trIdx = hls.audioTracks.findIndex(hlsTrSesMi);
+            if (currentCategory === 'subtitled') {
+              const origIdx = hls.audioTracks.findIndex((t) => !hlsTrSesMi(t));
+              if (origIdx !== -1 && hls.audioTrack !== origIdx) {
+                hls.audioTrack = origIdx;
+              }
+            } else if (trIdx !== -1 && hls.audioTrack !== trIdx) {
+              hls.audioTrack = trIdx;
+            }
+          };
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             // Çift sesli HLS akışlarında aktif sekmeye göre ses izi seç:
             // Dublaj sekmesinde Türkçe ses, Altyazılı sekmesinde özgün/yabancı ses.
-            if (hls.audioTracks && hls.audioTracks.length > 1) {
-              const trTest = (t) => /tr|tur|turk/i.test(t.name || '') || /tr|tur/i.test(t.lang || '');
-              const trIdx = hls.audioTracks.findIndex(trTest);
-              if (currentCategory === 'subtitled') {
-                const origIdx = hls.audioTracks.findIndex(t => !trTest(t));
-                if (origIdx !== -1 && hls.audioTrack !== origIdx) {
-                  hls.audioTrack = origIdx;
-                }
-              } else if (trIdx !== -1 && hls.audioTrack !== trIdx) {
-                hls.audioTrack = trIdx;
-              }
-            }
+            hlsSesIziniUygula();
             applySafeSeek();
             const playPromise = videoEl.play();
             if (playPromise !== undefined) {
@@ -7663,11 +7876,12 @@ export async function openPlayerModal({
             }
           });
           hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+            hlsSesIziniUygula();
             const audioSub = document.querySelector('#custom-menu-active-audio');
             if (audioSub && hls.audioTracks && hls.audioTracks.length > 1) {
               const act = hls.audioTracks[hls.audioTrack];
               let label = act ? (act.name || act.lang || `Ses ${hls.audioTrack + 1}`) : 'Otomatik';
-              if (/tr|turk/i.test(label)) label = 'Türkçe Dublaj';
+              if (hlsTrSesMi(act)) label = 'Türkçe Dublaj';
               else if (/en|eng|orig/i.test(label)) label = 'Orijinal (İngilizce)';
               audioSub.textContent = label;
             }
@@ -7872,6 +8086,33 @@ export async function openPlayerModal({
         const btnOriginal = document.getElementById('btn-audio-original');
         const btnDubbed = document.getElementById('btn-audio-dubbed');
 
+        const btnExtTrAudio = document.getElementById('btn-external-tr-audio');
+        const extTrAudioInput = document.getElementById('cp-external-tr-audio-input');
+        if (btnExtTrAudio && extTrAudioInput) {
+          btnExtTrAudio.onclick = (e) => {
+            e.stopPropagation();
+            extTrAudioInput.click();
+          };
+          extTrAudioInput.onchange = (e) => {
+            const file = e.target?.files?.[0];
+            if (!file) return;
+            try {
+              if (hariciTrSes?.isBlob && hariciTrSes.url) URL.revokeObjectURL(hariciTrSes.url);
+            } catch (_) { }
+            const blobUrl = URL.createObjectURL(file);
+            hariciTrSes = {
+              url: blobUrl,
+              name: file.name || 'Harici TR Ses',
+              isHls: /\.m3u8$/i.test(file.name || ''),
+              headers: null,
+              isBlob: true,
+            };
+            hibritSesUygula(srv);
+            showToast(`🎙️ Harici TR ses bağlandı: ${hariciTrSes.name}`, 'success');
+            updatePlayerContainer();
+          };
+        }
+
         if (dubbedAudioEl && srv.dubbedAudioUrl) {
           let currentAudioTrack = currentCategory === 'dubbed' ? 'dubbed' : 'original';
           let audioHlsInitialized = false;
@@ -7879,8 +8120,24 @@ export async function openPlayerModal({
           const ensureDubbedAudioLoaded = () => {
             if (audioHlsInitialized || !dubbedAudioEl || !srv.dubbedAudioUrl) return;
             audioHlsInitialized = true;
-            const dubbedUrl = srv.dubbedAudioUrl;
+            let dubbedUrl = srv.dubbedAudioUrl;
             const isAudioHls = dubbedUrl.includes('.m3u8') || srv.dubbedAudioIsHls;
+            if (!isNativeAndroidApp() && /^https?:\/\//i.test(dubbedUrl)) {
+              try {
+                const parsedDub = new URL(dubbedUrl);
+                if (
+                  parsedDub.origin !== window.location.origin &&
+                  parsedDub.hostname !== '127.0.0.1' &&
+                  parsedDub.hostname !== 'localhost' &&
+                  !dubbedUrl.includes('/api/stream-proxy') &&
+                  !dubbedUrl.includes('/api/hls_proxy')
+                ) {
+                  const dubRef = (srv?.dubbedAudioHeaders && (srv.dubbedAudioHeaders.Referer || srv.dubbedAudioHeaders.referer)) || `${parsedDub.origin}/`;
+                  const dubOrigin = srv?.dubbedAudioHeaders?.Origin || srv?.dubbedAudioHeaders?.origin || '';
+                  dubbedUrl = mediaPlaybackProxyUrl(dubbedUrl, dubRef, dubOrigin, srv?.dubbedAudioHeaders || null);
+                }
+              } catch (_) { }
+            }
 
             if (isAudioHls && Hls.isSupported()) {
               const audioHls = new Hls({
@@ -7893,6 +8150,16 @@ export async function openPlayerModal({
                 fragLoadingTimeOut: 25000
               });
               activeAudioHlsInstance = audioHls;
+              const dubTrSesMi = (t) => /t[üu]rk|dublaj|\b(?:tr|tur|trk)\b/i.test(String(t?.name || ''))
+                || /^(?:tr|tur|trk)(?:[-_]|$)/i.test(String(t?.lang || '').trim());
+              const dubSesSec = () => {
+                if (audioHls.audioTracks && audioHls.audioTracks.length > 1) {
+                  const trIdx = audioHls.audioTracks.findIndex(dubTrSesMi);
+                  if (trIdx !== -1 && audioHls.audioTrack !== trIdx) audioHls.audioTrack = trIdx;
+                }
+              };
+              audioHls.on(Hls.Events.MANIFEST_PARSED, dubSesSec);
+              audioHls.on(Hls.Events.AUDIO_TRACKS_UPDATED, dubSesSec);
               audioHls.loadSource(dubbedUrl);
               audioHls.attachMedia(dubbedAudioEl);
             } else {
@@ -8015,7 +8282,13 @@ export async function openPlayerModal({
           playbackScope.on(videoEl, 'volumechange', () => {
             if (currentAudioTrack === 'dubbed') {
               dubbedAudioEl.volume = videoEl.volume;
-              dubbedAudioEl.muted = videoEl.muted;
+              dubbedAudioEl.muted = videoEl.volume === 0;
+            }
+          });
+
+          playbackScope.on(videoEl, 'ratechange', () => {
+            if (currentAudioTrack === 'dubbed') {
+              try { dubbedAudioEl.playbackRate = videoEl.playbackRate; } catch (_) { }
             }
           });
 
@@ -8193,7 +8466,8 @@ export async function openPlayerModal({
            bittiğinde tek deneme kalırsa kesin karar verilir. Aksi hâlde
            "Aranıyor..." ekranda sonsuza kadar kalıyordu (ölçüldü 2026-11-13). */
         ilkKararDeneme += 1;
-        if (ilkKararDeneme <= 16) {
+        const maxKararDeneme = playerVariant === 'short-drama' ? 20 : 16;
+        if (ilkKararDeneme <= maxKararDeneme) {
           ilkKararZamanlayici = setTimeout(() => { if (!closed) ilkKarariPlanla(); }, 2500);
         }
       }, kalan);
@@ -8212,8 +8486,9 @@ export async function openPlayerModal({
     updateServerPillsEvents();
     updatePlayerContainer();
 
-    // Erken ağ sinyali: ~9 sn hiçbir kaynak akmadıysa liste alanında jenerik bir
-    // bilgi satırı göster (bilgi yalnız; taramayı/progressive akışı KESMEZ).
+    // Erken ağ sinyali: normal içerikte ~9 sn, kısa dizilerde (Dora/Rhea/Cerium/Fluorine)
+    // +9 sn ek toleransla ~18 sn hiçbir kaynak akmadıysa bilgi satırı göster (bilgi yalnız; taramayı KESMEZ).
+    const agNudgeGecikmeMs = playerVariant === 'short-drama' ? 18000 : 9000;
     setTimeout(() => {
       if (closed || generation !== discoveryGeneration || !isDiscoveryActive) return;
       const toplam = (categorizedServers.dubbed || []).length + (categorizedServers.subtitled || []).length;
@@ -8224,7 +8499,7 @@ export async function openPlayerModal({
         el.innerHTML = '<div style="font-size:.85rem;opacity:.9;">Kaynaklar şu an yanıt vermiyor — ağ/bölge engeli olabilir. Tarama sürüyor; bulununca listeler otomatik dolacak.</div>';
         el.classList.remove('hidden');
       }
-    }, 9000);
+    }, agNudgeGecikmeMs);
 
     // Fast 1.8s fallback: if user's category has 0 streams but alternative has ready streams, start immediately
     /* 1.8 sn'lik erken deneme: karar noktası tek yerde (ilkOynatmaKarariVer).

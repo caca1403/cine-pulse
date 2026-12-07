@@ -750,3 +750,39 @@ function b64KodlaYerel(ham) {
 export function rplayerPaketiCoz(html, kok = '') {
   return sayfaKoduCoz(html, { kok });
 }
+
+const YABANCI_DIL_RE = /\b(?:ingilizce|english|ing|eng|almanca|german|fransizca|french|ispanyolca|spanish|italyanca|italian|rusca|russian|japonca|japanese|korece|korean|arapca|arabic|portekizce|portuguese|cince|chinese|hintce|hindi|orijinal|original)\b/i;
+const TR_DIL_KOD_RE = /^(?:tr|tur|turk|trk)(?:[-_]?tr)?$/i;
+const YABANCI_DIL_KOD_RE = /^(?:en|eng|ing|de|deu|ger|fr|fra|fre|es|spa|ru|rus|ja|jpn|ko|kor|ar|ara|it|ita|pt|por|zh|chi|hi|hin|nl|nld|pl|pol|sv|swe|und)$/i;
+const TR_SES_AD_RE = /\b(?:turk|turkce|turkish|tr[\s_-]?dub(?:laj)?)\b/i;
+
+/** Ses izi adı ve dil kodunun gerçekten Türkçe ses olup olmadığını doğrular.
+ *  "İngilizce Dublaj" gibi yabancı dil + "dublaj" ifadelerini reddeder. */
+export function trSesAdiMi(ad = '', lang = '') {
+  const temizAd = sadeles(String(ad || '').trim());
+  const temizLang = sadeles(String(lang || '').trim());
+  const yabanciAd = YABANCI_DIL_RE.test(temizAd);
+  const acikTrAd = TR_SES_AD_RE.test(temizAd);
+
+  if (temizLang) {
+    if (TR_DIL_KOD_RE.test(temizLang) && !yabanciAd) return true;
+    if (YABANCI_DIL_KOD_RE.test(temizLang) && !acikTrAd) return false;
+  }
+  if (yabanciAd && !acikTrAd) return false;
+  if (acikTrAd) return true;
+  return /\bdublaj\b/i.test(temizAd);
+}
+
+/** #EXT-X-MEDIA:TYPE=AUDIO satırında gerçek Türkçe ses rayı olup olmadığını kontrol eder. */
+export function m3u8AudioSatiriTrMi(satir = '') {
+  const s = String(satir || '');
+  const lang = (s.match(/LANGUAGE="?([^",\s]+)"?/i) || [])[1] || '';
+  const name = (s.match(/NAME="([^"]+)"/i) || [])[1] || '';
+  return trSesAdiMi(name, lang);
+}
+
+/** HLS master playlist içinde en az bir gerçek Türkçe ses rayı var mı? */
+export function m3u8TrSesVarMi(pl = '') {
+  const sesler = String(pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
+  return sesler.some(m3u8AudioSatiriTrMi);
+}

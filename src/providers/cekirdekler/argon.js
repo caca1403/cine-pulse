@@ -27,6 +27,7 @@ import {
   kaliteEtiket,
   ilki,
   sayfaKoduCoz,
+  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
@@ -143,7 +144,7 @@ async function hlsDogrula(url, origin, ua = UA) {
     if (etiket && !diller.includes(etiket)) diller.push(etiket);
   }
   const trSes = sesSatirlari.some(
-    (s) => /LANGUAGE="?(?:tr|tur)"?/i.test(s) || /NAME="[^"]*(?:turk|dublaj|türk)[^"]*"/i.test(s),
+    m3u8AudioSatiriTrMi,
   );
   return { kalite, diller, trSes, sesSayisi: sesSatirlari.length };
 }
@@ -370,7 +371,9 @@ async function oynaticiCoz(embedUrl, sayfaRef, etiketIpucu = '') {
   }
 
   const ipucu = sadeles(`${etiketIpucu} ${ilki(html, /\btitle\s*:\s*["']([^"']+)["']/i)}`);
-  const trSes = Boolean(hlsBilgi?.trSes) || /dublaj|\bdual\b/.test(ipucu);
+  const trSes = hlsBilgi && hlsBilgi.sesSayisi > 0
+    ? Boolean(hlsBilgi.trSes)
+    : Boolean(hlsBilgi?.trSes) || /dublaj|\bdual\b/.test(ipucu);
   const trAltyazi = subtitles.some((s) => s.lang === 'tr') || /altyaz/.test(ipucu);
   const ciftSes = (hlsBilgi?.sesSayisi || 0) > 1 || /\bdual\b/.test(ipucu);
 

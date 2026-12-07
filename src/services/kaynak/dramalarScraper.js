@@ -61,7 +61,7 @@ async function fetchSafe(pathUrl, options = {}) {
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 6000);
+    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 14000);
     const res = await fetch(targetUrl, {
       ...options,
       signal: controller.signal,
@@ -201,7 +201,7 @@ export async function fetchDramalarEpisodeSources({
 
   if (allTitles.length === 0) return [];
 
-  // Check if any title is already a dml_ or ddz_ slug
+  // Check if any title is already a dml_ slug; temiz basliklarla arama yap
   let targetSlug = '';
   for (const t of allTitles) {
     if (t.startsWith('dml_')) {
@@ -209,6 +209,12 @@ export async function fetchDramalarEpisodeSources({
       break;
     }
   }
+  const cleanSearchTitles = [...new Set(allTitles
+    .filter(t => !/^(?:ddz_|dml_|sz_|dp_)/.test(t))
+    .map(t => t.replace(/\s*(?:[İI]zle)?\s*[—–\-|]\s*(?:T[üu]rk[çc]e\s*)?(?:Dublajl?[ıi]|Altyaz[ıi]l?[ıi])[\s\S]*$/i, '').trim())
+    .filter(t => t.length > 1)
+  )];
+  const matchTitles = cleanSearchTitles.length ? cleanSearchTitles : allTitles;
 
   let matchedItem = null;
 
@@ -225,12 +231,12 @@ export async function fetchDramalarEpisodeSources({
   }
 
   if (!matchedItem) {
-    for (const t of allTitles) {
+    for (const t of matchTitles) {
       const searchResults = await searchDramalar(t);
       if (searchResults.length > 0) {
         // Strict match
         for (const item of searchResults) {
-          if (isStrictMediaTitleMatch(item.title, allTitles, 0.70)) {
+          if (isStrictMediaTitleMatch(item.title, matchTitles, 0.70)) {
             matchedItem = item;
             break;
           }
@@ -294,8 +300,14 @@ export async function fetchDramalarEpisodeSources({
     rawStreamUrl: streamUrl,
     headers,
     quality: '1080p HD',
+    format: 'm3u8',
     isHls: true,
     isDirectVideo: true,
+    oncedenDogrulandi: true,
+    diller: [sourceIsDub ? 'dublaj' : 'altyazi'],
+    trSes: sourceIsDub,
+    trAltyazi: !sourceIsDub,
+    dilDurumu: sourceIsDub ? 'dublaj' : 'altyazi',
     priority: 1,
     getUrl: () => streamUrl
   }];
