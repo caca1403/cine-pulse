@@ -13,8 +13,16 @@ import {
   sadeles,
   slugPuani,
   slugla,
+  zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import {
+  gercekAkisUrl,
+  hlsDogrula as ortakHlsDogrula,
+  mp4Dogrula as ortakMp4Dogrula,
+} from '../extractors/ortak.js';
+
+export { gercekAkisUrl };
 
 const AD = 'Tellurium';
 const VARSAYILAN_GO = 'https://www.minikago.com.tr';
@@ -24,24 +32,6 @@ const KATALOG_TTL_MS = 30 * 60 * 1000;
 
 let katalogCache = null;
 let katalogCacheAt = 0;
-
-function zamanAsimi(ms) {
-  try {
-    return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(ms)
-      : undefined;
-  } catch (_) {
-    return undefined;
-  }
-}
-
-export function gercekAkisUrl(yanitUrl, hedefUrl) {
-  const u = String(yanitUrl || '').trim();
-  if (!u || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(u) || /\/api\/(?:hls_)?proxy\b/i.test(u)) {
-    return String(hedefUrl || '').trim();
-  }
-  return u;
-}
 
 function kokler() {
   const liste = [VARSAYILAN_GO, VARSAYILAN_COCUK];
@@ -160,33 +150,6 @@ async function katalogYukle(fetchFn, bypassCache = false) {
   return liste;
 }
 
-async function mp4Dogrula(mp4Url, headers, fetchFn) {
-  try {
-    const r = await fetchFn(mp4Url, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7000),
-    });
-    if (!r || (!r.ok && r.status !== 206)) return '';
-    const ct = String(r.headers?.get?.('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return '';
-    return gercekAkisUrl(r.url, mp4Url);
-  } catch (_) {
-    return '';
-  }
-}
-
-async function m3u8Dogrula(m3u8Url, headers, fetchFn) {
-  try {
-    const r = await fetchFn(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!r || !r.ok) return '';
-    const body = await r.text().catch(() => '');
-    if (!/#EXTM3U/.test(body.slice(0, 128))) return '';
-    return gercekAkisUrl(r.url, m3u8Url);
-  } catch (_) {
-    return '';
-  }
-}
-
 export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1, secenekler = {}) {
   const ham = String(kimlik || '').trim();
   if (!ham) return [];
@@ -247,8 +210,8 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1, secen
       if (gorulenUrl.has(adayUrl)) continue;
       const isHls = /\.m3u8(?:\?|$)/i.test(adayUrl);
       const dogrulanmisUrl = isHls
-        ? await m3u8Dogrula(adayUrl, hdr, fetchFn)
-        : await mp4Dogrula(adayUrl, hdr, fetchFn);
+        ? ((await ortakHlsDogrula(adayUrl, hdr, { parcaKontrol: false, fetchFn }))?.url || '')
+        : ((await ortakMp4Dogrula(adayUrl, hdr, { fetchFn })) ? adayUrl : '');
       if (!dogrulanmisUrl || gorulenUrl.has(dogrulanmisUrl)) continue;
       gorulenUrl.add(dogrulanmisUrl);
       const kalite = /1080p/i.test(dogrulanmisUrl) ? '1080p' : (/720p/i.test(dogrulanmisUrl) ? '720p' : 'HD');

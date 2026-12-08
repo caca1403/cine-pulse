@@ -117,8 +117,11 @@ const TR_DIL_ETIKET = /^(?:tr|tur|türk|turk|dublaj)/i;
    anlamlıdır. Yabancı siteler bu işareti taşımadığı için hepsi yanlışlıkla
    "dublaj" sayılıyordu. Liste src/providers/alanlar.js alan adlarına göre
    çıkarıldı (Türk .com.tr/.tv/.life/.vip/.now dizi-film-anime siteleri). */
+const KISA_DIZI_ONEK_RE = /^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/;
+
 const YERLI_ONEKLER = [
-  'dml_', 'ddz_', 'dramalar_', 'dramadizilerim_', // kısa dizi (Türk)
+  'dml_', 'ddz_', 'sz_', 'dp_', 'diz_', 'mdz_',
+  'dramalar_', 'dramadizilerim_', 'dramaplus_', 'dramaizlesene_', 'shortizle_', // kısa dizi (Türk)
   'sp_lithium_', 'sp_boron_', 'sp_nitrogen_', 'sp_oxygen_', 'sp_fluorine_',
   'sp_neon_', 'sp_sodium_', 'sp_magnesium_', 'sp_aluminum_',
   'sp_silicon_', 'sp_sulfur_', 'sp_argon_',
@@ -480,7 +483,7 @@ export async function getStreamingServersProgressive({
   };
 
   const kisaDizi = Boolean(
-    (tmdbId && (String(tmdbId).startsWith('ddz_') || String(tmdbId).startsWith('dml_'))) ||
+    (tmdbId && KISA_DIZI_ONEK_RE.test(String(tmdbId))) ||
     type === 'short-drama'
   );
 
@@ -535,7 +538,7 @@ export async function getStreamingServersProgressive({
       try { sessionStorage.removeItem(`cp_streams_${CACHE_VERSION}_${cacheKey}`); } catch (h) { console.debug('[kaynak] önbellek silinemedi (gizli mod/kota?) —', String(h?.message || h).slice(0, 80)); }
     }
 
-    const slug = tmdbId ? String(tmdbId).replace(/^(ddz_|dml_)/, '') : '';
+    const slug = tmdbId ? String(tmdbId).replace(KISA_DIZI_ONEK_RE, '') : '';
     const candidateTitles = [...new Set([targetTitle, cleanTitle(targetTitle), originalTitle, cleanTitle(originalTitle), slug, tmdbId].filter(Boolean))];
 
     let currentDubbed = [];
@@ -827,7 +830,7 @@ export async function getStreamingServersProgressive({
     if (!kisaDizi && kahramanKatmaniAcikMi()) {
       kahramanTaramasi = kaynakTara({
         tur: String(type).toLowerCase(),
-        tmdbId: String(tmdbId || '').replace(/^(ddz_|dml_)/, ''),
+        tmdbId: String(tmdbId || '').replace(KISA_DIZI_ONEK_RE, ''),
         imdbId: String(imdbId || '').trim(),
         title: targetTitle,
         originalTitle: String(originalTitle || '').trim(),

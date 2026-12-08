@@ -51,8 +51,8 @@ async function fetchSafe(pathOrUrl, opts = {}) {
         const u = new URL(url);
         if (u.origin === BASE_URL || u.hostname.includes('shortizle')) {
           const proxied = `/api/sz${u.pathname}${u.search}`;
-          requestUrl = window.CinePulseDesktop?.isDesktop === true ? apiUrl(proxied) : proxied;
-        } else if (window.CinePulseDesktop?.isDesktop === true) {
+          requestUrl = apiUrl(proxied);
+        } else {
           requestUrl = apiUrl(`/api/proxy?url=${encodeURIComponent(url)}&ref=${encodeURIComponent(headers.Referer || `${BASE_URL}/`)}`);
         }
       } catch (_) {}

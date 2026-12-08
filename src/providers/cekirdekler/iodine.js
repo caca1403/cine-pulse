@@ -17,6 +17,7 @@ import {
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
+import { okRuCoz, pixeldrainCoz } from '../extractors/index.js';
 
 const AD = 'Iodine';
 const VARSAYILAN_KOK = 'https://jetfilmizle.eu';
@@ -62,50 +63,19 @@ async function metinGet(url, fetchFn, ref, ms = 7000) {
   }
 }
 
-function okruCoz(html) {
-  const optsRaw = String(html || '').match(/data-options=["']([^"']+)["']/i)?.[1];
-  if (!optsRaw) return null;
-  try {
-    const opts = JSON.parse(htmlEntityCoz(optsRaw));
-    const meta = typeof opts?.flashvars?.metadata === 'string'
-      ? JSON.parse(opts.flashvars.metadata)
-      : opts?.flashvars?.metadata;
-    if (!meta) return null;
-    const hls = meta.hlsManifestUrl || meta.hlsMasterPlaylistUrl || '';
-    if (hls && /^https?:\/\//i.test(hls)) {
-      return { url: hls, ref: 'https://ok.ru/', kalite: '1080p', format: 'm3u8' };
-    }
-    const videolar = Array.isArray(meta.videos) ? [...meta.videos] : [];
-    const sira = ['full', 'hd', 'sd', 'low', 'lowest'];
-    videolar.sort((a, b) => {
-      const ia = sira.indexOf(String(a?.name || '').toLowerCase());
-      const ib = sira.indexOf(String(b?.name || '').toLowerCase());
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-    });
-    const ilk = videolar.find((v) => v?.url && /^https?:\/\//i.test(v.url));
-    if (ilk) {
-      const k = /full/i.test(ilk.name) ? '1080p' : (/hd/i.test(ilk.name) ? '720p' : '480p');
-      return { url: ilk.url, ref: 'https://ok.ru/', kalite: k, format: 'mp4' };
-    }
-  } catch (_) {}
-  return null;
-}
-
 async function embedCoz(embedUrl, movieUrl, fetchFn) {
   const tamUrl = embedUrl.startsWith('//') ? `https:${embedUrl}` : embedUrl;
   if (!/^https?:\/\//i.test(tamUrl)) return null;
 
-  const pdId = tamUrl.match(/pixeldrain\.com\/(?:u|e|l)\/([a-zA-Z0-9_-]+)/i)?.[1];
-  if (pdId) {
-    return { url: `https://pixeldrain.com/api/file/${pdId}`, ref: 'https://pixeldrain.com/', kalite: '1080p', format: 'mp4' };
-  }
+  const pd = await pixeldrainCoz(tamUrl, { ua: UA, dogrula: false });
+  if (pd) return { url: pd.url, ref: 'https://pixeldrain.com/', kalite: pd.quality, format: pd.format };
 
   const html = await metinGet(tamUrl, fetchFn, movieUrl, 7000);
   if (!html) return null;
 
   if (/ok\.ru|odnoklassniki/i.test(tamUrl)) {
-    const ok = okruCoz(html);
-    if (ok?.url) return ok;
+    const ok = await okRuCoz(tamUrl, { html, ua: UA, dogrula: false });
+    if (ok?.url) return { url: ok.url, ref: 'https://ok.ru/', kalite: ok.quality, format: ok.format };
   }
 
   const temiz = html.replace(/\\\//g, '/');

@@ -12,11 +12,10 @@ import {
   sadeles,
   slugPuani,
   ilki,
-  kaliteEtiket,
   zamanAsimi,
-  m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanAdaylari, alanYaniti } from '../alanlar.js';
+import { pilavyerCoz } from '../extractors/pilavyer.js';
 
 const AD = 'Strontium';
 const VARSAYILAN_KOK = 'https://filmmodu.cafe';
@@ -30,37 +29,12 @@ const norm = (s) => sadeles(String(s || ''))
   .replace(/\s+/g, ' ')
   .trim();
 
-const kacisCoz = (s) => String(s || '')
-  .replace(/\\u0026/gi, '&')
-  .replace(/\\u002f/gi, '/')
-  .replace(/\\\//g, '/')
-  .replace(/&amp;/g, '&');
-
 function kokAl() {
   try {
     const canli = alanYaniti().domains[AD];
     if (canli) return String(canli).replace(/\/+$/, '');
   } catch (_) {}
   return VARSAYILAN_KOK;
-}
-
-function gercekAkisUrl(yanitUrl, orijinalUrl) {
-  const aday = String(yanitUrl || '').trim();
-  if (!aday || !/^https?:\/\//i.test(aday)) return orijinalUrl;
-  if (/\/api\/(?:proxy|hls_proxy)|^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?/i.test(aday)) {
-    return orijinalUrl;
-  }
-  return aday;
-}
-
-function ilkAltAdres(plMetin, temelUrl) {
-  const satirlar = String(plMetin || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-  for (const s of satirlar) {
-    if (!s.startsWith('#')) {
-      try { return new URL(s, temelUrl).toString(); } catch (_) { return ''; }
-    }
-  }
-  return '';
 }
 
 async function bilgiAl(kimlik, tip) {
@@ -131,53 +105,6 @@ function aramaSonucSec(html, tip, adaylar, kok) {
     .sort((a, b) => b[1] - a[1])
     .map(([u]) => u)
     .slice(0, 2);
-}
-
-async function hlsDogrula(url, ref, origin) {
-  const baslik = { 'User-Agent': UA, Referer: ref, Origin: origin, Accept: '*/*' };
-  const pl = await metinAl(url, { ref, ms: 9000, basliklar: baslik });
-  if (!/#EXTM3U/.test(String(pl).slice(0, 400))) return null;
-
-  let medyaUrl = url;
-  let medyaPl = pl;
-  if (/#EXT-X-STREAM-INF/i.test(pl)) {
-    const alt = ilkAltAdres(pl, url);
-    if (!alt) return null;
-    const altPl = await metinAl(alt, { ref, ms: 8000, basliklar: baslik });
-    if (!/#EXTM3U/.test(String(altPl).slice(0, 400))) return null;
-    medyaUrl = alt;
-    medyaPl = altPl;
-  }
-
-  const ilkParca = ilkAltAdres(medyaPl, medyaUrl);
-  if (!ilkParca) return null;
-  try {
-    const r = await fetch(ilkParca, {
-      headers: { ...baslik, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(8000),
-    });
-    if (!r.ok && r.status !== 206) return null;
-    const buf = new Uint8Array(await r.arrayBuffer());
-    if (buf.length < 16) return null;
-  } catch (_) {
-    return null;
-  }
-
-  const sesSatirlari = pl.match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
-  const diller = [];
-  for (const s of sesSatirlari) {
-    const ad = (s.match(/NAME="([^"]+)"/i) || [])[1] || (s.match(/LANGUAGE="?([^",\s]+)"?/i) || [])[1];
-    if (ad && !diller.includes(ad)) diller.push(ad);
-  }
-  const trSes = sesSatirlari.some(
-    m3u8AudioSatiriTrMi
-  );
-  return {
-    kalite: kaliteEtiket(pl) || '720p',
-    diller,
-    trSes,
-    sesSayisi: sesSatirlari.length,
-  };
 }
 
 function dilSiniflandir(hlsBilgi, subtitles) {
@@ -251,40 +178,25 @@ async function tekKokTara(kok, tip, adaylar, sNo, bNo) {
 
     const hostM = html.match(/https?:\/\/([^"'/\s<>]*pilavyer[^"'/\s<>]*)/i);
     const playerOrigin = hostM ? `https://${hostM[1]}` : VARSAYILAN_OYNATICI;
-    const sHtml = await metinAl(`${playerOrigin}/assets/js/s.php?s=${encodeURIComponent(pv)}`, {
-      ref: `${kok}/`,
+    const pvSonuc = await pilavyerCoz(pv, {
+      playerOrigin,
+      referer: `${kok}/`,
+      ua: UA,
       ms: 8000,
-      basliklar: { 'User-Agent': UA },
+      parcaKontrol: true,
     });
-    if (!sHtml) continue;
+    if (!pvSonuc) continue;
 
-    const pMatch = sHtml.match(/window\.__PLAYER__\s*=\s*(\{[\s\S]*?\});/);
-    if (!pMatch) continue;
-    let pData = null;
-    try { pData = JSON.parse(pMatch[1]); } catch (_) { continue; }
-    const hamStream = kacisCoz(pData?.stream || '').trim();
-    if (!/^https?:\/\//i.test(hamStream)) continue;
-
-    const streamUrl = gercekAkisUrl(hamStream, hamStream);
-    const playRef = `${playerOrigin}/`;
-    const hlsBilgi = await hlsDogrula(streamUrl, playRef, playerOrigin);
-    if (!hlsBilgi) continue;
-
-    const subtitles = [];
-    for (const s of Array.isArray(pData?.subs) ? pData.subs : []) {
-      const u = kacisCoz(s?.src || s?.url || '').trim();
-      if (!/^https?:\/\//i.test(u)) continue;
-      const lang = String(s?.lang || 'tr').toLowerCase().startsWith('tr') ? 'tr' : 'en';
-      const label = String(s?.label || (lang === 'tr' ? 'Türkçe Altyazı' : 'İngilizce Altyazı'));
-      subtitles.push({ id: `sub_${lang}_${subtitles.length}`, label, lang, language: lang, title: label, name: label, url: u });
-    }
-
-    const dil = dilSiniflandir(hlsBilgi, subtitles);
+    const subtitles = pvSonuc.subtitles || [];
+    const dil = dilSiniflandir(
+      { kalite: pvSonuc.quality, diller: pvSonuc.diller, trSes: pvSonuc.trSes, sesSayisi: pvSonuc.sesSayisi },
+      subtitles,
+    );
     sonuc.push({
       name: AD,
-      title: `${AD} Sunucu ${sonuc.length + 1} · ${hlsBilgi.kalite} · ${dil.dilEtiketi}`,
-      url: streamUrl,
-      quality: hlsBilgi.kalite,
+      title: `${AD} Sunucu ${sonuc.length + 1} · ${pvSonuc.quality} · ${dil.dilEtiketi}`,
+      url: pvSonuc.url,
+      quality: pvSonuc.quality,
       format: 'm3u8',
       isHls: true,
       isDirectVideo: true,
@@ -293,11 +205,7 @@ async function tekKokTara(kok, tip, adaylar, sNo, bNo) {
       trSes: dil.trSes,
       trAltyazi: dil.trAltyazi,
       dilDurumu: dil.dilDurumu,
-      headers: {
-        'User-Agent': UA,
-        Referer: playRef,
-        Origin: playerOrigin,
-      },
+      headers: pvSonuc.headers,
       ...(subtitles.length ? { subtitles } : {}),
     });
     if (sonuc.length) break;

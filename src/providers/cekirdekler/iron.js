@@ -13,9 +13,9 @@ import {
   sadeles,
   slugPuani,
   yilUyar,
-  kaliteEtiket,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { hlsDogrula } from '../extractors/ortak.js';
 
 const AD = 'Iron';
 const VARSAYILAN_KOK = 'https://filmekseni.pro';
@@ -123,44 +123,6 @@ function embedAdaylari(playerData) {
   return out;
 }
 
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const mr = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!mr.ok) return null;
-    const master = await mr.text();
-    if (!/#EXTM3U/.test(master.slice(0, 300))) return null;
-
-    let childUrl = m3u8Url;
-    let childTxt = master;
-    if (/#EXT-X-STREAM-INF/i.test(master)) {
-      const childRel = master.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-      if (!childRel) return null;
-      childUrl = new URL(childRel, m3u8Url).href;
-      const cr = await fetch(childUrl, { headers, signal: zamanAsimi(7000) });
-      if (!cr.ok) return null;
-      childTxt = await cr.text();
-      if (!/#EXTM3U/.test(childTxt.slice(0, 300))) return null;
-    }
-
-    const segRel = childTxt.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-    if (!segRel) return null;
-    const segUrl = new URL(segRel, childUrl).href;
-    const sr = await fetch(segUrl, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7000),
-    });
-    if (!sr.ok && sr.status !== 206) return null;
-    const ct = String(sr.headers.get('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return null;
-
-    return {
-      kalite: kaliteEtiket(master) || '1080p',
-    };
-  } catch (_) {
-    return null;
-  }
-}
-
 async function embedCoz(embed, kok) {
   const html = await metinAl(embed.url, { ref: `${kok}/`, ua: UA, ms: 9000 });
   if (!html) return null;
@@ -183,7 +145,7 @@ async function embedCoz(embed, kok) {
     Origin: embedOrigin,
   };
 
-  const dogrulama = await hlsDogrula(config.file, mediaHeaders);
+  const dogrulama = await hlsDogrula(config.file, mediaHeaders, { ms: 7000, parcaKontrol: true });
   if (!dogrulama) return null;
 
   const subtitles = [];

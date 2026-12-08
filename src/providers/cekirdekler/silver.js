@@ -14,6 +14,7 @@ import {
   slugla,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { hlsDogrula, mp4Dogrula } from '../extractors/ortak.js';
 
 const AD = 'Silver';
 const VARSAYILAN_GO = 'https://www.minikago.com.tr';
@@ -91,31 +92,6 @@ async function katalogYukle() {
   return liste;
 }
 
-async function mp4Dogrula(mp4Url, headers) {
-  try {
-    const r = await fetch(mp4Url, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: AbortSignal.timeout(7000),
-    });
-    if (!r.ok && r.status !== 206) return false;
-    const ct = String(r.headers.get('content-type') || '').toLowerCase();
-    return !ct.includes('text/html') && !ct.includes('application/json');
-  } catch (_) {
-    return false;
-  }
-}
-
-async function m3u8Dogrula(m3u8Url, headers) {
-  try {
-    const r = await fetch(m3u8Url, { headers, signal: AbortSignal.timeout(7000) });
-    if (!r.ok) return false;
-    const body = await r.text().catch(() => '');
-    return /#EXTM3U/.test(body.slice(0, 128));
-  } catch (_) {
-    return false;
-  }
-}
-
 export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
   if (String(tur || '').toLowerCase() === 'movie') return [];
 
@@ -189,7 +165,9 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
     for (const url of medyaAdaylari.slice(0, 3)) {
       if (gorulenUrl.has(url)) continue;
       const isHls = /\.m3u8(?:\?|$)/i.test(url);
-      const ok = isHls ? await m3u8Dogrula(url, headers) : await mp4Dogrula(url, headers);
+      const ok = isHls
+        ? Boolean(await hlsDogrula(url, headers, { parcaKontrol: false }))
+        : await mp4Dogrula(url, headers);
       if (!ok) continue;
       gorulenUrl.add(url);
       cikti.push({

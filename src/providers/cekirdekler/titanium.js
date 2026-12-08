@@ -16,6 +16,7 @@ import {
   kaliteEtiket,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { vidmolyCoz as merkeziVidmolyCoz } from '../extractors/vidmoly.js';
 
 const AD = 'Titanium';
 const VARSAYILAN_KOK = 'https://www.hdfilmcehennemi2.biz';
@@ -172,34 +173,28 @@ async function vidloadCoz(embedUrl, kok, langKey, qualityHint) {
 
 async function vidmolyCoz(embedUrl, kok, langKey, qualityHint) {
   try {
-    const html = await metinAl(embedUrl, {
-      ref: `${kok}/`,
-      ms: 8000,
-      basliklar: { 'User-Agent': UA },
-    });
-    if (!html || engelMi(html)) return null;
+    const vm = await merkeziVidmolyCoz(embedUrl, { referer: `${kok}/`, ua: UA, ms: 8000, parcaKontrol: true });
+    if (!vm?.url) return null;
 
-    const m3u8 = (html.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i) || [])[0];
-    if (!m3u8) return null;
-
-    const origin = new URL(embedUrl).origin;
-    const headers = {
-      'User-Agent': UA,
-      Referer: `${origin}/`,
-      Origin: origin,
+    const audioLines = String(vm.pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
+    const dogrulama = {
+      kalite: vm.quality || '1080p',
+      hasTrAudio: audioLines.some((l) => /LANGUAGE="tur"|NAME="Türkçe"/i.test(l)),
+      hasEnAudio: audioLines.some((l) => /LANGUAGE="eng"|NAME="İngilizce"/i.test(l)),
     };
-    const dogrulama = await hlsDogrula(m3u8, headers);
-    if (!dogrulama) return null;
-
     const dil = dilDurumuBelirle(langKey, dogrulama, []);
     const kalite = qualityHint || dogrulama.kalite || '1080p';
     return {
       name: AD,
       title: `${AD} · ${dil.diller.join(' / ') || 'HD'} · ${kalite}`,
-      url: m3u8,
+      url: vm.url,
       format: 'm3u8',
       quality: kalite,
-      headers,
+      headers: {
+        'User-Agent': UA,
+        Referer: vm.headers?.Referer,
+        Origin: vm.headers?.Origin,
+      },
       subtitles: [],
       ...dil,
       oncedenDogrulandi: true,

@@ -5,6 +5,7 @@
    ========================================================================== */
 
 import { isStrictMediaTitleMatch } from '../icerik/mediaMatcher.js';
+import { apiUrl } from '../altyapi/apiOrigin.js';
 
 const API_BASE = 'https://api.dramaplus.tv';
 const SITE_ORIGIN = 'https://dramaplus.tv';
@@ -151,10 +152,18 @@ async function resolveAndVerifyStream(rawUrl) {
     Origin: SITE_ORIGIN
   };
 
+  const isBrowser = typeof window !== 'undefined';
+  const proxyFor = (u) => isBrowser
+    ? apiUrl(`/api/proxy?url=${encodeURIComponent(u)}&ref=${encodeURIComponent(`${SITE_ORIGIN}/`)}`)
+    : u;
+
   // Freedrama wrapper page -> extract direct .mp4/.m3u8 media URL
   if (host.endsWith('freedrama.ai')) {
     try {
-      const pageRes = await fetch(rawUrl, { headers: reqHeaders, signal: AbortSignal.timeout(15000) });
+      const pageRes = await fetch(proxyFor(rawUrl), {
+        headers: isBrowser ? undefined : reqHeaders,
+        signal: AbortSignal.timeout(15000)
+      });
       if (!pageRes.ok) return null;
       const html = await pageRes.text();
       const mediaUrl = html.match(/https?:\/\/[^"'\s\\<>]+(?:\.mp4|\.m3u8)[^"'\s\\<>]*/i)?.[0];
@@ -168,23 +177,26 @@ async function resolveAndVerifyStream(rawUrl) {
   const looksM3u8 = /\.m3u8(?:\?|$)|m3u8/i.test(rawUrl) && !/\.mp4(?:\?|$)/i.test(rawUrl);
   try {
     if (looksM3u8) {
-      const res = await fetch(rawUrl, { headers: reqHeaders, signal: AbortSignal.timeout(15000) });
+      const res = await fetch(proxyFor(rawUrl), {
+        headers: isBrowser ? undefined : reqHeaders,
+        signal: AbortSignal.timeout(15000)
+      });
       if (!res.ok) return null;
       const txt = await res.text().catch(() => '');
       if (!/#EXTM3U/.test(txt.slice(0, 128))) return null;
-      return { url: res.url || rawUrl, format: 'm3u8', isHls: true, headers: reqHeaders };
+      return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'm3u8', isHls: true, headers: reqHeaders };
     }
-    const res = await fetch(rawUrl, {
-      headers: { ...reqHeaders, Range: 'bytes=0-1023' },
+    const res = await fetch(proxyFor(rawUrl), {
+      headers: isBrowser ? { Range: 'bytes=0-1023' } : { ...reqHeaders, Range: 'bytes=0-1023' },
       signal: AbortSignal.timeout(15000)
     });
     if (res.status !== 200 && res.status !== 206) return null;
     const ct = String(res.headers.get('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) return null;
     if (/#EXTM3U/i.test(ct) || ct.includes('mpegurl')) {
-      return { url: res.url || rawUrl, format: 'm3u8', isHls: true, headers: reqHeaders };
+      return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'm3u8', isHls: true, headers: reqHeaders };
     }
-    return { url: res.url || rawUrl, format: 'mp4', isHls: false, headers: reqHeaders };
+    return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'mp4', isHls: false, headers: reqHeaders };
   } catch (_) {
     return null;
   }

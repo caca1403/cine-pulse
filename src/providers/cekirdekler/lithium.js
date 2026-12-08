@@ -21,6 +21,13 @@ import { metinAl, jsonAl, sadeles, adayBasliklar, tmdbBilgi, slugla, rplayerPake
 import { alanYaniti } from '../alanlar.js';
 import { sifreCoz } from '../kodCozler.js';
 import {
+  dzenCoz,
+  okRuCoz,
+  pixeldrainCoz,
+  sibnetCoz,
+  vidmolyCoz,
+} from '../extractors/index.js';
+import {
   resolvePageInNativeWebView,
   hasNativeWebViewResolver,
 } from '../../services/platform/androidWebViewResolver.js';
@@ -112,68 +119,10 @@ async function byseCoz(embedUrl) {
   }
 }
 
-/* Okru (ok.ru / odnoklassniki) data-options metadata çıkarıcı. */
-function okruCoz(html) {
-  const optsRaw = html.match(/data-options=["']([^"']+)["']/i)?.[1];
-  if (!optsRaw) return null;
-  try {
-    const opts = JSON.parse(htmlEntityCoz(optsRaw));
-    const meta = typeof opts?.flashvars?.metadata === 'string'
-      ? JSON.parse(opts.flashvars.metadata)
-      : opts?.flashvars?.metadata;
-    if (!meta) return null;
-    const hls = meta.hlsManifestUrl || meta.hlsMasterPlaylistUrl || '';
-    if (hls && /^https?:\/\//i.test(hls)) {
-      return { url: hls, ref: 'https://ok.ru/', kalite: '1080p', format: 'm3u8' };
-    }
-    const videolar = Array.isArray(meta.videos) ? meta.videos : [];
-    const sira = ['full', 'hd', 'sd', 'low', 'lowest'];
-    videolar.sort((a, b) => {
-      const ia = sira.indexOf(String(a?.name || '').toLowerCase());
-      const ib = sira.indexOf(String(b?.name || '').toLowerCase());
-      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-    });
-    const ilk = videolar.find((v) => v?.url && /^https?:\/\//i.test(v.url));
-    if (ilk) {
-      const k = /full/i.test(ilk.name) ? '1080p' : (/hd/i.test(ilk.name) ? '720p' : '480p');
-      return { url: ilk.url, ref: 'https://ok.ru/', kalite: k, format: 'mp4' };
-    }
-  } catch (_) {}
-  return null;
-}
-
-/* Dzen (dzen.ru) embed HTML'inden doğrudan HLS/MP4 çıkarıcı. */
-function dzenCoz(html) {
-  const temiz = String(html || '').replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
-  const hls = temiz.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i)?.[0];
-  if (hls) return { url: hls, ref: 'https://dzen.ru/', kalite: '1080p', format: 'm3u8' };
-  const mp4 = temiz.match(/https?:\/\/[^"'\s<>\\]+\.mp4[^"'\s<>\\]*/i)?.[0];
-  if (mp4) return { url: mp4, ref: 'https://dzen.ru/', kalite: '720p', format: 'mp4' };
-  return null;
-}
-
-/* VidMoly (vidmoly.*) doğrudan sources/file çıkarıcı. */
-function vidmolyCoz(html, embedUrl) {
-  const temiz = String(html || '').replace(/\\\//g, '/');
-  const m = temiz.match(/sources\s*:\s*\[\s*\{\s*file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i)?.[1]
-    || temiz.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/i)?.[1];
-  if (!m) return null;
-  let ref = 'https://vidmoly.to/';
-  try { ref = `${new URL(embedUrl).origin}/`; } catch (_) {}
-  return { url: m, ref, kalite: '1080p', format: 'm3u8' };
-}
-
 /* Pixel / Pixeldrain doğrudan dosya/akış çıkarıcı. */
-function pixelCoz(embedUrl, html) {
-  const pdId = String(embedUrl || '').match(/pixeldrain\.com\/(?:u|e|l)\/([a-zA-Z0-9_-]+)/i)?.[1];
-  if (pdId) {
-    return {
-      url: `https://pixeldrain.com/api/file/${pdId}`,
-      ref: 'https://pixeldrain.com/',
-      kalite: '1080p',
-      format: 'mp4',
-    };
-  }
+async function pixelCoz(embedUrl, html) {
+  const pd = await pixeldrainCoz(embedUrl, { ua: UA, dogrula: false });
+  if (pd) return { url: pd.url, ref: 'https://pixeldrain.com/', kalite: pd.quality, format: pd.format };
   const temiz = String(html || '').replace(/\\\//g, '/');
   const m3u8 = temiz.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i)?.[0];
   if (m3u8) {
@@ -219,35 +168,30 @@ async function embedCozGenel(embedUrl, referer) {
     const b = await byseCoz(embedUrl);
     if (b?.url) return b;
   }
-  if (/pixeldrain\.com\/(?:u|e|l)\//i.test(embedUrl)) {
-    const p = pixelCoz(embedUrl, '');
-    if (p?.url) return p;
-  }
+  const pd = await pixeldrainCoz(embedUrl, { ua: UA, dogrula: false });
+  if (pd?.url) return { url: pd.url, ref: 'https://pixeldrain.com/', kalite: pd.quality, format: pd.format };
 
   const html = await metinAl(embedUrl, { ref: referer, ms: 6000, basliklar: { 'User-Agent': UA } });
   if (!html) return null;
 
   if (/sibnet\.ru/i.test(embedUrl)) {
-    const sib = html.match(/player\.src\(\[\{\s*src:\s*["']([^"']+)["']/i)?.[1];
-    if (sib) {
-      const tam = sib.startsWith('http') ? sib : `https://video.sibnet.ru${sib}`;
-      return { url: tam, ref: 'https://video.sibnet.ru/', kalite: '720p', format: 'mp4' };
-    }
+    const sib = await sibnetCoz(embedUrl, { html, ua: UA, dogrula: false });
+    if (sib?.url) return { url: sib.url, ref: 'https://video.sibnet.ru/', kalite: sib.quality, format: 'mp4' };
   }
   if (/ok\.ru|odnoklassniki/i.test(embedUrl)) {
-    const ok = okruCoz(html);
-    if (ok?.url) return ok;
+    const ok = await okRuCoz(embedUrl, { html, ua: UA, dogrula: false });
+    if (ok?.url) return { url: ok.url, ref: 'https://ok.ru/', kalite: ok.quality, format: ok.format };
   }
   if (/dzen\.ru/i.test(embedUrl)) {
-    const dz = dzenCoz(html);
-    if (dz?.url) return dz;
+    const dz = await dzenCoz(embedUrl, { html, ua: UA, dogrula: false });
+    if (dz?.url) return { url: dz.url, ref: 'https://dzen.ru/', kalite: dz.quality, format: dz.format };
   }
   if (/vidmoly/i.test(embedUrl)) {
-    const vm = vidmolyCoz(html, embedUrl);
-    if (vm?.url) return vm;
+    const vm = await vidmolyCoz(embedUrl, { html, ua: UA, dogrula: false });
+    if (vm?.url) return { url: vm.url, ref: vm.headers?.Referer || 'https://vidmoly.to/', kalite: '1080p', format: 'm3u8' };
   }
   if (/pixel/i.test(embedUrl)) {
-    const px = pixelCoz(embedUrl, html);
+    const px = await pixelCoz(embedUrl, html);
     if (px?.url) return px;
   }
 

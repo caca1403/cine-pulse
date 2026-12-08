@@ -16,18 +16,14 @@ import {
   tmdbBilgi,
   adayBasliklar,
   slugPuani,
-  kaliteEtiket,
-  zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { vidmolyCoz } from '../extractors/vidmoly.js';
+import { cfEngelliMi } from '../extractors/ortak.js';
 
 const AD = 'Neodymium';
 const VARSAYILAN_KOK = 'https://siyahfilmizle.vip';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
-
-function cfEngelliMi(metin) {
-  return /Just a moment|Attention Required|challenges\.cloudflare\.com/i.test(String(metin || '').slice(0, 3000));
-}
 
 function kokAdaylari() {
   const out = [];
@@ -43,54 +39,6 @@ function kokAdaylari() {
   } catch (_) {}
   if (!out.includes(VARSAYILAN_KOK)) out.push(VARSAYILAN_KOK);
   return out;
-}
-
-function ilkMedyaSatiri(pl, temelUrl) {
-  const satirlar = String(pl || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (const l of satirlar) {
-    if (!l.startsWith('#')) {
-      try { return new URL(l, temelUrl).toString(); } catch (_) { return ''; }
-    }
-  }
-  return '';
-}
-
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const r = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!r.ok) return null;
-    const pl = await r.text().catch(() => '');
-    if (!/#EXTM3U/.test(pl.slice(0, 128))) return null;
-
-    const finalUrl = r.url || m3u8Url;
-    let altPl = pl;
-    let altUrl = finalUrl;
-
-    if (/#EXT-X-STREAM-INF/i.test(pl)) {
-      const varyant = ilkMedyaSatiri(pl, finalUrl);
-      if (!varyant) return null;
-      const r2 = await fetch(varyant, { headers, signal: zamanAsimi(6000) });
-      if (!r2.ok) return null;
-      altPl = await r2.text().catch(() => '');
-      if (!/#EXTM3U/.test(altPl.slice(0, 128))) return null;
-      altUrl = r2.url || varyant;
-    }
-
-    const parca = ilkMedyaSatiri(altPl, altUrl);
-    if (parca) {
-      const r3 = await fetch(parca, {
-        headers: { ...headers, Range: 'bytes=0-1023' },
-        signal: zamanAsimi(6000),
-      });
-      if (!r3.ok && r3.status !== 206) return null;
-    } else if (!/#EXTINF/i.test(altPl)) {
-      return null;
-    }
-
-    return { pl, kalite: kaliteEtiket(pl) || '1080p' };
-  } catch (_) {
-    return null;
-  }
 }
 
 function aramaAdaylariCikar(html, kok) {
@@ -134,20 +82,12 @@ async function parcaCoz(sayfaUrl, sayfaHtml, kok, parcaIndex) {
   const vmUrl = vidmolyAdresiCikar(sayfaHtml);
   if (!vmUrl) return null;
 
-  const vmHtml = await metinAl(vmUrl, { ref: sayfaUrl, ua: UA, ms: 8000 });
-  if (!vmHtml || cfEngelliMi(vmHtml)) return null;
+  const vm = await vidmolyCoz(vmUrl, { referer: sayfaUrl, ua: UA, ms: 8000, parcaKontrol: true });
+  if (!vm) return null;
 
-  const m3u8 = vmHtml.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i)?.[0];
-  if (!m3u8) return null;
-
-  const vmOrigin = new URL(vmUrl).origin;
-  const headers = { 'User-Agent': UA, Referer: `${vmOrigin}/`, Origin: vmOrigin, Accept: '*/*' };
-  const dogrulama = await hlsDogrula(m3u8, headers);
-  if (!dogrulama) return null;
-
+  const kalite = vm.quality || '1080p';
   const dil = parcaDilEtiketi(sayfaHtml, parcaIndex);
-  const sesSatirlari = String(dogrulama.pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
-  const ciftSes = sesSatirlari.length > 1;
+  const ciftSes = vm.sesSayisi > 1;
   if (ciftSes) {
     dil.trSes = true;
     dil.trAltyazi = true;
@@ -157,9 +97,9 @@ async function parcaCoz(sayfaUrl, sayfaHtml, kok, parcaIndex) {
   }
   return {
     name: AD,
-    title: `${AD} · ${dogrulama.kalite} · ${dil.dilEtiketi}`,
-    url: m3u8,
-    quality: dogrulama.kalite,
+    title: `${AD} · ${kalite} · ${dil.dilEtiketi}`,
+    url: vm.url,
+    quality: kalite,
     format: 'm3u8',
     isHls: true,
     isDirectVideo: true,
@@ -168,7 +108,7 @@ async function parcaCoz(sayfaUrl, sayfaHtml, kok, parcaIndex) {
     trSes: dil.trSes,
     trAltyazi: dil.trAltyazi,
     dilDurumu: dil.dilDurumu,
-    headers,
+    headers: vm.headers,
   };
 }
 

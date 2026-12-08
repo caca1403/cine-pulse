@@ -28,6 +28,7 @@ import {
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { firePlayerCoz } from '../extractors/fireplayer.js';
 
 const AD = 'Palladium';
 const VARSAYILAN_KOK = 'https://hdfilmdelisi1.com';
@@ -280,6 +281,15 @@ async function filmAra(kok, bilgi, kimlik) {
 
 async function vidpapiCoz(embedUrl, kok) {
   try {
+    const fp = await firePlayerCoz(embedUrl, { referer: `${kok}/`, ua: UA, ms: 8000, parcaKontrol: true });
+    if (fp?.url) {
+      return {
+        url: fp.url,
+        headers: { ...fp.headers, Accept: '*/*' },
+        dogrulama: { pl: fp.pl || '', kalite: fp.quality || '720p' },
+      };
+    }
+
     const html = await metinAl(embedUrl, { ref: `${kok}/`, ms: 8000, basliklar: { 'User-Agent': UA } });
     if (!html || engelMi(html)) return null;
     const m3u8 = (html.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i) || [])[0] || '';

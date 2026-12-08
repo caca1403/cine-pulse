@@ -13,6 +13,7 @@ import {
   slugPuani,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { mp4Dogrula } from '../extractors/ortak.js';
 
 const AD = 'Ruthenium';
 const VARSAYILAN_KOK = 'https://seicode.net';
@@ -51,21 +52,6 @@ async function jsonGet(url, fetchFn = globalThis.fetch, ref = `${VARSAYILAN_KOK}
     return await r.json();
   } catch (_) {
     return null;
-  }
-}
-
-async function mp4Dogrula(url, fetchFn = globalThis.fetch, ref = 'https://tau-video.xyz/') {
-  try {
-    const r = await fetchFn(url, {
-      headers: { 'User-Agent': UA, Referer: ref, Range: 'bytes=0-63' },
-      signal: zamanAsimi(7000),
-    });
-    if (!r || (!r.ok && r.status !== 206)) return false;
-    const ct = String(r.headers?.get?.('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return false;
-    return true;
-  } catch (_) {
-    return false;
   }
 }
 
@@ -139,7 +125,11 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1, secen
   const sonuc = [];
   for (const u of urls.slice(0, 2)) {
     if (!u?.url || !/^https?:\/\//i.test(u.url)) continue;
-    const ok = await mp4Dogrula(u.url, fetchFn, 'https://tau-video.xyz/');
+    const ok = await mp4Dogrula(
+      u.url,
+      { 'User-Agent': UA, Referer: 'https://tau-video.xyz/' },
+      { fetchFn, range: 'bytes=0-63' },
+    );
     if (!ok) continue;
     const kalite = u.label || '1080p';
     sonuc.push({

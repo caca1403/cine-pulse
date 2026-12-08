@@ -16,31 +16,22 @@ import {
   sadeles,
   slugPuani,
   slugla,
+  zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import {
+  firePlayerCoz,
+  firePlayerHashCikar,
+  sibnetCoz,
+} from '../extractors/index.js';
+import { gercekAkisUrl, hlsDogrula } from '../extractors/ortak.js';
+
+export { gercekAkisUrl, firePlayerHashCikar };
 
 const AD = 'Lanthanum';
 const KOK_WD = 'https://webdramaturkey2.com';
 const KOK_AF = 'https://asyafanatikleri.vip';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-function zamanAsimi(ms) {
-  try {
-    return typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(ms)
-      : undefined;
-  } catch (_) {
-    return undefined;
-  }
-}
-
-export function gercekAkisUrl(yanitUrl, hedefUrl) {
-  const u = String(yanitUrl || '').trim();
-  if (!u || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(u) || /\/api\/(?:hls_)?proxy\b/i.test(u)) {
-    return String(hedefUrl || '').trim();
-  }
-  return u;
-}
 
 function kokler() {
   let wd = KOK_WD;
@@ -74,17 +65,6 @@ const norm = (s) => sadeles(entitySoy(s))
   .replace(/[^a-z0-9 ]/g, ' ')
   .replace(/\s+/g, ' ')
   .trim();
-
-export function firePlayerHashCikar(embedUrl) {
-  try {
-    const u = new URL(String(embedUrl || '').trim());
-    const dataParam = u.searchParams.get('data');
-    if (dataParam && /^[a-z0-9_-]{8,}$/i.test(dataParam)) return dataParam;
-    const seg = u.pathname.split('/').filter(Boolean).pop() || '';
-    if (seg && !/\.php$/i.test(seg)) return seg;
-  } catch (_) {}
-  return '';
-}
 
 export function iframeCikar(html) {
   return [...new Set(
@@ -127,101 +107,28 @@ async function metinFetch(url, headers, fetchFn, ms = 8500) {
   }
 }
 
-async function hlsDogrula(m3u8Url, headers, fetchFn) {
-  try {
-    const r = await fetchFn(m3u8Url, { headers, signal: zamanAsimi(7500) });
-    if (!r || !r.ok) return '';
-    const body = await r.text().catch(() => '');
-    if (!/#EXTM3U/.test(body.slice(0, 128))) return '';
-    return gercekAkisUrl(r.url, m3u8Url);
-  } catch (_) {
-    return '';
-  }
-}
-
-async function mp4Dogrula(mp4Url, headers, fetchFn) {
-  try {
-    const r = await fetchFn(mp4Url, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7500),
-    });
-    if (!r || (!r.ok && r.status !== 206)) return '';
-    const ct = String(r.headers?.get?.('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return '';
-    return gercekAkisUrl(r.url, mp4Url);
-  } catch (_) {
-    return '';
-  }
-}
-
-async function firePlayerCoz(embedUrl, pageRef, fetchFn) {
-  try {
-    const u = new URL(embedUrl);
-    const hash = firePlayerHashCikar(embedUrl);
-    if (!hash) return null;
-    const postUrl = `${u.origin}/player/index.php?data=${encodeURIComponent(hash)}&do=getVideo`;
-    const r = await fetchFn(postUrl, {
-      method: 'POST',
-      headers: {
-        'User-Agent': UA,
-        Referer: embedUrl,
-        Origin: u.origin,
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: `hash=${encodeURIComponent(hash)}&r=${encodeURIComponent(pageRef)}`,
-      signal: zamanAsimi(8000),
-    });
-    if (!r || !r.ok) return null;
-    const j = await r.json().catch(() => null);
-    const adayKaynaklar = [j?.videoSource, j?.securedLink]
-      .map((s) => String(s || '').trim())
-      .filter((s) => /^https?:\/\//i.test(s));
-    if (!adayKaynaklar.length) return null;
-
-    const headers = { 'User-Agent': UA, Referer: `${u.origin}/`, Origin: u.origin };
-    for (const src of adayKaynaklar) {
-      if (j?.hls || /\.m3u8|master\.txt/i.test(src)) {
-        const okUrl = await hlsDogrula(src, headers, fetchFn);
-        if (okUrl) return { url: okUrl, format: 'm3u8', isHls: true, headers };
-      } else {
-        const okUrl = await mp4Dogrula(src, headers, fetchFn);
-        if (okUrl) return { url: okUrl, format: 'mp4', isHls: false, headers };
-      }
-    }
-    return null;
-  } catch (_) {
-    return null;
-  }
-}
-
 async function genelIframeCoz(embedUrl, pageRef, fetchFn) {
   const cleanUrl = String(embedUrl || '').replace(/&amp;/g, '&').trim();
   if (!/^https?:\/\//i.test(cleanUrl)) return null;
 
   if (/\/video\/[a-f0-9]{16,}/i.test(cleanUrl) || /\/player\/index\.php\?data=/i.test(cleanUrl) || /dtpasn|playerdkorea|molystream/i.test(cleanUrl)) {
-    const fp = await firePlayerCoz(cleanUrl, pageRef, fetchFn);
-    if (fp) return fp;
+    const fp = await firePlayerCoz(cleanUrl, { referer: pageRef, ua: UA, ms: 8000, parcaKontrol: false, fetchFn });
+    if (fp) return { url: fp.url, format: fp.format, isHls: fp.isHls, headers: fp.headers };
   }
 
   try {
     const html = await metinFetch(cleanUrl, { 'User-Agent': UA, Referer: pageRef }, fetchFn, 7500);
     if (!html || /Just a moment|cf-browser-verification|__cf_chl/i.test(html)) return null;
 
-    const sib = html.match(/player\.src\(\[\{\s*src:\s*["']([^"']+)["']/i)?.[1];
-    if (sib) {
-      const tam = sib.startsWith('http') ? sib : `https://video.sibnet.ru${sib}`;
-      const sh = { 'User-Agent': UA, Referer: 'https://video.sibnet.ru/' };
-      const okUrl = await mp4Dogrula(tam, sh, fetchFn);
-      if (okUrl) return { url: okUrl, format: 'mp4', isHls: false, headers: sh };
-    }
+    const sib = await sibnetCoz(cleanUrl, { referer: pageRef, ua: UA, ms: 7500, fetchFn, html });
+    if (sib) return { url: sib.url, format: 'mp4', isHls: false, headers: sib.headers };
 
     const m3u8 = html.replace(/\\\//g, '/').match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/i)?.[0];
     if (m3u8) {
       const ori = `${new URL(cleanUrl).origin}/`;
       const mh = { 'User-Agent': UA, Referer: ori, Origin: ori.slice(0, -1) };
-      const okUrl = await hlsDogrula(m3u8, mh, fetchFn);
-      if (okUrl) return { url: okUrl, format: 'm3u8', isHls: true, headers: mh };
+      const hls = await hlsDogrula(m3u8, mh, { ms: 7500, parcaKontrol: false, fetchFn });
+      if (hls?.url) return { url: hls.url, format: 'm3u8', isHls: true, headers: mh };
     }
   } catch (_) {}
   return null;

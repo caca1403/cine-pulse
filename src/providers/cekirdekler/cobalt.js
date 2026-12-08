@@ -15,6 +15,7 @@ import {
   kaliteEtiket,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { sibnetCoz } from '../extractors/sibnet.js';
 
 const AD = 'Cobalt';
 const VARSAYILAN_KOK = 'https://cizgimax.online';
@@ -335,30 +336,26 @@ async function vidmolyCoz(oynatUrl, bolumUrl, meta) {
     if (/okcdn\.ru|dzen\.ru/i.test(html)) originRef = 'https://dzen.ru/';
     else if (/vidmoly/i.test(html) || /vidmoly/i.test(finalUrl)) originRef = 'https://vidmoly.me/';
     else if (/sibnet\.ru/i.test(html)) {
-      const sib = html.match(/player\.src\(\[\{\s*src:\s*["']([^"']+)["']/i)?.[1];
-      if (sib) {
-        const tam = sib.startsWith('http') ? sib : `https://video.sibnet.ru${sib}`;
-        const sh = { 'User-Agent': UA, Referer: 'https://video.sibnet.ru/' };
-        if (await mp4Dogrula(tam, sh)) {
-          return {
-            name: AD,
-            title: `${AD} MP4 · ${meta.labelSuffix}`,
-            displayName: `${AD} MP4 · ${meta.labelSuffix}`,
-            url: tam,
-            quality: '720p',
-            format: 'mp4',
-            isHls: false,
-            isDirectVideo: true,
-            oncedenDogrulandi: true,
-            etiketler: ['cizgifilm', 'tv'],
-            diller: meta.diller,
-            trSes: meta.trSes,
-            trAltyazi: meta.trAltyazi,
-            dilDurumu: meta.dilDurumu,
-            headers: sh,
-            subtitles: [],
-          };
-        }
+      const sib = await sibnetCoz(finalUrl, { html, ua: UA, ms: 7000 });
+      if (sib?.url) {
+        return {
+          name: AD,
+          title: `${AD} MP4 · ${meta.labelSuffix}`,
+          displayName: `${AD} MP4 · ${meta.labelSuffix}`,
+          url: sib.url,
+          quality: sib.quality || '720p',
+          format: 'mp4',
+          isHls: false,
+          isDirectVideo: true,
+          oncedenDogrulandi: true,
+          etiketler: ['cizgifilm', 'tv'],
+          diller: meta.diller,
+          trSes: meta.trSes,
+          trAltyazi: meta.trAltyazi,
+          dilDurumu: meta.dilDurumu,
+          headers: sib.headers,
+          subtitles: [],
+        };
       }
     }
 

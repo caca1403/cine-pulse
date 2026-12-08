@@ -5,7 +5,7 @@
    ========================================================================== */
 
 import { apiUrl } from '../altyapi/apiOrigin.js';
-import { resolvePageInNativeWebView, looksBlocked } from '../platform/androidWebViewResolver.js';
+import { resolvePageInNativeWebView, hasNativeWebViewResolver, looksBlocked } from '../platform/androidWebViewResolver.js';
 
 const BASE_URL = 'https://dramadizilerim1.com';
 const PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -101,7 +101,7 @@ async function fetchSafe(pathUrl, options = {}) {
     } else {
       targetUrl = `/api/ddz${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
     }
-    if (window.CinePulseDesktop?.isDesktop === true) targetUrl = apiUrl(targetUrl);
+    targetUrl = apiUrl(targetUrl);
   } else {
     if (!targetUrl.startsWith('http')) {
       targetUrl = `${BASE_URL}${targetUrl.startsWith('/') ? '' : '/'}${targetUrl}`;
@@ -119,7 +119,7 @@ async function fetchSafe(pathUrl, options = {}) {
       signal: AbortSignal.timeout(options.timeout || 14000)
     }).catch(() => null);
 
-    if (res && typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop === true) {
+    if (res && typeof window !== 'undefined' && hasNativeWebViewResolver()) {
       const body = await res.clone().text().catch(() => '');
       if (/just a moment|cf-challenge|challenge-platform|attention required|checking your browser/i.test(body)) {
         const sourceUrl = /^https?:\/\//i.test(pathUrl) ? pathUrl : new URL(pathUrl, BASE_URL).href;

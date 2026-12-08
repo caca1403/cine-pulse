@@ -24,6 +24,7 @@ import {
   zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { pilavyerCoz } from '../extractors/pilavyer.js';
 
 const AD = 'Praseodymium';
 const VARSAYILAN_AILE_A = [
@@ -174,39 +175,30 @@ async function hatACoz(originler, bilgi, tur, sezon, bolum) {
     if (!pv || !coreSrc) continue;
 
     const playerBase = coreSrc.replace(/\/(?:assets\/js\/core|e\/c)\.js.*$/, '');
-    const playerHtml = await metinAl(`${playerBase}/assets/js/s.php?s=${encodeURIComponent(pv)}`, {
-      ref: `${kok}/`,
+    const pvRes = await pilavyerCoz(pv, {
+      playerOrigin: playerBase,
+      referer: `${kok}/`,
       ua: UA,
       ms: 8000,
+      parcaKontrol: true,
     });
-    if (!playerHtml || cfEngelliMi(playerHtml)) continue;
-
-    const cfgMatch = playerHtml.match(/window\.__PLAYER__\s*=\s*(\{[\s\S]*?\});/);
-    if (!cfgMatch) continue;
-
-    let cfg;
-    try { cfg = JSON.parse(cfgMatch[1]); } catch (_) { continue; }
-    if (!cfg?.stream) continue;
+    if (!pvRes) continue;
 
     const headers = { 'User-Agent': UA, Referer: `${playerBase}/`, Origin: playerBase, Accept: '*/*' };
-    const dogrulama = await hlsDogrula(cfg.stream, headers);
-    if (!dogrulama) continue;
-
-    const dil = dilBilgisiCikar(dogrulama.pl, cfg.subs || [], cfg.audios || []);
-    const altyazilar = (cfg.subs || [])
-      .filter((s) => s?.src)
-      .map((s) => ({
-        url: s.src,
-        lang: s.lang || 'tr',
-        label: s.label || 'Türkçe',
-        headers,
-      }));
+    const subs = (pvRes.subtitles || []).map((s) => ({ src: s.url, url: s.url, lang: s.lang || 'tr', label: s.label || 'Türkçe' }));
+    const dil = dilBilgisiCikar(pvRes.pl || '', subs, pvRes.audios || []);
+    const altyazilar = subs.map((s) => ({
+      url: s.url,
+      lang: s.lang,
+      label: s.label,
+      headers,
+    }));
 
     return [{
       name: AD,
-      title: `${AD} · ${dogrulama.kalite} · ${dil.dilEtiketi}`,
-      url: cfg.stream,
-      quality: dogrulama.kalite,
+      title: `${AD} · ${pvRes.quality} · ${dil.dilEtiketi}`,
+      url: pvRes.url,
+      quality: pvRes.quality,
       format: 'm3u8',
       isHls: true,
       isDirectVideo: true,

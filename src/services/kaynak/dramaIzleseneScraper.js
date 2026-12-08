@@ -59,7 +59,7 @@ async function fetchSafe(pathOrUrl, timeoutMs = 17000) {
       const parsed = new URL(raw);
       if (parsed.origin === BASE_URL || parsed.hostname.includes('dramaizlesene')) {
         const proxied = `/api/diz${parsed.pathname}${parsed.search}`;
-        targetUrl = window.CinePulseDesktop?.isDesktop === true ? apiUrl(proxied) : proxied;
+        targetUrl = apiUrl(proxied);
       }
     } catch (_) {}
   }
@@ -265,15 +265,25 @@ export async function fetchDramaIzleseneEpisodeSources({
   if (!candidates.length) return [];
 
   const headers = { 'User-Agent': PLAYER_UA, Referer: `${BASE_URL}/`, Origin: BASE_URL };
+  const isBrowser = typeof window !== 'undefined';
   for (const url of candidates.slice(0, 3)) {
     const isHls = /\.m3u8(?:\?|$)/i.test(url);
+    const verifyUrl = isBrowser
+      ? apiUrl(`/api/proxy?url=${encodeURIComponent(url)}&ref=${encodeURIComponent(`${BASE_URL}/`)}`)
+      : url;
     try {
       if (isHls) {
-        const r = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+        const r = await fetch(verifyUrl, {
+          headers: isBrowser ? undefined : headers,
+          signal: AbortSignal.timeout(15000)
+        });
         const txt = r.ok ? await r.text().catch(() => '') : '';
         if (!/#EXTM3U/.test(txt.slice(0, 128))) continue;
       } else {
-        const r = await fetch(url, { headers: { ...headers, Range: 'bytes=0-1023' }, signal: AbortSignal.timeout(15000) });
+        const r = await fetch(verifyUrl, {
+          headers: isBrowser ? { Range: 'bytes=0-1023' } : { ...headers, Range: 'bytes=0-1023' },
+          signal: AbortSignal.timeout(15000)
+        });
         if (!r.ok && r.status !== 206) continue;
         const ct = String(r.headers.get('content-type') || '').toLowerCase();
         if (ct.includes('text/html') || ct.includes('application/json')) continue;

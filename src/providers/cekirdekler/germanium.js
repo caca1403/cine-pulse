@@ -15,14 +15,12 @@
    ========================================================================== */
 
 import {
-  metinAl,
   jsonAl,
   tmdbBilgi,
-  kaliteEtiket,
-  zamanAsimi,
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { hlsDogrula } from '../extractors/ortak.js';
 
 const AD = 'Germanium';
 const VARSAYILAN_KOK = 'https://ha.vixolity.com';
@@ -108,40 +106,6 @@ function dilBilgisiCikar(pl) {
   return { trSes, trAltyazi, dilDurumu, diller, dilEtiketi };
 }
 
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const pl = await metinAl(m3u8Url, { ref: headers.Referer, ms: 8000, basliklar: headers });
-    if (!/#EXTM3U/.test(String(pl || '').slice(0, 300))) return null;
-
-    let medyaUrl = m3u8Url;
-    let medyaPl = pl;
-    if (/#EXT-X-STREAM-INF/i.test(pl)) {
-      const alt = ilkAltAdres(pl, m3u8Url);
-      if (!alt) return null;
-      const altPl = await metinAl(alt, { ref: headers.Referer, ms: 7000, basliklar: headers });
-      if (!/#EXTM3U/.test(String(altPl || '').slice(0, 300))) return null;
-      medyaUrl = alt;
-      medyaPl = altPl;
-    }
-
-    const ilkParca = ilkAltAdres(medyaPl, medyaUrl);
-    if (!ilkParca) return null;
-    const sr = await fetch(ilkParca, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7000),
-    });
-    if (!sr.ok && sr.status !== 206) return null;
-    const ct = String(sr.headers.get('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return null;
-    const buf = new Uint8Array(await sr.arrayBuffer());
-    if (buf.length < 16) return null;
-
-    return { pl, kalite: kaliteEtiket(pl) || '1080p' };
-  } catch (_) {
-    return null;
-  }
-}
-
 export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
   const tip = String(tur || '').toLowerCase() === 'tv' ? 'tv' : 'movie';
   const kok = kokAl();
@@ -166,15 +130,16 @@ export async function getStreams(kimlik, tur = 'movie', sezon = 1, bolum = 1) {
   };
 
   for (const m3u8Url of adayUrller) {
-    const dogrulama = await hlsDogrula(m3u8Url, headers);
+    const dogrulama = await hlsDogrula(m3u8Url, headers, { ms: 8000, parcaKontrol: true });
     if (!dogrulama) continue;
 
     const dil = dilBilgisiCikar(dogrulama.pl);
+    const kalite = dogrulama.kalite || '1080p';
     return [{
       name: AD,
-      title: `${AD} · ${dogrulama.kalite} · ${dil.dilEtiketi}`,
+      title: `${AD} · ${kalite} · ${dil.dilEtiketi}`,
       url: m3u8Url,
-      quality: dogrulama.kalite,
+      quality: kalite,
       format: 'm3u8',
       isHls: true,
       isDirectVideo: true,

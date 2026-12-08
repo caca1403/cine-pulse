@@ -22,12 +22,13 @@ import {
   slugPuani,
   yilUyar,
   m3u8eCevir,
-  kaliteEtiket,
   ilki,
   trSesAdiMi,
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { pilavyerCoz } from '../extractors/pilavyer.js';
+import { hlsDogrula } from '../extractors/ortak.js';
 import {
   resolvePageInNativeWebView,
   hasNativeWebViewResolver,
@@ -40,11 +41,6 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const YAYIN_UA = 'okhttp/4.9.2';
 
 const norm = (s) => sadeles(String(s || '')).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
-const kacisCoz = (s) => String(s || '')
-  .replace(/\\u0026/gi, '&')
-  .replace(/\\u002f/gi, '/')
-  .replace(/\\\//g, '/')
-  .replace(/&amp;/g, '&');
 
 function kokAl() {
   try {
@@ -183,68 +179,43 @@ function oynaticiAdaylari(ham) {
   return isaretler.map((slug) => ({ slug, host: host.replace(/\/+$/, '') }));
 }
 
-/* window.__PLAYER__ JSON nesnesini güvenli biçimde ayıklar. */
-function playerJsonCoz(html) {
-  const m = String(html || '').match(/window\.__PLAYER__\s*=\s*(\{[\s\S]*?\})\s*;/);
-  if (m && m[1]) {
-    try { return JSON.parse(m[1]); } catch (_) {}
-  }
-  const hamAdres = kacisCoz(ilki(html, /["']stream["']\s*:\s*["']([^"']+)["']/i));
-  return hamAdres ? { stream: hamAdres, audios: [], subs: [] } : null;
-}
-
 /* Bir data-pv işaretini canlı doğrudan HLS/MP4 akışına çözer; ölü ise null. */
 async function oynaticiCoz(slug, host, referer) {
-  const ham = await sayfaAc(`${host}/assets/js/s.php?s=${encodeURIComponent(slug)}`, {
-    ref: referer,
+  const pvRes = await pilavyerCoz(slug, {
+    playerOrigin: host,
+    referer,
+    ua: UA,
+    dogrula: false,
     ms: 9000,
+    sayfaAl: (u, o) => sayfaAc(u, { ref: o.ref, ms: o.ms }),
   });
-  if (!ham) return null;
+  if (!pvRes?.url) return null;
 
-  const veri = playerJsonCoz(ham);
-  if (!veri?.stream) return null;
-
-  const hamUrl = kacisCoz(veri.stream);
-  const tamUrl = /^https?:\/\//i.test(hamUrl)
-    ? hamUrl
-    : `${host}${hamUrl.startsWith('/') ? '' : '/'}${hamUrl}`;
-  const akisUrl = m3u8eCevir(tamUrl);
+  const akisUrl = m3u8eCevir(pvRes.url);
   const mp4Mu = /\.mp4(\?|$)/i.test(akisUrl);
 
   let pl = '';
   let kalite = '1080p';
   if (!mp4Mu) {
-    pl = await metinAl(akisUrl, {
-      ref: `${host}/`,
-      ms: 7000,
-      basliklar: { 'User-Agent': YAYIN_UA, Accept: '*/*' },
-    });
-    if (!/#EXTM3U/.test(String(pl).slice(0, 250))) return null;
-    kalite = kaliteEtiket(pl) || '1080p';
+    const hls = await hlsDogrula(
+      akisUrl,
+      { 'User-Agent': YAYIN_UA, Referer: `${host}/`, Accept: '*/*' },
+      { ms: 7000, parcaKontrol: false },
+    );
+    if (!hls) return null;
+    pl = hls.pl || '';
+    kalite = hls.kalite || '1080p';
   }
 
-  // Harici VTT altyazılar
-  const subtitles = [];
-  if (Array.isArray(veri.subs)) {
-    for (const s of veri.subs) {
-      const subUrl = kacisCoz(s?.src || '');
-      if (!subUrl || !/^https?:\/\//i.test(subUrl)) continue;
-      const lang = String(s?.lang || 'tr').toLowerCase();
-      const label = String(s?.label || (lang.startsWith('tr') ? 'Türkçe Altyazı' : 'Altyazı')).trim();
-      subtitles.push({
-        id: s?.sid || `sub_${lang}_${subtitles.length}`,
-        label,
-        lang,
-        language: lang,
-        title: label,
-        name: label,
-        url: subUrl,
-      });
-    }
-  }
+  const subtitles = (pvRes.subtitles || []).map((s) => ({
+    ...s,
+    label: s.label || (s.lang?.startsWith('tr') ? 'Türkçe Altyazı' : 'Altyazı'),
+    name: s.name || s.label || (s.lang?.startsWith('tr') ? 'Türkçe Altyazı' : 'Altyazı'),
+    title: s.title || s.label || (s.lang?.startsWith('tr') ? 'Türkçe Altyazı' : 'Altyazı'),
+  }));
 
   // Ses rayı ve dil tespiti (window.__PLAYER__.audios + #EXT-X-MEDIA doğrulaması)
-  const seslerJson = Array.isArray(veri.audios) ? veri.audios : [];
+  const seslerJson = Array.isArray(pvRes.audios) ? pvRes.audios : [];
   const seslerM3u8 = String(pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
 
   const trSesJson = seslerJson.some((a) => trSesAdiMi(a?.label || '', a?.lang || ''));

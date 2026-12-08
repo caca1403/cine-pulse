@@ -551,7 +551,7 @@ export async function openPlayerModal({
   const previousDocumentTitle = document.title;
 
   try {
-    if (tmdbId && !isOfflinePlayback && !/^(ddz_|dml_)/.test(String(tmdbId))) {
+    if (tmdbId && !isOfflinePlayback && !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(String(tmdbId))) {
       tmdbBilgiTohumla({
         tmdbId,
         imdbId: '',

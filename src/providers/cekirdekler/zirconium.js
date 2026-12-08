@@ -22,11 +22,10 @@ import {
   sadeles,
   slugla,
   slugPuani,
-  kaliteEtiket,
-  zamanAsimi,
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { firePlayerCoz } from '../extractors/fireplayer.js';
 
 const AD = 'Zirconium';
 const VARSAYILAN_KOK = 'https://www.sinemacc.com';
@@ -51,16 +50,6 @@ function base64Coz(metin) {
     if (typeof Buffer !== 'undefined') return Buffer.from(String(metin), 'base64').toString('utf8');
     if (typeof atob === 'function') return atob(String(metin));
   } catch (_) {}
-  return '';
-}
-
-function ilkAltAdres(plMetin, temelUrl) {
-  const satirlar = String(plMetin || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  for (const l of satirlar) {
-    if (!l.startsWith('#')) {
-      try { return new URL(l, temelUrl).toString(); } catch (_) { return ''; }
-    }
-  }
   return '';
 }
 
@@ -98,40 +87,6 @@ function dilDurumuKur(pl, iframeUrl, sayfaHtml) {
   else if (trAltyazi) dilEtiketi = 'Türkçe Altyazı';
 
   return { trSes, trAltyazi, dilDurumu, diller, dilEtiketi };
-}
-
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const pl = await metinAl(m3u8Url, { ref: headers.Referer, ms: 8000, basliklar: headers });
-    if (!/#EXTM3U/.test(String(pl || '').slice(0, 300))) return null;
-
-    let medyaUrl = m3u8Url;
-    let medyaPl = pl;
-    if (/#EXT-X-STREAM-INF/i.test(pl)) {
-      const alt = ilkAltAdres(pl, m3u8Url);
-      if (!alt) return null;
-      const altPl = await metinAl(alt, { ref: headers.Referer, ms: 7000, basliklar: headers });
-      if (!/#EXTM3U/.test(String(altPl || '').slice(0, 300))) return null;
-      medyaUrl = alt;
-      medyaPl = altPl;
-    }
-
-    const ilkParca = ilkAltAdres(medyaPl, medyaUrl);
-    if (!ilkParca) return null;
-    const sr = await fetch(ilkParca, {
-      headers: { ...headers, Range: 'bytes=0-1023' },
-      signal: zamanAsimi(7000),
-    });
-    if (!sr.ok && sr.status !== 206) return null;
-    const buf = new Uint8Array(await sr.arrayBuffer());
-    if (buf.length < 16) return null;
-    const bas = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 64)).trimStart().toLowerCase();
-    if (bas.startsWith('<!doctype') || bas.startsWith('<html') || bas.startsWith('{"error')) return null;
-
-    return { pl, kalite: kaliteEtiket(pl) || '1080p' };
-  } catch (_) {
-    return null;
-  }
 }
 
 async function filmSayfasiBul(kok, bilgi, kimlik) {
@@ -207,45 +162,21 @@ export async function getStreams(kimlik, tur = 'movie') {
   if (!iframeUrl) return [];
 
   const temizIframe = iframeUrl.split('?')[0].replace(/\/+$/, '');
-  const videoId = temizIframe.split('/').pop();
-  if (!videoId) return [];
+  const fp = await firePlayerCoz(temizIframe, {
+    referer: bulunan.url,
+    ua: UA,
+    ms: 8000,
+    parcaKontrol: true,
+  });
+  if (!fp?.url) return [];
 
-  let playerOrigin = 'https://player.filmizle.in';
-  try { playerOrigin = new URL(temizIframe).origin; } catch (_) {}
-
-  const apiUrl = `${playerOrigin}/player/index.php?data=${encodeURIComponent(videoId)}&do=getVideo`;
-  const ar = await fetch(apiUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-      'X-Requested-With': 'XMLHttpRequest',
-      Referer: temizIframe.toLowerCase(),
-      'User-Agent': UA,
-    },
-    body: new URLSearchParams({ hash: videoId, r: bulunan.url }).toString(),
-    signal: zamanAsimi(8000),
-  }).catch(() => null);
-  if (!ar || !ar.ok) return [];
-
-  const aj = await ar.json().catch(() => null);
-  const securedLink = String(aj?.securedLink || '');
-  if (!/^https?:\/\//i.test(securedLink)) return [];
-
-  const headers = {
-    'User-Agent': UA,
-    Referer: `${playerOrigin}/`,
-    Origin: playerOrigin,
-    Accept: '*/*',
-  };
-  const dogrulama = await hlsDogrula(securedLink, headers);
-  if (!dogrulama) return [];
-
-  const dil = dilDurumuKur(dogrulama.pl, iframeUrl, bulunan.html);
+  const kalite = fp.quality || '1080p';
+  const dil = dilDurumuKur(fp.pl || '', iframeUrl, bulunan.html);
   return [{
     name: AD,
-    title: `${AD} · ${dogrulama.kalite} · ${dil.dilEtiketi}`,
-    url: securedLink,
-    quality: dogrulama.kalite,
+    title: `${AD} · ${kalite} · ${dil.dilEtiketi}`,
+    url: fp.url,
+    quality: kalite,
     format: 'm3u8',
     isHls: true,
     isDirectVideo: true,
@@ -254,7 +185,7 @@ export async function getStreams(kimlik, tur = 'movie') {
     trSes: dil.trSes,
     trAltyazi: dil.trAltyazi,
     dilDurumu: dil.dilDurumu,
-    headers,
+    headers: fp.headers,
   }];
 }
 

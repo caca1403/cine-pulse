@@ -36,6 +36,7 @@ import {
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { okRuCoz as merkeziOkRuCoz } from '../extractors/okru.js';
 import { b64Kaydir, paketCoz, sifreCoz } from '../kodCozler.js';
 import CryptoJS from '../../vendor/crypto-js.js';
 import {
@@ -348,27 +349,21 @@ function unescapeBase64Ac(html) {
 }
 
 async function okRuCoz(embedUrl, referer) {
-  const url = mutlakUrl(embedUrl, 'https://ok.ru');
-  const html = await sayfaAc(url, { ref: referer, ms: 9000 });
-  if (!html) return null;
-  const optHam = html.match(/data-options=["']([^"']+)["']/i)?.[1];
-  if (!optHam) return null;
-  try {
-    const opt = JSON.parse(optHam.replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
-    const rawMeta = opt?.flashvars?.metadata;
-    const md = typeof rawMeta === 'string' ? JSON.parse(rawMeta) : rawMeta;
-    if (!md) return null;
-    const hls = md.hlsMasterPlaylistUrl || md.hlsManifestUrl || '';
-    if (hls && /^https?:\/\//i.test(hls)) {
-      return { url: hls, referer: 'https://ok.ru/', origin: 'https://ok.ru', ua: UA, subtitles: [] };
-    }
-    const videos = Array.isArray(md.videos) ? md.videos : [];
-    const sira = ['full', 'hd', 'sd', 'low', 'lowest', 'mobile'];
-    videos.sort((a, b) => sira.indexOf(a.name) - sira.indexOf(b.name));
-    const mp4 = videos.find((v) => /^https?:\/\//i.test(v?.url || ''))?.url || '';
-    if (mp4) return { url: mp4, referer: 'https://ok.ru/', origin: 'https://ok.ru', ua: UA, subtitles: [] };
-  } catch (_) {}
-  return null;
+  const res = await merkeziOkRuCoz(embedUrl, {
+    referer,
+    ua: UA,
+    dogrula: false,
+    ms: 9000,
+    sayfaAl: (u, o) => sayfaAc(u, { ref: o.ref, ms: o.ms }),
+  });
+  if (!res?.url) return null;
+  return {
+    url: res.url,
+    referer: 'https://ok.ru/',
+    origin: 'https://ok.ru',
+    ua: UA,
+    subtitles: res.subtitles || [],
+  };
 }
 
 async function vidmoxyTarziCoz(embedUrl, referer) {

@@ -18,10 +18,9 @@ import {
   tmdbBilgi,
   adayBasliklar,
   slugPuani,
-  kaliteEtiket,
-  zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti, alanAdaylari } from '../alanlar.js';
+import { hlsDogrula } from '../extractors/ortak.js';
 
 const AD = 'Promethium';
 const VARSAYILAN_KOK = 'https://dizilab.cc';
@@ -55,44 +54,6 @@ function ilkMedyaSatiri(pl, temelUrl) {
     }
   }
   return '';
-}
-
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const r = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!r.ok) return null;
-    const pl = await r.text().catch(() => '');
-    if (!/#EXTM3U/.test(pl.slice(0, 128))) return null;
-
-    const finalUrl = r.url || m3u8Url;
-    let altPl = pl;
-    let altUrl = finalUrl;
-
-    if (/#EXT-X-STREAM-INF/i.test(pl)) {
-      const varyant = ilkMedyaSatiri(pl, finalUrl);
-      if (!varyant) return null;
-      const r2 = await fetch(varyant, { headers, signal: zamanAsimi(6000) });
-      if (!r2.ok) return null;
-      altPl = await r2.text().catch(() => '');
-      if (!/#EXTM3U/.test(altPl.slice(0, 128))) return null;
-      altUrl = r2.url || varyant;
-    }
-
-    const parca = ilkMedyaSatiri(altPl, altUrl);
-    if (parca) {
-      const r3 = await fetch(parca, {
-        headers: { ...headers, Range: 'bytes=0-1023' },
-        signal: zamanAsimi(6000),
-      });
-      if (!r3.ok && r3.status !== 206) return null;
-    } else if (!/#EXTINF/i.test(altPl)) {
-      return null;
-    }
-
-    return { pl, kalite: kaliteEtiket(pl) || '720p' };
-  } catch (_) {
-    return null;
-  }
 }
 
 function dilBilgisiCikar(pl, sayfaHtml = '') {
@@ -193,7 +154,7 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1) {
 
         const eOrigin = new URL(embedUrl).origin;
         const headers = { 'User-Agent': UA, Referer: `${eOrigin}/`, Origin: eOrigin, Accept: '*/*' };
-        const dogrulama = await hlsDogrula(m3u8, headers);
+        const dogrulama = await hlsDogrula(m3u8, headers, { ms: 7000, parcaKontrol: true });
         if (!dogrulama) continue;
 
         gorulen.add(m3u8);

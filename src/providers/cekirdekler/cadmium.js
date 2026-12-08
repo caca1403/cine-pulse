@@ -16,8 +16,11 @@ import {
   sadeles,
   slugPuani,
   slugla,
+  zamanAsimi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { firePlayerCoz, sibnetCoz } from '../extractors/index.js';
+import { hlsDogrula } from '../extractors/ortak.js';
 
 const AD = 'Cadmium';
 const KOK_WD = 'https://webdramaturkey2.com';
@@ -55,83 +58,14 @@ const norm = (s) => sadeles(entitySoy(s))
   .replace(/\s+/g, ' ')
   .trim();
 
-function zamanAsimi(ms) {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return AbortSignal.timeout(ms);
-  }
-  const c = new AbortController();
-  setTimeout(() => c.abort(), ms);
-  return c.signal;
-}
-
-async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const r = await fetch(m3u8Url, { headers, signal: zamanAsimi(7000) });
-    if (!r.ok) return null;
-    const body = await r.text().catch(() => '');
-    if (!/#EXTM3U/.test(body.slice(0, 128))) return null;
-    return r.url || m3u8Url;
-  } catch (_) {
-    return null;
-  }
-}
-
-async function mp4Dogrula(mp4Url, headers) {
-  try {
-    const r = await fetch(mp4Url, { headers: { ...headers, Range: 'bytes=0-1023' }, signal: zamanAsimi(7000) });
-    if (!r.ok && r.status !== 206) return false;
-    const ct = String(r.headers.get('content-type') || '').toLowerCase();
-    return !ct.includes('text/html') && !ct.includes('application/json');
-  } catch (_) {
-    return false;
-  }
-}
-
-async function firePlayerCoz(embedUrl, pageRef) {
-  try {
-    const u = new URL(embedUrl);
-    const hash = u.pathname.split('/').filter(Boolean).pop();
-    if (!hash) return null;
-    const postUrl = `${u.origin}/player/index.php?data=${encodeURIComponent(hash)}&do=getVideo`;
-    const r = await fetch(postUrl, {
-      method: 'POST',
-      headers: {
-        'User-Agent': UA,
-        Referer: embedUrl,
-        Origin: u.origin,
-        'X-Requested-With': 'XMLHttpRequest',
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: `hash=${encodeURIComponent(hash)}&r=${encodeURIComponent(pageRef)}`,
-      signal: zamanAsimi(7500),
-    });
-    if (!r.ok) return null;
-    const j = await r.json().catch(() => null);
-    const src = String(j?.videoSource || '').trim();
-    if (!/^https?:\/\//i.test(src)) return null;
-    const headers = { 'User-Agent': UA, Referer: `${u.origin}/`, Origin: u.origin };
-    if (j?.hls || /\.m3u8|master\.txt/i.test(src)) {
-      const okUrl = await hlsDogrula(src, headers);
-      if (!okUrl) return null;
-      return { url: okUrl, format: 'm3u8', isHls: true, headers };
-    }
-    if (await mp4Dogrula(src, headers)) {
-      return { url: src, format: 'mp4', isHls: false, headers };
-    }
-    return null;
-  } catch (_) {
-    return null;
-  }
-}
-
 async function genelIframeCoz(embedUrl, pageRef) {
   const cleanUrl = String(embedUrl || '').replace(/&amp;/g, '&').trim();
   if (!/^https?:\/\//i.test(cleanUrl)) return null;
 
   // FirePlayer tarzı /video/<hex> bağlantıları
   if (/\/video\/[a-f0-9]{16,}/i.test(cleanUrl) || /dtpasn|playerdkorea|pichive|molystream/i.test(cleanUrl)) {
-    const fp = await firePlayerCoz(cleanUrl, pageRef);
-    if (fp) return fp;
+    const fp = await firePlayerCoz(cleanUrl, { referer: pageRef, ua: UA, ms: 7500, parcaKontrol: false });
+    if (fp) return { url: fp.url, format: fp.format, isHls: fp.isHls, headers: fp.headers };
   }
 
   // Oynatıcı HTML'ini oku (vidmoly, ok.ru, vk, sibnet vb.)
@@ -140,20 +74,16 @@ async function genelIframeCoz(embedUrl, pageRef) {
     if (!html) return null;
 
     // Sibnet doğrudan MP4
-    const sib = html.match(/player\.src\(\[\{\s*src:\s*["']([^"']+)["']/i)?.[1];
-    if (sib) {
-      const tam = sib.startsWith('http') ? sib : `https://video.sibnet.ru${sib}`;
-      const sh = { 'User-Agent': UA, Referer: 'https://video.sibnet.ru/' };
-      if (await mp4Dogrula(tam, sh)) return { url: tam, format: 'mp4', isHls: false, headers: sh };
-    }
+    const sib = await sibnetCoz(cleanUrl, { referer: pageRef, ua: UA, ms: 7000, html });
+    if (sib) return { url: sib.url, format: 'mp4', isHls: false, headers: sib.headers };
 
     // Doğrudan .m3u8 / master.txt
     const m3u8 = html.replace(/\\\//g, '/').match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/i)?.[0];
     if (m3u8) {
       const ori = `${new URL(cleanUrl).origin}/`;
       const mh = { 'User-Agent': UA, Referer: ori, Origin: ori.slice(0, -1) };
-      const okUrl = await hlsDogrula(m3u8, mh);
-      if (okUrl) return { url: okUrl, format: 'm3u8', isHls: true, headers: mh };
+      const hls = await hlsDogrula(m3u8, mh, { ms: 7000, parcaKontrol: false });
+      if (hls?.url) return { url: hls.url, format: 'm3u8', isHls: true, headers: mh };
     }
   } catch (_) {}
   return null;

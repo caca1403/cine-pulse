@@ -13,6 +13,7 @@ import {
   yilUyar,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { mp4Dogrula } from '../extractors/ortak.js';
 
 const AD = 'Molybdenum';
 const VARSAYILAN_KOK = 'https://sonanime.com';
@@ -51,21 +52,6 @@ async function jsonGet(url, fetchFn = globalThis.fetch, ms = 7000) {
     return await r.json();
   } catch (_) {
     return null;
-  }
-}
-
-async function mp4Dogrula(url, fetchFn = globalThis.fetch) {
-  try {
-    const r = await fetchFn(url, {
-      headers: { 'User-Agent': UA, Referer: `${VARSAYILAN_KOK}/`, Range: 'bytes=0-63' },
-      signal: zamanAsimi(7000),
-    });
-    if (!r || (!r.ok && r.status !== 206)) return false;
-    const ct = String(r.headers?.get?.('content-type') || '').toLowerCase();
-    if (ct.includes('text/html') || ct.includes('application/json')) return false;
-    return true;
-  } catch (_) {
-    return false;
   }
 }
 
@@ -155,7 +141,11 @@ export async function getStreams(kimlik, tur = 'tv', sezon = 1, bolum = 1, secen
     const subtitles = altyazilariCoz(ep.subtitles);
     const sonuc = [];
     for (const k of kaliteler.slice(0, 2)) {
-      const ok = await mp4Dogrula(k.url, fetchFn);
+      const ok = await mp4Dogrula(
+        k.url,
+        { 'User-Agent': UA, Referer: `${VARSAYILAN_KOK}/` },
+        { fetchFn, range: 'bytes=0-63' },
+      );
       if (!ok) continue;
       sonuc.push({
         name: AD,

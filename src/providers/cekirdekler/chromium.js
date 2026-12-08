@@ -12,10 +12,10 @@ import {
   sadeles,
   slugPuani,
   yilUyar,
-  kaliteEtiket,
   m3u8AudioSatiriTrMi,
 } from '../ortakCekirdek.js';
 import { alanYaniti } from '../alanlar.js';
+import { hlsDogrula as ortakHlsDogrula } from '../extractors/ortak.js';
 
 const AD = 'Chromium';
 const VARSAYILAN_KOK = 'https://fullhdfilm.org';
@@ -81,55 +81,19 @@ function aramaKartlariCikar(html, kok) {
   return [...kartlar.values()];
 }
 
-async function fetchDenemeli(url, secenekler = {}, { deneme = 2, ms = 9000 } = {}) {
-  for (let i = 0; i < deneme; i++) {
-    try {
-      return await fetch(url, { ...secenekler, signal: zamanAsimi(ms) });
-    } catch (_) {
-      if (i < deneme - 1) await new Promise((r) => setTimeout(r, 200 * (i + 1)));
-    }
-  }
-  return null;
-}
-
 async function hlsDogrula(m3u8Url, headers) {
-  try {
-    const mr = await fetchDenemeli(m3u8Url, { headers }, { deneme: 2, ms: 9000 });
-    if (!mr || !mr.ok) return null;
-    const master = await mr.text();
-    if (!/#EXTM3U/.test(master.slice(0, 300))) return null;
-
-    const sesSatirlari = master.match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
-    const trSes = sesSatirlari.some(
-      m3u8AudioSatiriTrMi,
-    );
-    const hasOrigAudio = sesSatirlari.some(
-      (s) => /LANGUAGE="?(?:en|eng|orj|orig)"?/i.test(s) || /NAME="[^"]*(?:ing|eng|orijinal|original)[^"]*"/i.test(s),
-    );
-    const kalite = kaliteEtiket(master) || '1080p';
-
-    let childUrl = m3u8Url;
-    let mediaPlaylist = master;
-    if (/#EXT-X-STREAM-INF/i.test(master)) {
-      const childRel = master.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-      if (!childRel) return null;
-      childUrl = new URL(childRel, mr.url || m3u8Url).href;
-      const cr = await fetchDenemeli(childUrl, { headers }, { deneme: 2, ms: 9000 });
-      if (!cr || !cr.ok) return null;
-      mediaPlaylist = await cr.text();
-      if (!/#EXTM3U/.test(mediaPlaylist.slice(0, 300))) return null;
-    }
-
-    const segRel = mediaPlaylist.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-    if (!segRel) return null;
-    const segUrl = new URL(segRel, childUrl).href;
-    const sr = await fetchDenemeli(segUrl, { headers: { ...headers, Range: 'bytes=0-1023' } }, { deneme: 2, ms: 9000 });
-    if (!sr || (!sr.ok && sr.status !== 206)) return null;
-
-    return { kalite, trSes, hasOrigAudio };
-  } catch (_) {
-    return null;
-  }
+  let res = await ortakHlsDogrula(m3u8Url, headers, { ms: 9000, parcaKontrol: true });
+  if (!res) res = await ortakHlsDogrula(m3u8Url, headers, { ms: 9000, parcaKontrol: true });
+  if (!res) return null;
+  const sesSatirlari = String(res.pl || '').match(/#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*/gi) || [];
+  const hasOrigAudio = sesSatirlari.some(
+    (s) => /LANGUAGE="?(?:en|eng|orj|orig)"?/i.test(s) || /NAME="[^"]*(?:ing|eng|orijinal|original)[^"]*"/i.test(s),
+  );
+  return {
+    kalite: res.kalite || '1080p',
+    trSes: sesSatirlari.some(m3u8AudioSatiriTrMi),
+    hasOrigAudio,
+  };
 }
 
 export async function getStreams(kimlik, tur = 'movie', _sezon = 1, _bolum = 1) {
