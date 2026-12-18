@@ -305,6 +305,30 @@ export async function tmdbHariciIdleriGetir(tur, tmdbId) {
   return tmdbFetch(`/${tur === 'movie' ? 'movie' : 'tv'}/${tmdbId}/external_ids`, {});
 }
 
+const _kimlikOnbellek = new Map();
+/** Kaynak taraması için hafif ve hızlı TMDB kimlik/orijinal ad çözücü (imdbId + originalTitle + year). */
+export async function tmdbKimlikGetir(tur, tmdbId) {
+  const id = String(tmdbId || '').trim();
+  if (!/^\d+$/.test(id)) return null;
+  const kind = tur === 'movie' ? 'movie' : 'tv';
+  const key = `${kind}:${id}`;
+  if (_kimlikOnbellek.has(key)) return _kimlikOnbellek.get(key);
+  try {
+    const res = await tmdbFetch(`/${kind}/${id}`, { append_to_response: 'external_ids', language: 'en-US' }, { timeoutMs: 2500 });
+    if (!res) return null;
+    const out = {
+      imdbId: String(res.imdb_id || res.external_ids?.imdb_id || '').trim(),
+      originalTitle: String(res.original_name || res.original_title || res.name || res.title || '').trim(),
+      title: String(res.name || res.title || '').trim(),
+      year: Number(String(res.first_air_date || res.release_date || '').slice(0, 4)) || null,
+    };
+    _kimlikOnbellek.set(key, out);
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+
 export function isBlockedContent(item) {
   if (!item) return true;
   if (item.id && BLOCKED_IDS.has(Number(item.id))) return true;
@@ -1386,13 +1410,17 @@ export async function fetchEpisodeDetails(tvId, seasonNumber, episodeNumber) {
 
 export async function searchMulti(query, page = 1) {
   if (!query || !query.trim()) return [];
-  const cleanQuery = query.trim().toLowerCase();
+  // Turkce buyuk 'İ' harfi JS .toLowerCase() ile 'i\u0307' (bozuk Unicode) uretir ve TMDB 0 doner!
+  // Turkce sorguda toLocaleLowerCase('tr-TR'), Ingilizce sorguda 'İ'->'i' + toLowerCase kullanilir.
+  const rawTrim = query.trim();
+  const trQuery = rawTrim.toLocaleLowerCase('tr-TR').normalize('NFC');
+  const enQuery = rawTrim.replace(/İ/g, 'i').toLowerCase().normalize('NFC');
 
-  // 1. Parallel search in Turkish and English to catch multi-language queries (e.g. "Demon Slayer" or "İblis Keser")
+  // 1. Parallel search in Turkish and English to catch multi-language queries (e.g. "Demon Slayer", "SİHİR", "IRON MAN")
   const [trRes, enRes, tvRes] = await Promise.all([
-    tmdbFetch('/search/multi', { query: cleanQuery, page, language: 'tr-TR', include_adult: false }),
-    tmdbFetch('/search/multi', { query: cleanQuery, page, language: 'en-US', include_adult: false }),
-    tmdbFetch('/search/tv', { query: cleanQuery, page, language: 'tr-TR', include_adult: false })
+    tmdbFetch('/search/multi', { query: trQuery, page, language: 'tr-TR', include_adult: false }),
+    tmdbFetch('/search/multi', { query: enQuery, page, language: 'en-US', include_adult: false }),
+    tmdbFetch('/search/tv', { query: trQuery, page, language: 'tr-TR', include_adult: false })
   ]);
 
   const itemsMap = new Map();
@@ -1423,11 +1451,11 @@ export async function searchMulti(query, page = 1) {
 
   // Smart relevance & popularity sorting
   allResults.sort((a, b) => {
-    const titleA = (a.title || a.name || a.original_title || a.original_name || '').toLowerCase();
-    const titleB = (b.title || b.name || b.original_title || b.original_name || '').toLowerCase();
+    const titleA = (a.title || a.name || a.original_title || a.original_name || '').toLocaleLowerCase('tr-TR');
+    const titleB = (b.title || b.name || b.original_title || b.original_name || '').toLocaleLowerCase('tr-TR');
 
-    const exactA = titleA === cleanQuery ? 100 : (titleA.startsWith(cleanQuery) ? 50 : 0);
-    const exactB = titleB === cleanQuery ? 100 : (titleB.startsWith(cleanQuery) ? 50 : 0);
+    const exactA = (titleA === trQuery || titleA === enQuery) ? 100 : ((titleA.startsWith(trQuery) || titleA.startsWith(enQuery)) ? 50 : 0);
+    const exactB = (titleB === trQuery || titleB === enQuery) ? 100 : ((titleB.startsWith(trQuery) || titleB.startsWith(enQuery)) ? 50 : 0);
 
     const scoreA = exactA + Math.min(100, (a.vote_count || 0) / 50) + (a.popularity || 0) * 0.5;
     const scoreB = exactB + Math.min(100, (b.vote_count || 0) / 50) + (b.popularity || 0) * 0.5;

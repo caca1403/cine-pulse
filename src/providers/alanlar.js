@@ -23,7 +23,7 @@ export const ALANLAR = Object.freeze({
   "Sodium": "https://dizipod.com",
   "Magnesium": "https://tvdiziler.tv",
   "Aluminum": "https://www.dizibox.live",
-  "Silicon": "https://www.hdfilmizle.best",
+  "Silicon": "https://www.hdfilmizle.live",
   "Sulfur": "https://dizisol.com",
   "Argon": "https://liderfilmizle.vip",
   "Potassium": "https://www.setfilmizle.ltd",
@@ -93,7 +93,7 @@ export const ALANLAR = Object.freeze({
   "Iron-Man": "https://www.hdfilmizle.best",     // joyboy
   "Joker": "https://diziroom.com",               // toki
   "Loki": "https://filmekseni.vip",              // shanks
-  "Luke-Cage": "https://www.hdfilmcehennemi.nl", // kizaru
+  "Luke-Cage": "https://www.hdfilmcehennemi.ws", // kizaru
   "Moon-Knight": "https://dizipal12.com.tr",     // zunesha
   "Nightwing": "https://api.anizium.co",         // sabo
   "Poison-Ivy": "https://openani.me",            // lili
@@ -187,6 +187,7 @@ const SITE_KODLARI = {
   puhutv: ['Cesium'],
   seicode: ['Ruthenium'],
   belgeselx: ['Rhodium2'],
+  roketdizi: ['Flash'],
 };
 
 const UZAK_ALANLAR_URL = 'https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/alanlar.json';

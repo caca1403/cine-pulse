@@ -12,6 +12,18 @@ import { readBrowseSnapshot, writeBrowseSnapshot } from '../services/kabuk/brows
 // In-memory cache per category — resets on each fresh view render
 const popularListCache = {};
 
+function findScrollRoot(el) {
+  let cur = el?.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const overflowY = getComputedStyle(cur).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 function getCache(type) {
   const isKid = isKidProfileActive();
   const cacheKey = isKid ? `${type}_kids` : type;
@@ -117,9 +129,15 @@ export async function renderPopularListView(type = 'tv') {
       const sentinel = container.querySelector('#popular-sentinel');
       if (!grid) return;
 
+      window.__popularListCleanup?.();
+      window.__popularListCleanup = null;
+
       attachMediaCardEvents(grid);
       if (hasSnapshot) renderIcons();
       let isFetching = false;
+      let isDestroyed = false;
+      let rafId = 0;
+      let observer = null;
       const fetcher = getFetcher(type);
 
       const updateSentinel = () => {
@@ -164,7 +182,7 @@ export async function renderPopularListView(type = 'tv') {
       // Progressive parallel fetch: fires all 3 pages simultaneously,
       // renders each page's results AS SOON as they arrive (no waiting for all 3)
       const fetchBatch = async (pageCount = 3) => {
-        if (isFetching || cache.isExhausted) return;
+        if (isDestroyed || isFetching || cache.isExhausted) return;
         isFetching = true;
         updateSentinel();
 
@@ -181,6 +199,7 @@ export async function renderPopularListView(type = 'tv') {
           const promises = pages.map(p => fetcher(p).catch(() => []));
 
           const results = await Promise.all(promises);
+          if (isDestroyed) return;
           const allItems = results.flat().filter(Boolean);
           if (preserveRegionalOrder) {
             const scoreKey = type === 'cartoon' ? '_cartoonScore' : '_turkeyPopularityScore';
@@ -202,54 +221,54 @@ export async function renderPopularListView(type = 'tv') {
           } else if (startPage === 1 && cache.allItems.length > 0) {
             writeBrowseSnapshot(cacheKey, cache.allItems.slice(0, 40));
           }
-
-          updateSentinel();
-
-          // If screen still has room, auto-fetch more
-          requestAnimationFrame(() => {
-            if (!cache.isExhausted && document.documentElement.scrollHeight <= window.innerHeight + 600) {
-              isFetching = false;
-              fetchBatch(2);
-              return;
-            }
-          });
         } catch (err) {
-          console.error('Error fetching popular batch:', err);
+          if (!isDestroyed) console.error('Error fetching popular batch:', err);
         } finally {
           isFetching = false;
-          updateSentinel();
+          if (!isDestroyed) {
+            updateSentinel();
+            if (rafId) cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(checkNearSentinel);
+          }
         }
       };
 
-      // Start with one page; prefetch more only near the visible sentinel.
-      fetchBatch(1);
-
-      // IntersectionObserver for infinite scroll
-      let observer = null;
-      if (sentinel && 'IntersectionObserver' in window) {
-        observer = new IntersectionObserver((entries) => {
-          if (entries[0].isIntersecting && !isFetching && !cache.isExhausted) {
-            fetchBatch(2);
-          }
-        }, { rootMargin: '0px 0px 1500px 0px' });
-        observer.observe(sentinel);
-      }
-
-      // Scroll-based pre-fetch fallback
-      const handleScroll = () => {
-        if (isFetching || cache.isExhausted) return;
-        const scrollY = window.scrollY || 0;
-        const windowH = window.innerHeight;
-        const docH = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
-        if (scrollY + windowH >= docH - 1200) {
+      const checkNearSentinel = () => {
+        if (isDestroyed || !sentinel || !sentinel.isConnected || isFetching || cache.isExhausted) return;
+        if (sentinel.getBoundingClientRect().top <= window.innerHeight + 1200) {
           fetchBatch(2);
         }
       };
 
-      window.addEventListener('scroll', handleScroll, { passive: true });
+      // Start with two pages (40 cards); prefetch more near the visible sentinel.
+      fetchBatch(2);
+
+      // IntersectionObserver for infinite scroll
+      if (sentinel && 'IntersectionObserver' in window) {
+        observer = new IntersectionObserver((entries) => {
+          if (isDestroyed || !sentinel.isConnected || isFetching || cache.isExhausted) return;
+          if (entries.some((entry) => entry.isIntersecting)) {
+            fetchBatch(2);
+          }
+        }, {
+          root: findScrollRoot(sentinel),
+          rootMargin: '0px 0px 1200px 0px'
+        });
+        observer.observe(sentinel);
+      }
+
+      // Viewport-relative scroll/resize fallback (capture: true catches inner container scroll)
+      window.addEventListener('scroll', checkNearSentinel, { passive: true, capture: true });
+      window.addEventListener('resize', checkNearSentinel, { passive: true });
       window.__popularListCleanup = () => {
+        isDestroyed = true;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         observer?.disconnect();
-        window.removeEventListener('scroll', handleScroll);
+        window.removeEventListener('scroll', checkNearSentinel, { capture: true });
+        window.removeEventListener('resize', checkNearSentinel);
       };
     }
   };

@@ -52,7 +52,7 @@ const form = new FormData();
 form.append('metadata', JSON.stringify({
   main_module: 'index.mjs', compatibility_date: '2025-10-01', compatibility_flags: ['nodejs_compat'],
   assets: { jwt: completion }, bindings: [{ name: 'ASSETS', type: 'assets' }],
-  keep_bindings: ['secret_text', 'plain_text'],
+  keep_bindings: ['secret_text', 'plain_text', 'kv_namespace'],
 }));
 form.append('index.mjs', new Blob([bundle.outputFiles[0].contents], { type: 'application/javascript+module' }), 'index.mjs');
 await call(`${api}/scripts/cinepulse`, { method: 'PUT', body: form });

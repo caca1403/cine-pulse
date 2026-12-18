@@ -5,10 +5,12 @@
    ========================================================================== */
 
 import { apiUrl } from '../altyapi/apiOrigin.js';
+import { motorFetch } from './canliEklentiMotoru.js';
 import { resolvePageInNativeWebView, hasNativeWebViewResolver, looksBlocked } from '../platform/androidWebViewResolver.js';
 
 const BASE_URL = 'https://dramadizilerim1.com';
 const PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const CF_CHALLENGE_RE = /just a moment|cf-challenge|challenge-platform|attention required|checking your browser/i;
 
 function toTurkishSlug(title) {
   if (!title) return '';
@@ -86,59 +88,84 @@ export function shortDramaIdentityMatch(candidate, targetTitles, targetYear = nu
   return titles.some(t => identityKey(t) === candKey);
 }
 
-async function fetchSafe(pathUrl, options = {}) {
-  const isBrowser = typeof window !== 'undefined';
-  let targetUrl = pathUrl;
+function wrapTextResponse(res, body) {
+  return {
+    ok: Boolean(res?.ok),
+    status: Number(res?.status) || 200,
+    url: String(res?.url || ''),
+    headers: res?.headers,
+    text: async () => body,
+    json: async () => JSON.parse(body),
+  };
+}
 
-  if (isBrowser) {
+async function fetchSafe(pathUrl, options = {}) {
+  const timeoutMs = options.timeout || 14000;
+  const method = String(options.method || 'GET').toUpperCase();
+  const fullUrl = /^https?:\/\//i.test(pathUrl)
+    ? pathUrl
+    : `${BASE_URL}${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
+  const reqHeaders = {
+    'User-Agent': PLAYER_UA,
+    Referer: BASE_URL,
+    ...(options.headers || {}),
+  };
+
+  try {
+    const directRes = await motorFetch(fullUrl, {
+      method,
+      headers: reqHeaders,
+      timeoutMs,
+    });
+    if (directRes && directRes.ok) {
+      if (method === 'HEAD') return directRes;
+      const body = await directRes.text().catch(() => '');
+      if (!CF_CHALLENGE_RE.test(body.slice(0, 4096))) {
+        return wrapTextResponse(directRes, body);
+      }
+    }
+  } catch (_) {}
+
+  if (typeof window !== 'undefined') {
+    let proxyPath = pathUrl;
     if (pathUrl.startsWith('http')) {
       try {
         const u = new URL(pathUrl);
-        targetUrl = `/api/ddz${u.pathname}${u.search}`;
+        proxyPath = `/api/ddz${u.pathname}${u.search}`;
       } catch (_) {
-        targetUrl = pathUrl;
+        proxyPath = pathUrl;
       }
     } else {
-      targetUrl = `/api/ddz${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
+      proxyPath = `/api/ddz${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
     }
-    targetUrl = apiUrl(targetUrl);
-  } else {
-    if (!targetUrl.startsWith('http')) {
-      targetUrl = `${BASE_URL}${targetUrl.startsWith('/') ? '' : '/'}${targetUrl}`;
+    try {
+      const res = await fetch(apiUrl(proxyPath), {
+        ...options,
+        headers: reqHeaders,
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => null);
+      if (res && res.ok) {
+        if (method === 'HEAD') return res;
+        const body = await res.text().catch(() => '');
+        if (!CF_CHALLENGE_RE.test(body.slice(0, 4096))) {
+          return wrapTextResponse(res, body);
+        }
+      }
+    } catch (_) {}
+
+    if (hasNativeWebViewResolver() && method === 'GET') {
+      try {
+        const resolved = await resolvePageInNativeWebView(fullUrl, {
+          timeoutMs: 18000,
+          referer: BASE_URL,
+        });
+        if (resolved && !looksBlocked(resolved) && resolved.html) {
+          return wrapTextResponse({ ok: true, status: 200, url: fullUrl, headers: new Headers() }, resolved.html);
+        }
+        console.warn('[Drama scraper] Masaüstü gizli tarayıcı doğrulaması başarısız:', fullUrl);
+      } catch (_) {}
     }
   }
-
-  try {
-    let res = await fetch(targetUrl, {
-      ...options,
-      headers: {
-        'User-Agent': PLAYER_UA,
-        'Referer': BASE_URL,
-        ...(options.headers || {})
-      },
-      signal: AbortSignal.timeout(options.timeout || 14000)
-    }).catch(() => null);
-
-    if (res && typeof window !== 'undefined' && hasNativeWebViewResolver()) {
-      const body = await res.clone().text().catch(() => '');
-      if (/just a moment|cf-challenge|challenge-platform|attention required|checking your browser/i.test(body)) {
-        const sourceUrl = /^https?:\/\//i.test(pathUrl) ? pathUrl : new URL(pathUrl, BASE_URL).href;
-        const resolved = await resolvePageInNativeWebView(sourceUrl, {
-          timeoutMs: 18000,
-          referer: BASE_URL
-        });
-        if (resolved && !looksBlocked(resolved)) {
-          return new Response(resolved.html, {
-            status: 200,
-            headers: { 'Content-Type': 'text/html; charset=utf-8' }
-          });
-        }
-        console.warn('[Drama scraper] Masaüstü gizli tarayıcı doğrulaması başarısız:', sourceUrl);
-      }
-    }
-
-    if (res && res.ok) return res;
-  } catch (_) {}
 
   return null;
 }
@@ -175,9 +202,10 @@ export async function fetchTrendingDramas() {
   return cacheliGetir('cp_ddz_trend_v1', () => fetchTrendingDramasCanli(), 60 * 60 * 1000);
 }
 
-export async function fetchDramaCatalog(opts = {}) {
-  const page = Number(opts.page) || 1;
-  const sorgu = String(opts.query || '').trim();
+export async function fetchDramaCatalog(opts = {}, legacyQuery = '') {
+  const isObj = opts && typeof opts === 'object';
+  const page = Number(isObj ? opts.page : opts) || 1;
+  const sorgu = String(isObj ? (opts.query || '') : (legacyQuery || '')).trim();
   const anahtar = `cp_ddz_cat_v1_${page}_${sorgu.toLowerCase().slice(0, 40)}`;
   return cacheliGetir(anahtar, () => fetchDramaCatalogCanli({ page, query: sorgu }), 6 * 60 * 60 * 1000);
 }
@@ -624,6 +652,7 @@ async function verifyCaptionTracks(tracks) {
  * Extracts direct HLS / MP4 stream from DramaDizilerim for a given series and episode
  */
 export async function fetchDramaDizilerimEpisodeSources({
+  tmdbId = '',
   titles = [],
   seriesTitle = '',
   title = '',
@@ -633,8 +662,9 @@ export async function fetchDramaDizilerimEpisodeSources({
   episode = 1,
   isDub = true
 } = {}) {
-  const allTitles = [...new Set([...titles, seriesTitle, title, originalTitle])]
-    .filter(t => t && typeof t === 'string' && t.trim().length > 1);
+  const allTitles = [...new Set([tmdbId, ...titles, seriesTitle, title, originalTitle])]
+    .filter(t => t && typeof t === 'string' && t.trim().length > 1)
+    .map(t => t.trim());
   if (allTitles.length === 0) return [];
 
   const targetYear = Number(year) || null;
@@ -653,42 +683,61 @@ export async function fetchDramaDizilerimEpisodeSources({
   for (const t of allTitles) {
     if (t.startsWith('ddz_')) {
       const ham = t.slice(4).trim();
-      ekleSlug(ham);
-      if (isDub === true && !ham.startsWith('dublajli-')) ekleSlug(`dublajli-${ham}`);
-      if (isDub === false && ham.startsWith('dublajli-')) ekleSlug(ham.replace(/^dublajli-/, ''));
+      const baseSlug = ham.replace(/^dublajli-/, '');
+      if (isDub === true) {
+        ekleSlug(`dublajli-${baseSlug}`);
+        ekleSlug(baseSlug);
+      } else {
+        ekleSlug(baseSlug);
+      }
     }
   }
   for (const t of allTitles) {
-    if (/^(?:ddz_|dml_|sz_)/.test(t)) continue;
+    if (/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t)) continue;
     const s = toTurkishSlug(t);
     if (!s) continue;
-    if (isDub === true && !s.startsWith('dublajli-')) ekleSlug(`dublajli-${s}`);
-    ekleSlug(s);
-    if (s.startsWith('dublajli-')) ekleSlug(s.replace(/^dublajli-/, ''));
+    const baseSlug = s.replace(/^dublajli-/, '');
+    if (isDub === true) {
+      ekleSlug(`dublajli-${baseSlug}`);
+      ekleSlug(baseSlug);
+    } else {
+      ekleSlug(baseSlug);
+    }
   }
 
-  for (const s of slugAdaylari) {
-    const testPath = `/izle/${s}?s=${seasonNum}&e=${episodeNum}`;
-    const headCheck = await fetchSafe(testPath, { method: 'HEAD', timeout: 6000 });
-    if (headCheck && headCheck.ok) {
-      matchedSlug = s;
-      break;
-    }
+  const headCandidates = slugAdaylari.slice(0, 4);
+  if (headCandidates.length) {
+    const headChecks = await Promise.all(
+      headCandidates.map(async (s) => {
+        const testPath = `/izle/${s}?s=${seasonNum}&e=${episodeNum}`;
+        const headCheck = await fetchSafe(testPath, { method: 'HEAD', timeout: 6000 });
+        return headCheck && headCheck.ok ? s : null;
+      })
+    );
+    matchedSlug = headChecks.find(Boolean) || null;
   }
 
   // 2. Search by titles if direct slug didn't match — KAPI: normalize tam
   //    eşleşme şart. Eski 0.75 benzerlik eşiği ve içeren/içerilen (substring)
   //    yedek eşleştirme kaldırıldı; kısa dizi markaları kısa ad taşıdığı için
   //    substring NORMAL dizi sorgularında başka yapımı döndürüyordu.
-  const searchTitles = allTitles.filter(t => !/^(?:ddz_|dml_|sz_)/.test(t));
+  const searchTitles = [];
+  const seenSearchKeys = new Set();
+  for (const t of allTitles) {
+    if (/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t)) continue;
+    const ik = identityKey(t) || t.toLowerCase();
+    if (seenSearchKeys.has(ik)) continue;
+    seenSearchKeys.add(ik);
+    searchTitles.push(t);
+  }
   if (!matchedSlug) {
-    for (const t of searchTitles) {
+    for (const t of searchTitles.slice(0, 3)) {
       const searchResults = await searchDramaDizilerim(t);
       const matching = searchResults.filter(r =>
         shortDramaIdentityMatch(r.title, searchTitles.length ? searchTitles : allTitles, targetYear) ||
         (!!identityKey(r.slug) && allTitles.some(x => identityKey(x.replace(/^ddz_/, '')) === identityKey(r.slug)))
       );
-      const best = matching.find(r => Boolean(r.isDubbed) === Boolean(isDub)) || matching[0];
+      const best = matching.find(r => Boolean(r.isDubbed) === Boolean(isDub));
       if (best) {
         matchedSlug = best.slug;
         matchedItem = best;
@@ -842,61 +891,6 @@ export async function fetchDramaDizilerimEpisodeSources({
       }
     }
   }
-
-  // 7. Starfire alternatif kaynak (kahraman — kısa dizi hattı)
-  // CANLI ANALİZ: shortizle slug'ları rastgele sonek taşır ("son-ak-buyucu-ev0p")
-  // → başlıktan slug tahmini/HEAD denemesi anlamsız; TEK doğru yol site araması.
-  try {
-    const { searchShortizle: szSearch, fetchShortizleStream: szStream } = await import('./shortizleScraper.js');
-    // candidateTitles ham slug/tmdbId çöpü taşır ("ddz_olumcul-hapishane..." gibi
-    // önekli slug'lar) — site aramasına yalnız insan başlıkları gider.
-    const szBasliklar = allTitles
-      .map(t => String(t).replace(/^(?:ddz_|dml_|sz_)\w*/, ' ').replace(/_/g, ' ').trim())
-      .filter((t, i, arr) => t.length >= 3 && arr.indexOf(t) === i);
-    let szSlug = null;
-    for (const t of szBasliklar) {
-      const results = await szSearch(t);
-      const best = results.find(r =>
-        shortDramaIdentityMatch(r.title, allTitles, targetYear) ||
-        (!!identityKey(r.slug) && allTitles.some(x => identityKey(x) === identityKey(r.slug)))
-      );
-      if (best) { szSlug = best.slug; break; }
-    }
-    if (szSlug) {
-      const szResult = await szStream(szSlug, seasonNum, episodeNum, { isDub });
-      if (szResult && szResult.streamUrl) {
-        const label = isDub
-          ? `⚡ Starfire S${seasonNum}E${episodeNum} (TR Dublaj)`
-          : `⚡ Starfire S${seasonNum}E${episodeNum} (TR Altyazı)`;
-        streams.push({
-          id: `sz_ep_${szSlug}_${seasonNum}_${episodeNum}`,
-          name: label,
-          displayName: label,
-          badge: '⚡ Starfire',
-          source: 'Shortizle',   // sourceLabels: 'Shortizle' → kahraman alias 'Starfire'
-          url: szResult.streamUrl,
-          streamUrl: szResult.streamUrl,
-          rawStreamUrl: szResult.streamUrl,
-          headers: szResult.headers || {
-            Referer: 'https://shortizle.net/',
-            'User-Agent': PLAYER_UA
-          },
-          quality: '1080p HD',
-          format: szResult.isHls ? 'm3u8' : 'mp4',
-          isHls: szResult.isHls,
-          isDirectVideo: true,
-          oncedenDogrulandi: true,
-          diller: [isDub ? 'dublaj' : 'altyazi'],
-          trSes: Boolean(isDub),
-          trAltyazi: !isDub,
-          dilDurumu: isDub ? 'dublaj' : 'altyazi',
-          priority: 3,
-          subtitles: szResult.subtitles || [],
-          getUrl: () => szResult.streamUrl
-        });
-      }
-    }
-  } catch (_) { /* Starfire yedeği sessizce düşer */ }
 
   return streams;
 }

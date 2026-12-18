@@ -42,7 +42,7 @@ import {
   fetchKidsAnime
 } from './services/icerik/tmdbApi.js';
 import { openDecisionRoomModal } from './components/modals/DecisionRoomModal.js';
-import { initTraktAutoSync } from './services/icerik/traktService.js';
+import { initDeviceSync } from './services/altyapi/deviceSyncService.js';
 import { initPlatformBridge, isNativeAndroidApp, isNativeAndroid, isAppPlatform, isDesktopApp, isWebPlatform } from './services/platform/platformBridge.js';
 
 // Platform Köprüsünü Çalıştır:
@@ -495,12 +495,8 @@ function scheduleProductGuides() {
   }, 1200);
 }
 
-// Keep Trakt synced on launch, after connecting, and when returning to the app.
-const traktStorageMethods = { getWatchHistory, saveWatchProgress, saveBatchWatchProgress };
-window.addEventListener('cinepulse_trakt_auth_changed', (event) => {
-  if (event.detail?.connected) initTraktAutoSync(traktStorageMethods);
-});
-initTraktAutoSync(traktStorageMethods);
+// Cihazlar arası kalıcı P2P canlı eşitleme (hesapsız, karekod + kod tabanlı)
+initDeviceSync();
 
 /* TR dublaj zekâsı: paketle gelen kanıt tohumunu yükle (kalıcı sicile yaz).
    Uygulama davranışını DEĞİŞTİRMEZ — yalnız kaynak sıralamasını iyileştirir.

@@ -7,8 +7,8 @@ import { renderIcons } from '../../services/kabuk/icons.js';
 import { exportDataAsJSON, importDataFromJSON, getStorageStats, clearAllData } from '../../services/altyapi/storage.js';
 import { showToast } from '../ui/Toast.js';
 import { showAppConfirm } from '../ui/AppDialog.js';
-import { openTraktModal } from './TraktModal.js';
-import { isTraktConnected } from '../../services/icerik/traktService.js';
+import { openDeviceSyncModal } from './DeviceSyncModal.js';
+import { getDeviceSyncStatus } from '../../services/altyapi/deviceSyncService.js';
 
 export function openDataManagerModal() {
   const modalContainer = document.getElementById('data-modal');
@@ -79,24 +79,24 @@ export function openDataManagerModal() {
           </div>
         </div>
 
-        <!-- Trakt.tv Cloud Sync Section -->
-        <div class="backup-card" style="border: 1px solid rgba(237, 28, 36, 0.25); background: rgba(237, 28, 36, 0.04);">
-          <h3 class="backup-card-title" style="color: #ed1c24;">
-            <i data-lucide="tv"></i> Trakt.tv Bulut Eşitleme
+        <!-- P2P Live Device Sync Section -->
+        <div class="backup-card" style="border: 1px solid rgba(223, 255, 118, 0.28); background: rgba(223, 255, 118, 0.04);">
+          <h3 class="backup-card-title" style="color: #dfff76;">
+            <i data-lucide="qr-code"></i> Cihazlar Arası Canlı Eşitleme
           </h3>
           <p style="font-size: 0.88rem; color: var(--text-sub); line-height: 1.6; margin: 0;">
-            İzleme geçmişinizi ve izleme listenizi Trakt.tv ile bulut üzerinden çift yönlü eşitleyin.
+            Hesap veya dış sunucu olmadan karekod okutarak cihazlarını doğrudan birbirine bağla; koparana kadar her şey anlık eşitlensin.
           </p>
 
           <div class="backup-stats-box">
-            <div style="font-weight: 600; color: #cbd5e1;">Trakt Durumu:</div>
-            <div>• Bağlantı: <strong>${isTraktConnected() ? '<span style="color:#4ade80;">● Bağlı</span>' : '<span style="color:#94a3b8;">○ Bağlı Değil</span>'}</strong></div>
-            <div>• Otomatik Scrobble & İzleme Listesi</div>
+            <div style="font-weight: 600; color: #cbd5e1;">Eşitleme Durumu:</div>
+            <div>• Bağlantı: <strong>${getDeviceSyncStatus().liveConnected ? '<span style="color:#4ade80;">● Canlı Bağlı</span>' : getDeviceSyncStatus().paired ? '<span style="color:#dfff76;">◌ Eşleşmiş (Otomatik Bağlanır)</span>' : '<span style="color:#94a3b8;">○ Eşleşmedi</span>'}</strong></div>
+            <div>• Anlık P2P Geçmiş, Favori &amp; Liste Eşitleme</div>
           </div>
 
-          <button id="btn-open-trakt-from-data" class="btn-primary trakt-btn-glow" style="margin-top: auto; justify-content: center;">
-            <i data-lucide="repeat"></i>
-            <span>Trakt.tv Yönetimi & Eşitle</span>
+          <button id="btn-open-device-sync-from-data" class="btn-primary" style="margin-top: auto; justify-content: center;">
+            <i data-lucide="qr-code"></i>
+            <span>Karekod &amp; Cihaz Eşleştir</span>
           </button>
         </div>
       </div>
@@ -156,11 +156,11 @@ export function openDataManagerModal() {
     });
   }
 
-  const traktBtn = document.getElementById('btn-open-trakt-from-data');
-  if (traktBtn) {
-    traktBtn.addEventListener('click', () => {
+  const deviceSyncBtn = document.getElementById('btn-open-device-sync-from-data');
+  if (deviceSyncBtn) {
+    deviceSyncBtn.addEventListener('click', () => {
       closeModal();
-      openTraktModal();
+      openDeviceSyncModal();
     });
   }
 

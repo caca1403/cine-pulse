@@ -23,6 +23,8 @@ import { profilKur, profilSirala, ozetMetni } from '../services/kisisel/zevkProf
 import { fetchPersonalizedRows } from '../services/kisisel/recommendationEngine.js';
 import '../styles/home-polish.css';
 import '../styles/home-netflix.css';
+import '../styles/home-signature.css';
+import { eklentileriOnIsit, icerikOnIsit } from '../services/kaynak/canliEklentiMotoru.js';
 
 // Cache home TMDB data & rail state across navigations
 let homeDataCache = null;
@@ -749,7 +751,26 @@ export async function renderHomeView() {
         }
       }
       const sliderItems = (heroItems && heroItems.length > 0) ? heroItems : trending;
-      if (sliderItems && sliderItems.length > 0) attachHeroSliderEvents(sliderItems);
+      if (sliderItems && sliderItems.length > 0) {
+        attachHeroSliderEvents(sliderItems);
+        // 300ms ilk acilis hedefi: canli eklentileri + ilk vitrin icerigini bosta on-isit
+        setTimeout(() => {
+          eklentileriOnIsit();
+          const first = sliderItems[0];
+          if (first?.id) {
+            const mediaType = first.media_type === 'tv' || (!first.title && first.name) ? 'tv' : 'movie';
+            icerikOnIsit({
+              type: mediaType,
+              tmdbId: String(first.id),
+              title: first.title || first.name || '',
+              originalTitle: first.original_title || first.original_name || '',
+              year: String(first.release_date || first.first_air_date || '').slice(0, 4),
+              season: 1,
+              episode: 1,
+            });
+          }
+        }, 900);
+      }
       attachMediaCardEvents(container);
 
       const attachRailScrolling = (root) => {

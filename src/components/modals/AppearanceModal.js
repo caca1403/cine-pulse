@@ -13,7 +13,7 @@ import {
   isNativeAndroidApp,
   checkForAppUpdates
 } from '../../services/platform/platformBridge.js';
-import { openTraktModal } from './TraktModal.js';
+import { openDeviceSyncModal } from './DeviceSyncModal.js';
 import { openDataManagerModal } from './DataManagerModal.js';
 import {
   openAndroidPermissionsModal,
@@ -500,18 +500,6 @@ export function openAppearanceModal(initialTab = 'appearance') {
             </button>`
           ).join('')}
         </div>
-      </section>
-
-      <section class="cp-appearance-section">
-        <h3>Kart Görünümü</h3>
-        <div class="cp-pill-group" role="radiogroup" aria-label="Kart görünümü">
-          <button type="button" class="cp-choice-pill ${state.cardLayout === 'portrait' ? 'active' : ''}" data-card-layout="portrait" aria-pressed="${state.cardLayout === 'portrait'}">
-            <i data-lucide="rectangle-vertical" aria-hidden="true"></i><span>Dikey</span>
-          </button>
-          <button type="button" class="cp-choice-pill ${state.cardLayout === 'landscape' ? 'active' : ''}" data-card-layout="landscape" aria-pressed="${state.cardLayout === 'landscape'}">
-            <i data-lucide="rectangle-horizontal" aria-hidden="true"></i><span>Yatay</span>
-          </button>
-        </div>
       </section>`;
   }
 
@@ -597,12 +585,12 @@ export function openAppearanceModal(initialTab = 'appearance') {
         <h3>Eşitleme &amp; Yedekleme</h3>
         <p class="cp-appearance-hint">İzleme geçmişini eşitle veya tüm profil verilerini JSON olarak dışa/içe aktar.</p>
         <div class="cp-settings-action-list">
-          <button type="button" class="cp-settings-action-row" id="btn-settings-trakt">
+          <button type="button" class="cp-settings-action-row" id="btn-settings-device-sync">
             <span class="cp-settings-action-left">
-              <span class="cp-settings-action-icon"><i data-lucide="tv" aria-hidden="true"></i></span>
+              <span class="cp-settings-action-icon"><i data-lucide="qr-code" aria-hidden="true"></i></span>
               <span>
-                <span class="cp-settings-action-title">Trakt.tv Senkronizasyonu</span>
-                <span class="cp-settings-action-sub">İzleme geçmişi ve listeni Trakt hesabınla eşitle.</span>
+                <span class="cp-settings-action-title">Cihazlar Arası Canlı Eşitleme</span>
+                <span class="cp-settings-action-sub">Karekod veya kod ile cihazlarını doğrudan bağla, anlık eşitle.</span>
               </span>
             </span>
             <i data-lucide="chevron-right" class="cp-settings-action-chevron" aria-hidden="true"></i>
@@ -860,9 +848,9 @@ export function openAppearanceModal(initialTab = 'appearance') {
     });
 
     // Data & App tab events
-    root.querySelector('#btn-settings-trakt')?.addEventListener('click', () => {
+    root.querySelector('#btn-settings-device-sync')?.addEventListener('click', () => {
       closeAppearanceModal();
-      openTraktModal();
+      openDeviceSyncModal();
     });
 
     root.querySelector('#btn-settings-backup')?.addEventListener('click', () => {

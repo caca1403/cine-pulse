@@ -5,8 +5,12 @@
 
 import { isStrictMediaTitleMatch } from '../icerik/mediaMatcher.js';
 import { apiUrl } from '../altyapi/apiOrigin.js';
+import { motorFetch } from './canliEklentiMotoru.js';
+import { resolvePageInNativeWebView, hasNativeWebViewResolver, looksBlocked } from '../platform/androidWebViewResolver.js';
 
 const BASE_URL = 'https://dramalar.com';
+const PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const CF_CHALLENGE_RE = /just a moment|cf-challenge|challenge-platform|attention required|checking your browser/i;
 
 function toTurkishSlug(title) {
   if (!title) return '';
@@ -26,7 +30,10 @@ function toTurkishSlug(title) {
 
 function normalizeTitle(str) {
   if (!str) return '';
-  return str
+  return String(str)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/İ/g, 'i')
     .toLowerCase()
     .replace(/ğ/g, 'g')
     .replace(/ü/g, 'u')
@@ -37,44 +44,125 @@ function normalizeTitle(str) {
     .replace(/[^a-z0-9]/g, '');
 }
 
-async function fetchSafe(pathUrl, options = {}) {
-  const isBrowser = typeof window !== 'undefined';
-  let targetUrl = pathUrl;
+function tokenizeDramalarTitle(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/İ/g, 'i')
+    .toLowerCase()
+    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+    .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w && !['turkce', 'dublaj', 'dublajli', 'altyazi', 'altyazili', 'izle', 'full', 'hd'].includes(w));
+}
 
-  if (isBrowser) {
+function isDramalarTitleMatch(candidateTitle, matchTitles) {
+  if (!candidateTitle) return false;
+  if (isStrictMediaTitleMatch(candidateTitle, matchTitles, 0.72)) return true;
+  const normCand = normalizeTitle(candidateTitle);
+  const candTokens = tokenizeDramalarTitle(candidateTitle);
+  for (const t of matchTitles) {
+    const normT = normalizeTitle(t);
+    if (!normT) continue;
+    if (normCand === normT) return true;
+    const tTokens = tokenizeDramalarTitle(t);
+    if (candTokens.length >= 2 && candTokens.length === tTokens.length) {
+      if ([...candTokens].sort().join(' ') === [...tTokens].sort().join(' ')) return true;
+    }
+    if (Math.min(candTokens.length, tTokens.length) >= 3) {
+      const tSet = new Set(tTokens);
+      let overlap = 0;
+      for (const tok of new Set(candTokens)) if (tSet.has(tok)) overlap += 1;
+      const dice = (2 * overlap) / (new Set(candTokens).size + tSet.size);
+      if (dice >= 0.85) return true;
+    }
+  }
+  return false;
+}
+
+function wrapTextResponse(res, body) {
+  return {
+    ok: Boolean(res?.ok),
+    status: Number(res?.status) || 200,
+    url: String(res?.url || ''),
+    headers: res?.headers,
+    text: async () => body,
+    json: async () => JSON.parse(body),
+  };
+}
+
+async function fetchSafe(pathUrl, options = {}) {
+  const timeoutMs = options.timeout || 14000;
+  const fullUrl = pathUrl.startsWith('http')
+    ? pathUrl
+    : `${BASE_URL}${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
+  const reqHeaders = {
+    'User-Agent': PLAYER_UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    Referer: `${BASE_URL}/`,
+    ...(options.headers || {}),
+  };
+
+  try {
+    const directRes = await motorFetch(fullUrl, {
+      method: options.method || 'GET',
+      headers: reqHeaders,
+      timeoutMs,
+    });
+    if (directRes && directRes.ok) {
+      if (String(options.method || 'GET').toUpperCase() === 'HEAD') return directRes;
+      const body = await directRes.text().catch(() => '');
+      if (body && !CF_CHALLENGE_RE.test(body.slice(0, 4096))) {
+        return wrapTextResponse(directRes, body);
+      }
+    }
+  } catch (_) {}
+
+  if (typeof window !== 'undefined') {
+    let proxyPath = pathUrl;
     if (pathUrl.startsWith('http')) {
       try {
         const u = new URL(pathUrl);
-        targetUrl = `/api/dml${u.pathname}${u.search}`;
+        proxyPath = `/api/dml${u.pathname}${u.search}`;
       } catch (_) {
-        targetUrl = pathUrl;
+        proxyPath = pathUrl;
       }
     } else {
-      targetUrl = `/api/dml${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
+      proxyPath = `/api/dml${pathUrl.startsWith('/') ? '' : '/'}${pathUrl}`;
     }
-    targetUrl = apiUrl(targetUrl);
-  } else {
-    if (!targetUrl.startsWith('http')) {
-      targetUrl = `${BASE_URL}${targetUrl.startsWith('/') ? '' : '/'}${targetUrl}`;
+    try {
+      const res = await fetch(apiUrl(proxyPath), {
+        ...options,
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          ...(options.headers || {}),
+        },
+      });
+      if (res && res.ok) {
+        const body = await res.text().catch(() => '');
+        if (body && !CF_CHALLENGE_RE.test(body.slice(0, 4096))) {
+          return wrapTextResponse(res, body);
+        }
+      }
+    } catch (_) {}
+
+    if (hasNativeWebViewResolver()) {
+      try {
+        const resolved = await resolvePageInNativeWebView(fullUrl, {
+          timeoutMs: 18000,
+          referer: `${BASE_URL}/`,
+        });
+        if (resolved && !looksBlocked(resolved) && resolved.html) {
+          return wrapTextResponse({ ok: true, status: 200, url: fullUrl, headers: new Headers() }, resolved.html);
+        }
+      } catch (_) {}
     }
   }
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), options.timeout || 14000);
-    const res = await fetch(targetUrl, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        ...(options.headers || {})
-      }
-    });
-    clearTimeout(timeoutId);
-    return res;
-  } catch (err) {
-    return null;
-  }
+  return null;
 }
 
 /**
@@ -100,9 +188,12 @@ export async function searchDramalar(query = '', page = 1) {
     const rows = nextData?.props?.pageProps?.initialData?.rows || [];
     return rows.map(r => {
       const coverHash = (r.cover || '').match(/\/([a-f0-9]+)\/cover/)?.[1] || '';
+      const seoSlug = r.seoSlug || '';
+      const isDubbed = /dublaj/i.test(`${seoSlug} ${r.slug || ''} ${r.title || ''}`);
       return {
         id: `dml_${r.slug || r.rawSlug || r.id}`,
         slug: r.slug || r.rawSlug,
+        seoSlug,
         rawSlug: r.rawSlug || r.slug,
         title: r.title,
         cover: r.cover,
@@ -111,6 +202,7 @@ export async function searchDramalar(query = '', page = 1) {
         rating: r.rating || 0,
         provider: r.provider || 'netshort',
         coverHash,
+        isDubbed,
         source: 'Dramalar VIP'
       };
     });
@@ -160,9 +252,12 @@ export async function fetchDramalarDetails(slug) {
       };
     });
 
+    const seoSlug = data.seoSlug || data.slug || '';
+    const isDubbed = /dublaj/i.test(`${seoSlug} ${data.slug || ''} ${data.title || ''} ${cleanSlug}`);
     return {
       id: `dml_${cleanSlug}`,
       slug: cleanSlug,
+      seoSlug,
       title: data.title,
       description: data.description || '',
       cover: data.cover,
@@ -172,6 +267,7 @@ export async function fetchDramalarDetails(slug) {
       tags: data.tags || [],
       provider: data.provider || 'netshort',
       coverHash,
+      isDubbed,
       totalEpisodes: data.totalEpisodes || episodes.length,
       episodes
     };
@@ -185,6 +281,7 @@ export async function fetchDramalarDetails(slug) {
  * Extracts direct HLS stream from dramalar.com CDN for a given series title/slug and episode.
  */
 export async function fetchDramalarEpisodeSources({
+  tmdbId = '',
   titles = [],
   seriesTitle = '',
   season = 1,
@@ -195,9 +292,10 @@ export async function fetchDramalarEpisodeSources({
   const episodeNum = parseInt(episode, 10) || 1;
 
   const allTitles = [
+    tmdbId,
     seriesTitle,
     ...(Array.isArray(titles) ? titles : [titles])
-  ].filter(Boolean).map(t => t.trim());
+  ].filter(Boolean).map(t => String(t).trim());
 
   if (allTitles.length === 0) return [];
 
@@ -205,75 +303,72 @@ export async function fetchDramalarEpisodeSources({
   let targetSlug = '';
   for (const t of allTitles) {
     if (t.startsWith('dml_')) {
-      targetSlug = t.replace('dml_', '');
+      targetSlug = t.replace(/^dml_/, '');
       break;
     }
   }
   const cleanSearchTitles = [...new Set(allTitles
-    .filter(t => !/^(?:ddz_|dml_|sz_|dp_)/.test(t))
+    .filter(t => !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t))
     .map(t => t.replace(/\s*(?:[İI]zle)?\s*[—–\-|]\s*(?:T[üu]rk[çc]e\s*)?(?:Dublajl?[ıi]|Altyaz[ıi]l?[ıi])[\s\S]*$/i, '').trim())
     .filter(t => t.length > 1)
   )];
-  const matchTitles = cleanSearchTitles.length ? cleanSearchTitles : allTitles;
+  const matchTitles = cleanSearchTitles.length ? cleanSearchTitles : allTitles.filter(t => !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t));
 
   let matchedItem = null;
+
+  const isDubText = (s) => /dublaj/i.test(String(s || ''));
 
   if (targetSlug) {
     // We already have the exact slug, fetch details to get coverHash or stream
     const details = await fetchDramalarDetails(targetSlug);
     if (details && details.coverHash) {
-      matchedItem = {
-        title: details.title,
-        coverHash: details.coverHash,
-        slug: targetSlug
-      };
+      const slugIsDub = Boolean(details.isDubbed || isDubText(`${details.seoSlug || ''} ${details.title || ''} ${targetSlug}`));
+      if (slugIsDub === Boolean(isDub)) {
+        matchedItem = {
+          title: details.title,
+          coverHash: details.coverHash,
+          slug: targetSlug,
+          seoSlug: details.seoSlug || '',
+          isDubbed: slugIsDub,
+          episodes: details.episodes,
+        };
+      }
     }
   }
 
   if (!matchedItem) {
-    for (const t of matchTitles) {
+    for (const t of matchTitles.slice(0, 3)) {
       const searchResults = await searchDramalar(t);
       if (searchResults.length > 0) {
-        // Strict match
-        for (const item of searchResults) {
-          if (isStrictMediaTitleMatch(item.title, matchTitles, 0.70)) {
-            matchedItem = item;
-            break;
-          }
-        }
-        if (matchedItem) break;
-
-        // Normalized match
-        const normTarget = normalizeTitle(t);
-        const best = searchResults.find(r => {
-          const normR = normalizeTitle(r.title);
-          return normR === normTarget || normR.includes(normTarget) || normTarget.includes(normR);
-        });
-
-        if (best) {
-          matchedItem = best;
+        const candidates = searchResults.filter(item => isDramalarTitleMatch(item.title, matchTitles));
+        const langMatch = candidates.find(item => Boolean(item.isDubbed || isDubText(`${item.seoSlug || ''} ${item.title || ''} ${item.slug || ''}`)) === Boolean(isDub));
+        if (langMatch) {
+          matchedItem = langMatch;
           break;
         }
       }
     }
   }
 
-  if (!matchedItem || !matchedItem.coverHash) {
-    // If we have a matchedItem without coverHash, try fetching details
-    if (matchedItem?.slug) {
-      const details = await fetchDramalarDetails(matchedItem.slug);
-      if (details?.coverHash) {
-        matchedItem.coverHash = details.coverHash;
-      }
+  if (!matchedItem) return [];
+
+  if (!matchedItem.coverHash && matchedItem.slug) {
+    const details = await fetchDramalarDetails(matchedItem.slug);
+    if (details?.coverHash) {
+      matchedItem.coverHash = details.coverHash;
+      matchedItem.seoSlug = matchedItem.seoSlug || details.seoSlug || '';
+      matchedItem.episodes = matchedItem.episodes || details.episodes;
     }
   }
 
-  if (!matchedItem || !matchedItem.coverHash) return [];
+  const epFromDetails = Array.isArray(matchedItem.episodes)
+    ? matchedItem.episodes.find((ep) => Number(ep?.number || ep?.episode) === episodeNum)
+    : null;
+  const streamUrl = epFromDetails?.streamUrl || (matchedItem.coverHash ? `https://cdn.dramalar.com/${matchedItem.coverHash}/${episodeNum}/index.m3u8` : '');
+  if (!streamUrl) return [];
 
-  const streamUrl = `https://cdn.dramalar.com/${matchedItem.coverHash}/${episodeNum}/index.m3u8`;
-
-  const titleText = (matchedItem.title || '').toLowerCase();
-  const sourceIsDub = titleText.includes('dublaj') || isDub === true;
+  const sourceIsDub = Boolean(matchedItem.isDubbed || isDubText(`${matchedItem.seoSlug || ''} ${matchedItem.title || ''} ${matchedItem.slug || ''}`));
+  if (sourceIsDub !== Boolean(isDub)) return [];
 
   const label = sourceIsDub
     ? `🇹🇷 Dora VIP S${seasonNum}E${episodeNum} (TR Dublaj 1080p)`

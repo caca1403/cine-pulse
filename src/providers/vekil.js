@@ -42,7 +42,7 @@ import { ensureChallengeCookies, fetchTextWithSession, looksLikeChallenge } from
    periyodik tazeleme, (b) köprü art arda ağ hatası görünce on-demand tazeleme
    (alanlar.js gerektigindeYenile: tek uçuş + 5 dk cooldown), (c) çevrimdışı
    başlangıçta localStorage'daki son iyi harita zaten uygulanıyor. */
-if (typeof fetch === 'function' && typeof window !== 'undefined') {
+if (KAYIT.size > 0 && typeof fetch === 'function' && typeof window !== 'undefined') {
   // ÖLÇÜLEN SESSİZLİK (D, 2026-10-29): tazeleme hatası tamamıyla yutuluyordu;
   // alan adı taşındığında uygulamanın kendini düzeltip düzeltmediği hiç
   // bilinmiyordu. Yumuşak sinyal: tek satır uyarı, taramayı etkilemez.
@@ -119,7 +119,7 @@ export async function havuzIslet(gorevler, boy = HAVUZ_BOYU, birakti = () => fal
 }
 
 /** Kahraman kodu biçimi: 'Spider-Man' gibi — tire ve kesme izinli. */
-export const KOD_ADI = /^[A-Z][A-Za-z'\u2019-]{1,30}$/;
+export const KOD_ADI = /^[A-Z][A-Za-z0-9'\u2019-]{1,30}$/;
 
 /** Tek bir kaydın aşamayacağı süre. Toplam bütçeden AYRI tutulur: eskiden
  *  her kayda toplam bütçe (30 sn) veriliyordu, bu yüzden tek ağır kazıcı
@@ -1654,6 +1654,7 @@ export async function kaynakTara({
   imdbId = '',
   season = 1,
   episode = 1,
+  izinliCekirdekler = null,
   signal,
   butceMs = taramaButcesi(),
   izleyici = () => {},
@@ -1665,8 +1666,11 @@ export async function kaynakTara({
   // tek sıralı çözücü kuyruğunda sıra kapmak için ilk hızlı çekirdekler bitince
   // başlasınlar — ölçüm 2026-10-25: arkada kalıp "çözücü meşgul" yüzünden
   // Arcturus sessiz 0 dönüyordu (solo test: 3 kaynak / 14,5 sn).
+  const izinliSet = (Array.isArray(izinliCekirdekler) && izinliCekirdekler.length)
+    ? new Set(izinliCekirdekler.map((x) => String(x || '').toLowerCase()))
+    : null;
   const hedefler0 = onerilenSira(kayitListesi(tur))
-    .filter(([, kayıt]) => kayıt?.durum !== 'kapali');
+    .filter(([ad, kayıt]) => (izinliSet ? izinliSet.has(String(ad || '').toLowerCase()) : kayıt?.durum !== 'kapali'));
   const turKucuk = String(tur || '').toLowerCase();
   const hedefler1 = (turKucuk === 'anime' || turKucuk === 'animeseries')
     ? [...hedefler0].sort((a, b) => (a[1]?.turler?.includes('anime') ? 0 : 1) - (b[1]?.turler?.includes('anime') ? 0 : 1))

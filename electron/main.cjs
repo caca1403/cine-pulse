@@ -14,7 +14,7 @@
  *   kurulur ("otomatik kuruluyor..." canli log), bitince ana pencere acilir.
  *   Kullanicilar Atla derse eski uyari gosterilip uygulama yine acilir. */
 
-const { app, BrowserWindow, ipcMain, dialog, shell, webFrameMain, WebContentsView } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, webFrameMain, WebContentsView, net } = require('electron');
 const { installPlayerFrameLayout } = require('./playerFrame.cjs');
 const { registerVerificationPlayer } = require('./verificationPlayer.cjs');
 const { fetchUpdateManifest } = require('./updateManifest.cjs');
@@ -24,6 +24,7 @@ const http = require('http');
 const https = require('https');
 const os = require('os');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
 const { createStore } = require('./store.cjs');
 
@@ -81,6 +82,10 @@ let sidecarProc = null;
 let sidecarLogFd = null;
 let sidecarPort = 0;
 let sidecarAuthToken = '';
+let chromiumBridgeServer = null;
+let chromiumBridgePort = 0;
+let chromiumBridgeToken = '';
+let chromiumBridgePromise = null;
 let store = null;
 let isQuitting = false;
 let sidecarRestarts = 0;
@@ -186,7 +191,192 @@ function migrateLegacyMedia(target) {
   } catch (_) { }
 }
 
-function startSidecar() {
+const BRIDGE_ALLOWED_UPSTREAM_HEADERS = {
+  'user-agent': 'User-Agent',
+  'referer': 'Referer',
+  'origin': 'Origin',
+  'cookie': 'Cookie',
+  'range': 'Range',
+  'accept': 'Accept',
+  'accept-language': 'Accept-Language',
+  'x-requested-with': 'X-Requested-With',
+};
+
+function closeChromiumFetchBridge() {
+  const srv = chromiumBridgeServer;
+  chromiumBridgeServer = null;
+  chromiumBridgePort = 0;
+  chromiumBridgePromise = null;
+  if (srv) {
+    try { srv.closeAllConnections?.(); } catch (_) { }
+    try { srv.close(); } catch (_) { }
+  }
+}
+
+function startChromiumFetchBridge() {
+  if (chromiumBridgeServer && chromiumBridgePort) {
+    return Promise.resolve({ port: chromiumBridgePort, token: chromiumBridgeToken });
+  }
+  if (chromiumBridgePromise) return chromiumBridgePromise;
+
+  chromiumBridgePromise = new Promise((resolve, reject) => {
+    if (!chromiumBridgeToken) {
+      chromiumBridgeToken = crypto.randomBytes(32).toString('hex');
+    }
+    const server = http.createServer(async (req, res) => {
+      let ctrl = null;
+      let timer = null;
+      const clearTimer = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        if (reqUrl.pathname !== '/chromium-fetch') {
+          res.writeHead(404, { 'Content-Type': 'text/plain' });
+          res.end('Not Found');
+          return;
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { 'Content-Type': 'text/plain' });
+          res.end('Method Not Allowed');
+          return;
+        }
+        const rawToken = req.headers['x-cp-bridge-token'];
+        const providedToken = Array.isArray(rawToken) ? rawToken[0] : rawToken;
+        if (!chromiumBridgeToken || typeof providedToken !== 'string' || providedToken !== chromiumBridgeToken) {
+          res.writeHead(403, { 'Content-Type': 'text/plain' });
+          res.end('Forbidden');
+          return;
+        }
+        const targetUrl = String(reqUrl.searchParams.get('url') || '').trim();
+        if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+          res.writeHead(400, { 'Content-Type': 'text/plain' });
+          res.end('Bad URL');
+          return;
+        }
+
+        const upHeaders = { 'User-Agent': REAL_UA };
+        const rawUpHeaders = req.headers['x-cp-upstream-headers'];
+        const upHeaderStr = Array.isArray(rawUpHeaders) ? rawUpHeaders[0] : rawUpHeaders;
+        if (typeof upHeaderStr === 'string' && upHeaderStr.trim()) {
+          try {
+            const parsed = JSON.parse(upHeaderStr);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              for (const [k, v] of Object.entries(parsed)) {
+                if (typeof v !== 'string' && typeof v !== 'number') continue;
+                const canonical = BRIDGE_ALLOWED_UPSTREAM_HEADERS[String(k).toLowerCase()];
+                if (!canonical) continue;
+                const val = String(v).trim();
+                if (!val) continue;
+                upHeaders[canonical] = val;
+              }
+            }
+          } catch (_) { }
+        }
+
+        ctrl = new AbortController();
+        timer = setTimeout(() => {
+          try { ctrl.abort(); } catch (_) { }
+        }, 25000);
+        req.on('close', () => {
+          if (!res.writableEnded) {
+            try { ctrl.abort(); } catch (_) { }
+          }
+        });
+
+        const r = await netSession().fetch(targetUrl, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          headers: upHeaders,
+          redirect: 'follow',
+          signal: ctrl.signal,
+        });
+
+        const outHdrs = {
+          'x-cp-final-url': r.url || targetUrl,
+        };
+        for (const hk of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+          const hv = r.headers.get(hk);
+          if (hv) outHdrs[hk] = hv;
+        }
+
+        if (res.writableEnded || res.destroyed) {
+          clearTimer();
+          try {
+            if (r.body && typeof r.body.cancel === 'function') r.body.cancel().catch(() => {});
+          } catch (_) { }
+          return;
+        }
+
+        res.writeHead(r.status, outHdrs);
+        if (req.method === 'HEAD' || !r.body) {
+          clearTimer();
+          res.end();
+          return;
+        }
+
+        const stream = Readable.fromWeb(r.body);
+        const abortAndDestroy = () => {
+          clearTimer();
+          try { ctrl.abort(); } catch (_) { }
+          try { stream.destroy(); } catch (_) { }
+        };
+        stream.on('error', () => {
+          clearTimer();
+          if (!res.writableEnded) {
+            try { res.end(); } catch (_) { }
+          }
+        });
+        stream.on('end', clearTimer);
+        res.on('error', abortAndDestroy);
+        res.on('close', () => {
+          clearTimer();
+          if (!res.writableEnded) abortAndDestroy();
+        });
+        res.on('finish', clearTimer);
+        stream.pipe(res);
+      } catch (err) {
+        clearTimer();
+        if (!res.writableEnded && !res.headersSent) {
+          const status = err && err.name === 'AbortError' ? 504 : 502;
+          res.writeHead(status, { 'Content-Type': 'text/plain' });
+          res.end(String((err && err.message) || err || 'Bridge fetch error').slice(0, 200));
+        } else if (!res.writableEnded) {
+          try { res.end(); } catch (_) { }
+        }
+      }
+    });
+
+    server.on('error', (err) => {
+      logSidecar(`chromium bridge error: ${(err && err.message) || err}`);
+      if (chromiumBridgeServer === server) {
+        chromiumBridgeServer = null;
+        chromiumBridgePort = 0;
+      }
+      chromiumBridgePromise = null;
+      reject(err);
+    });
+
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      chromiumBridgeServer = server;
+      chromiumBridgePort = addr && typeof addr === 'object' ? addr.port : 0;
+      logSidecar(`chromium bridge listening on 127.0.0.1:${chromiumBridgePort}`);
+      resolve({ port: chromiumBridgePort, token: chromiumBridgeToken });
+    });
+  });
+
+  return chromiumBridgePromise;
+}
+
+async function startSidecar() {
+  try {
+    await startChromiumFetchBridge();
+  } catch (err) {
+    logSidecar(`chromium bridge pre-start failed: ${(err && err.message) || err}`);
+  }
   const entry = path.join(appRoot(), 'server', 'mediaServer.js');
   sidecarPort = 0;
   sidecarAuthToken = crypto.randomBytes(32).toString('hex');
@@ -214,6 +404,8 @@ function startSidecar() {
       ELECTRON_RUN_AS_NODE: '1',
       CINEPULSE_PORT: '0',
       CINEPULSE_GATEWAY_TOKEN: sidecarAuthToken,
+      CINEPULSE_CHROMIUM_BRIDGE_URL: chromiumBridgePort ? `http://127.0.0.1:${chromiumBridgePort}` : '',
+      CINEPULSE_CHROMIUM_BRIDGE_TOKEN: chromiumBridgeToken || '',
       PYTHON_BIN: resolvePythonBin(),
       CINEPULSE_MEDIA_DIR: mediaDir,
       CINEPULSE_USER_DATA: userDataDir,
@@ -269,7 +461,7 @@ function startSidecar() {
     if (sidecarRestarts < 1) {
       sidecarRestarts += 1;
       logSidecar('auto-restart #1');
-      startSidecar();
+      await startSidecar();
       if (await waitForSidecar(20)) return;
     }
     dialog.showErrorBox(
@@ -1150,9 +1342,28 @@ function netSession() {
   netOturumu.webRequest.onBeforeSendHeaders((details, cb) => {
     const h = details.requestHeaders || {};
     for (const [ozel, gercek] of [['X-CP-Referer', 'Referer'], ['X-CP-Cookie', 'Cookie'], ['X-CP-Origin', 'Origin']]) {
-      if (h[ozel]) {
-        h[gercek] = gercek === 'Cookie' && h.Cookie ? `${h.Cookie}; ${h[ozel]}` : h[ozel];
-        delete h[ozel];
+      const eslesen = Object.keys(h).find((k) => k.toLowerCase() === ozel.toLowerCase());
+      if (eslesen && h[eslesen]) {
+        const val = h[eslesen];
+        if (gercek === 'Cookie') {
+          const cookieKey = Object.keys(h).find((k) => k.toLowerCase() === 'cookie');
+          const existingCookie = cookieKey ? h[cookieKey] : '';
+          if (cookieKey && cookieKey !== 'Cookie') delete h[cookieKey];
+          h.Cookie = existingCookie ? `${existingCookie}; ${val}` : val;
+        } else {
+          h[gercek] = val;
+        }
+        delete h[eslesen];
+      }
+    }
+    // Electron file:// origin'i yuzunden YouTube embed Error 153 / 152-4 vermesin.
+    // KRITIK: Sadece /embed/ belge yuklemesinde Referer verilir; youtubei/v1/player
+    // gibi ic API isteklerinin Origin/Referer basliklarina ASLA dokunulmaz (aksi halde siyah ekran olur).
+    if (/^https?:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\//i.test(details.url || '')) {
+      const refKey = Object.keys(h).find((k) => k.toLowerCase() === 'referer');
+      const refVal = refKey ? h[refKey] : '';
+      if (!refVal || /^file:|^null$/i.test(String(refVal))) {
+        h.Referer = 'https://cinepulse.app/';
       }
     }
     cb({ requestHeaders: h });
@@ -1160,28 +1371,60 @@ function netSession() {
   return netOturumu;
 }
 
+ipcMain.handle('cinepulse:motor-fetch', async (_e, url, opts = {}) => {
+  try {
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: 'bad-url' };
+    const headers = { 'User-Agent': REAL_UA, ...(opts.headers || {}) };
+    const ctrl = new AbortController();
+    const zaman = setTimeout(() => ctrl.abort(), Math.max(3000, Math.min(25000, opts.timeoutMs || 14000)));
+    try {
+      const r = await fetch(url, {
+        method: opts.method || 'GET',
+        headers,
+        body: typeof opts.body === 'string' ? opts.body : undefined,
+        redirect: opts.redirect || 'follow',
+        signal: ctrl.signal,
+      });
+      const text = await r.text();
+      const respHeaders = {};
+      try { r.headers.forEach((v, k) => { respHeaders[k.toLowerCase()] = v; }); } catch (_) {}
+      const setCookie = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+      return { ok: r.ok, status: r.status, url: r.url, contentType: respHeaders['content-type'] || '', headers: respHeaders, setCookie, text };
+    } finally { clearTimeout(zaman); }
+  } catch (err) {
+    return { ok: false, status: 0, error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
 ipcMain.handle('cinepulse:net-fetch', async (_e, url, opts = {}) => {
   try {
     if (!url || !/^https?:\/\//i.test(url)) return { ok: false, status: 0, error: 'bad-url' };
     const headers = { 'User-Agent': REAL_UA };
     for (const [k, v] of Object.entries(opts.headers || {})) {
+      if (v === undefined || v === null) continue;
       const kucuk = k.toLowerCase();
-      if (kucuk === 'referer') headers['X-CP-Referer'] = String(v);
-      else if (kucuk === 'cookie') headers['X-CP-Cookie'] = String(v);
-      else if (kucuk === 'origin') headers['X-CP-Origin'] = String(v);
-      else if (!['host', 'content-length', 'connection'].includes(kucuk)) headers[k] = String(v);
+      if (['host', 'content-length', 'connection'].includes(kucuk)) continue;
+      if (kucuk === 'user-agent') {
+        headers['User-Agent'] = String(v);
+      } else {
+        headers[k] = String(v);
+      }
     }
     const ctrl = new AbortController();
-    const zaman = setTimeout(() => ctrl.abort(), Math.max(3000, Math.min(20000, opts.timeoutMs || 12000)));
+    const zaman = setTimeout(() => ctrl.abort(), Math.max(3000, Math.min(25000, opts.timeoutMs || 12000)));
     try {
       const r = await netSession().fetch(url, {
         method: opts.method || 'GET',
         headers,
         body: typeof opts.body === 'string' ? opts.body : undefined,
+        redirect: opts.redirect || 'follow',
         signal: ctrl.signal,
       });
       const text = await r.text();
-      return { ok: r.ok, status: r.status, url: r.url, contentType: r.headers.get('content-type') || '', text };
+      const respHeaders = {};
+      try { r.headers.forEach((v, k) => { respHeaders[k.toLowerCase()] = v; }); } catch (_) {}
+      const setCookie = typeof r.headers.getSetCookie === 'function' ? r.headers.getSetCookie() : [];
+      return { ok: r.ok, status: r.status, url: r.url, contentType: respHeaders['content-type'] || '', headers: respHeaders, setCookie, text };
     } finally { clearTimeout(zaman); }
   } catch (err) {
     return { ok: false, status: 0, error: String((err && err.message) || err).slice(0, 200) };
@@ -1212,17 +1455,303 @@ ipcMain.handle('cinepulse:ghost-resolve', async (_e, url, opts) => {
   }
 });
 
-/* ---- Genel Ag Yakalama Cozucusu (sniffStream) ---- */
-const SNIFF_AD_TRACKER_RE = /(?:^|[./_-])(doubleclick\.net|googlesyndication\.com|google-analytics\.com|googletagmanager\.com|yandex\.ru|histats\.com|popads\.net|popcash\.net|exoclick\.com|juicyads\.com|propellerads\.com|adsterra\.com|trafficjunky\.net|adnxs\.com|taboola\.com|outbrain\.com|wargamings\.net|recaptcha|gstatic\.com\/recaptcha|videosample|preroll)(?:[/?#.]|$)|\/ads?\//i;
-const SNIFF_MEDIA_RE = /(?:\.(m3u8|mpd|mp4|m4s)(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt)(?:[?#].*)?$)/i;
+/* ---- Genel Ag Yakalama Cozucusu (sniffStream) & Evrensel Arama (searchPages) ---- */
+const SNIFF_AD_TRACKER_RE = /(?:^|[./_-])(doubleclick\.net|googlesyndication\.com|google-analytics\.com|googletagmanager\.com|mc\.yandex\.ru|histats\.com|popads\.net|popcash\.net|exoclick\.com|juicyads\.com|propellerads\.com|adsterra\.com|trafficjunky\.net|adnxs\.com|taboola\.com|outbrain\.com|wargamings\.net|recaptcha|gstatic\.com\/recaptcha|videosample|preroll|vast|1xbet|mostbet|winbet|bahis|casino)(?:[/?#.]|$)|\/ads?\//i;
+const SNIFF_MEDIA_RE = /(?:\.(m3u8|mpd|mp4|m4s)(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt|manifest\.php)(?:[?#].*)?$)/i;
+const SNIFF_SUBLIST_RE = /\/sublist_[^/]*\.txt(?:[?#].*)?$|\/chunklist[^/]*\.m3u8(?:[?#].*)?$|\/index-[^/]*\.m3u8(?:[?#].*)?$/i;
+const SNIFF_CT_RE = /(?:application\/vnd\.apple\.mpegurl|application\/x-mpegurl|audio\/mpegurl|application\/dash\+xml|video\/mp4)/i;
+const SEARCH_BLACKLIST_RE = /youtube\.com|youtu\.be|wikipedia\.org|imdb\.com|eksisozluk|sinemalar\.com|beyazperde\.com|boxofficeturkiye|netflix\.com|disneyplus|primevideo|apple\.com|tv\.apple|facebook\.com|instagram\.com|twitter\.com|x\.com|tiktok\.com|reddit\.com|pinterest|bing\.com|microsoft\.com|google\.com|duckduckgo\.com|yandex\.|brave\.com|haberturk|milliyet|hurriyet|sabah\.com|sozcu\.com|ensonhaber|donanimhaber|technopat|webtekno|shiftdelete|turkcealtyazi|opensubtitles|subdl|tmdb\.org|themoviedb\.org|justwatch\.com|rottentomatoes|metacritic|letterboxd|tureng\.com|dictionary\.cambridge|wiktionary\.org|wordreference\.com|nedirnedemek|tvplus\.com\.tr|blutv\.com|exxen\.com|gain\.tv|todtv\.com\.tr|tabii\.com|mubi\.com|puhutv\.com/i;
+const SEARCH_CATEGORY_URL_RE = /\/(kategori|category|etiket|tag|tur|genre|yil|year|oyuncu|actor|yonetmen|director|en-cok-begenilen|turkce-dublaj-filmler|turkce-dublaj-diziler|turkce-altyazili-filmler|turkce-altyazili-diziler|turkce-dublaj-bolumler|filmizle\/turkce|dizi-izle\/?$|filmler\/?$|diziler\/?$|filmleri-izle|dizileri-izle)/i;
+const SEARCH_POSITIVE_RE = /(izle|film|dizi|bolum|bölüm|sezon|dublaj|sinema|hd|watch|play)/i;
 const sniffWins = new Set();
 const sniffHandlers = new Map(); // webContentsId -> { onRequestHeaders, referer, extraHeaders }
 let sniffHooksInstalled = false;
+
+const DUBLAJ_NUDGE_JS = `(function(){try{
+  // 1) Lazy-load / IntersectionObserver uyandirma (hdfilmcehennemi vb.)
+  if(!window.__cpScrolled){window.__cpScrolled=true;try{window.scrollTo(0,280);}catch(_){}}
+
+  var isNavOrCat=function(el){
+    if(!el)return true;
+    var cls=String(el.className||'');
+    if(el.getAttribute&&(el.getAttribute('data-video')||el.getAttribute('data-video_url')||el.getAttribute('data-embed')||el.getAttribute('data-part-key')||/alternative-link|language-link/i.test(cls)))return false;
+    if(el.closest&&el.closest('header,nav,footer,aside,.navbar,.menu,.menu-item,.sidebar,.breadcrumb,.pagination,.related,.similar,#header,#footer,#menu'))return true;
+    var tag=(el.tagName||'').toUpperCase();
+    if(tag==='A'){
+      var h=(el.getAttribute('href')||'').trim();
+      if(h&&h!=='#'&&!/^javascript:/i.test(h)){
+        if(/\\/(kategori|category|etiket|tag|turkce-dublaj-filmler|turkce-dublaj-diziler|turkce-altyazili|filmizle\\/turkce|filmler|diziler|bolumler)/i.test(h))return true;
+        // Sayfadan baska bir URL'ye goturen normal linke (data-video* yoksa) tiklama!
+        if(!el.getAttribute('data-video')&&!el.getAttribute('data-video_url')&&!el.getAttribute('data-embed')&&!el.getAttribute('data-src')&&!el.getAttribute('data-id')&&!el.getAttribute('onclick')&&!/#/.test(h))return true;
+      }
+    }
+    var txt=(el.innerText||el.textContent||'').trim();
+    if(/fragman|trailer|yorum|be[gğ]en|payla[sş]|listeye|giri[sş]|kay[ıi]t|sorun/i.test(txt))return true;
+    return false;
+  };
+
+  // 1b) Dil sekmesi varsa (or. hdfilmcehennemi .nav-tabs / [data-bs-toggle="tab"] / #hdf-lang / .language-link) once Turkce Dublaj sekmesine gec
+  if(!window.__cpLangTabClicked){
+    var tabs=Array.from(document.querySelectorAll('[data-bs-toggle="tab"],[data-toggle="tab"],.nav-tabs button,.nav-tabs a,.lang-tabs button,.lang-tabs a,#hdf-lang button,#hdf-lang a,.language-link,[data-part-key*="dublaj" i],[data-part-key="turkcedublaj" i]'));
+    for(var ti=0;ti<tabs.length;ti++){
+      var tb=tabs[ti];
+      if(isNavOrCat(tb))continue;
+      if(tb.classList&&tb.classList.contains('active'))continue;
+      var ttxt=(tb.innerText||tb.textContent||tb.getAttribute('data-part-key')||tb.getAttribute('data-lang')||'').trim();
+      if(/t[uü]rk[cç]e\\s*dublaj|\\bdublaj\\b|turkcedublaj|çift\\s*ses|\\bdual\\b|^tr$/i.test(ttxt)&&!/altyaz/i.test(ttxt)){
+        window.__cpLangTabClicked=true;
+        try{tb.click();}catch(_){}
+        break;
+      }
+    }
+  }
+
+  // 2) Gercek oynatici kaynak/dil butonlarini bul (language-link disinda yalniz gercek video kaynak dugmeleri!)
+  var srcSelectors='.video-parts a,.video-parts button,.alternative-link[data-video],.alternative-link,.alternative-links button,.alternative-links a,.player-tabs button,.player-tabs a,.parts a,.parts li,.part-list a,.part-list li,[data-part-key*="dublaj" i],[data-part-key="turkcedublaj" i],[data-video_url],[data-video],[data-embed],[data-source],[data-part],[data-dil],[data-player]';
+  var srcEls=Array.from(document.querySelectorAll(srcSelectors)).filter(function(el){
+    if(isNavOrCat(el))return false;
+    var cls=String(el.className||'');
+    if(/language-link|lang-btn/i.test(cls)&&!el.getAttribute('data-video')&&!el.getAttribute('data-video_url')&&!el.getAttribute('data-embed'))return false;
+    var r=el.getBoundingClientRect();
+    return r.width>10&&r.height>10&&r.top>=0&&r.top<1600;
+  });
+
+  var dubScore=function(el){
+    var pkey=(el.getAttribute('data-part-key')||'').toLowerCase();
+    var dlang=(el.getAttribute('data-lang')||'').toLowerCase();
+    var txt=(el.innerText||el.textContent||el.getAttribute('title')||dlang||pkey||el.getAttribute('data-type')||'').toLowerCase();
+    var vurl=(el.getAttribute('data-video_url')||el.getAttribute('data-embed')||el.getAttribute('data-src')||'').toLowerCase();
+    if(/youtube\\.com|youtu\\.be|vimeo\\.com/.test(vurl))return -100;
+    if(pkey.indexOf('dublaj')!==-1||dlang==='tr'||/t[uü]rk[cç]e\\s*dublaj|\\btr\\s*dublaj\\b|\\bdublaj\\b|çift\\s*ses|cift\\s*ses|\\bdual\\b/.test(txt))return 100;
+    if(/vidmoly|closeload|rapid|fastplay|setplay|vixolity|hdfilm|fullhd|player|kaynak|sunucu|alternatif/.test(txt)&&!/altyaz/.test(txt))return 60;
+    if(/altyaz/.test(txt))return 10;
+    return 30;
+  };
+
+  srcEls.sort(function(a,b){return dubScore(b)-dubScore(a);});
+
+  // Farklı sağlayıcı türlerini (örn. Close + Rapidrame) öne diz ki aynı türden 2 buton arka arkaya gelmesin
+  if(srcEls.length>1){
+    var firstPass=[];var restPass=[];var seenFamily={};
+    for(var si=0;si<srcEls.length;si++){
+      var st=(srcEls[si].innerText||srcEls[si].textContent||'').toLowerCase().replace(/[^a-z]+/g,'');
+      var fk=/close/.test(st)?'close':/rapid/.test(st)?'rapid':/vidmoly/.test(st)?'vidmoly':/fastplay/.test(st)?'fastplay':/setplay/.test(st)?'setplay':st.slice(0,8)||('i'+si);
+      if(!seenFamily[fk]){seenFamily[fk]=1;firstPass.push(srcEls[si]);}
+      else{restPass.push(srcEls[si]);}
+    }
+    srcEls=firstPass.concat(restPass);
+  }
+
+  window.__cpSrcIdx=window.__cpSrcIdx||0;
+  var nowTs=Date.now();
+  var canAdvance=window.__cpSrcIdx===0||window.__cpWantNextSource===true||!window.__cpLastSrcClickAt||(nowTs-window.__cpLastSrcClickAt>=2600);
+  if(!window.__cpHdfcMounted&&srcEls.length>0&&canAdvance&&window.__cpSrcIdx<Math.min(srcEls.length,4)){
+    window.__cpWantNextSource=false;
+    window.__cpLastSrcClickAt=nowTs;
+    var chosen=srcEls[window.__cpSrcIdx];
+    if(dubScore(chosen)>0){
+      window.__cpSrcIdx++;
+      var directEmbed=chosen.getAttribute('data-video_url')||chosen.getAttribute('data-embed')||chosen.getAttribute('data-src');
+      try{chosen.click();}catch(_){}
+      if(directEmbed&&/^https?:\\/\\//i.test(directEmbed)&&!/youtube\\.com|youtu\\.be|vimeo\\.com/i.test(directEmbed)){
+        var targetIf=Array.from(document.querySelectorAll('iframe')).find(function(f){
+          var s=(f.src||f.getAttribute('data-src')||'').toLowerCase();
+          return !/youtube\\.com|youtu\\.be|google|facebook|twitter|doubleclick/.test(s);
+        });
+        if(targetIf&&targetIf.src!==directEmbed){try{targetIf.src=directEmbed;}catch(_){}}
+      }
+    }
+  } else if(srcEls.length===0&&!window.__cpDubClicked){
+    // Genel yedek: buton/tab icinde gercek dublaj/dual sekmesi
+    var nodes=Array.from(document.querySelectorAll('button,[role="button"],.tab,.part,li'));
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i];
+      if(isNavOrCat(el)||el.children.length>3)continue;
+      var txt=(el.innerText||el.textContent||'').trim();
+      if(!txt||txt.length>38)continue;
+      if(/t[uü]rk[cç]e\\s*dublaj|\\btr\\s*dublaj\\b|^dublaj$|çift\\s*ses|cift\\s*ses|\\bdual\\b/i.test(txt)&&!/altyaz/i.test(txt)){
+        var r=el.getBoundingClientRect();
+        if(r.width>10&&r.height>10&&r.top>=0&&r.top<1400){window.__cpDubClicked=true;try{el.click();}catch(_){}break;}
+      }
+    }
+  }
+
+  // 3) YouTube/reklam OLMAYAN lazy iframe'leri uyandir
+  var iframes=Array.from(document.querySelectorAll('iframe'));
+  var center=null;
+  var tapCandidates=[];
+  for(var j=0;j<iframes.length;j++){
+    var f=iframes[j];
+    var dsrc=f.getAttribute('data-src')||f.getAttribute('data-litespeed-src')||f.getAttribute('data-lazy-src')||f.getAttribute('data-url');
+    if(dsrc&&/^https?:\\/\\//i.test(dsrc)&&!/youtube\\.com|youtu\\.be|vimeo\\.com|google|facebook|doubleclick/i.test(dsrc)&&(!f.src||f.src==='about:blank')){
+      try{f.src=dsrc;}catch(_){}
+    }
+    var curSrc=(f.src||dsrc||'').toLowerCase();
+    if(/youtube\\.com|youtu\\.be|google|facebook|doubleclick|cloudflare/.test(curSrc))continue;
+    var fr=f.getBoundingClientRect();
+    if(fr.width>=240&&fr.height>=150&&fr.top>=0&&fr.top<1200){
+      tapCandidates.push({x:Math.round(fr.left+fr.width/2),y:Math.round(fr.top+fr.height/2)});
+    }
+  }
+  if(tapCandidates.length){
+    window.__cpTapIdx=((window.__cpTapIdx||0)+1)%tapCandidates.length;
+    center=tapCandidates[window.__cpTapIdx];
+  }
+
+  // 4) Oynatici icindeki play butonlarini tetikle
+  var plays=document.querySelectorAll('.vjs-big-play-button,.plyr__control--overlaid,.jw-icon-display,.jw-display-icon-container,.play-btn,.play-button,#play,#playBtn,.player-overlay,.video-play-button,[aria-label*="Play" i],[aria-label*="Oynat" i],video');
+  for(var k=0;k<plays.length&&k<4;k++){
+    try{plays[k].click();}catch(_){}
+    if(!center){
+      var pr=plays[k].getBoundingClientRect();
+      if(pr.width>20&&pr.height>20&&pr.top>=0&&pr.top<1200)center={x:Math.round(pr.left+pr.width/2),y:Math.round(pr.top+pr.height/2)};
+    }
+  }
+  return center;
+}catch(_){return null;}})()`;
+
+function decodeBingRedirectUrl(href) {
+  try {
+    const u = new URL(href);
+    const p = u.searchParams.get('u');
+    if (p && p.startsWith('a1')) {
+      let b64 = p.slice(2).replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      return Buffer.from(b64, 'base64').toString('utf8');
+    }
+  } catch (_) {}
+  return href;
+}
+
+function searchBrandKey(hostname) {
+  const parts = String(hostname || '').toLowerCase().replace(/^www\./, '').split('.');
+  if (parts.length >= 2) return parts[parts.length - 2].replace(/\d+$/, '');
+  return hostname;
+}
+
+async function searchPages(query, opts = {}) {
+  const q = String(query || '').trim();
+  if (!q) return { ok: false, results: [], error: 'empty-query' };
+  const maxHosts = Math.max(2, Math.min(10, Number(opts.maxHosts) || 8));
+  const perEngineMs = Math.max(3000, Math.min(9000, Number(opts.timeoutMs) || 4800));
+
+  const primaryEngines = [
+    {
+      name: 'yandex',
+      url: `https://yandex.com.tr/search/?text=${encodeURIComponent(q)}`,
+      extract: `(() => Array.from(document.querySelectorAll('a.OrganicTitle-Link, li.serp-item a.Link, h2 a[href^="http"]')).map(a => ({ href: a.href, text: (a.innerText || '').slice(0, 90) })))()`,
+    },
+    {
+      name: 'bing',
+      url: `https://www.bing.com/search?q=${encodeURIComponent(q)}&cc=TR&setlang=tr`,
+      extract: `(() => Array.from(document.querySelectorAll('li.b_algo h2 a, li.b_algo a[href^="http"]')).map(a => ({ href: a.href, text: (a.innerText || '').slice(0, 90) })))()`,
+    },
+  ];
+  const fallbackEngines = [
+    {
+      name: 'ddg',
+      url: `https://duckduckgo.com/?q=${encodeURIComponent(q)}&kl=tr-tr`,
+      extract: `(() => Array.from(document.querySelectorAll('a[data-testid="result-title-a"], .result__a, article a[href^="http"]')).map(a => ({ href: a.href, text: (a.innerText || '').slice(0, 90) })))()`,
+    },
+    {
+      name: 'google',
+      url: `https://www.google.com/search?q=${encodeURIComponent(q)}&hl=tr&gl=tr`,
+      extract: `(() => Array.from(document.querySelectorAll('#search a[href^="http"]')).filter(a => a.querySelector('h3')).map(a => ({ href: a.href, text: (a.querySelector('h3')?.innerText || '').slice(0, 90) })))()`,
+    },
+  ];
+
+  const runEngine = (eng) => new Promise((resolve) => {
+    let done = false;
+    let win = null;
+    let timer = null;
+    const finish = (arr) => {
+      if (done) return;
+      done = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (win) {
+        sniffWins.delete(win);
+        try { if (!win.isDestroyed()) win.destroy(); } catch (_) {}
+        win = null;
+      }
+      resolve({ eng: eng.name, links: arr });
+    };
+    try {
+      win = new BrowserWindow({
+        show: false, width: 1280, height: 800,
+        webPreferences: {
+          partition: 'cinepulse-search-ephemeral',
+          contextIsolation: true, sandbox: true, nodeIntegration: false, javascript: true,
+        },
+      });
+      sniffWins.add(win);
+      win.webContents.setAudioMuted(true);
+      win.webContents.setUserAgent(REAL_UA);
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      timer = setTimeout(() => finish([]), perEngineMs);
+      win.webContents.on('did-finish-load', () => {
+        let tries = 0;
+        const poll = async () => {
+          if (done || !win || win.isDestroyed()) return;
+          tries += 1;
+          try {
+            const curUrl = win.webContents.getURL() || '';
+            if (/showcaptcha|\/captcha/i.test(curUrl)) { finish([]); return; }
+            const raw = await win.webContents.executeJavaScript(eng.extract, true);
+            if (Array.isArray(raw) && raw.length > 0) { finish(raw); return; }
+          } catch (_) {}
+          if (tries < 5) setTimeout(poll, 400);
+          else finish([]);
+        };
+        setTimeout(poll, 300);
+      });
+      win.on('closed', () => finish([]));
+      win.loadURL(eng.url).catch(() => finish([]));
+    } catch (_) {
+      finish([]);
+    }
+  });
+
+  const seenHosts = new Set();
+  const brandCount = new Map();
+  const results = [];
+  const collect = (engName, links) => {
+    for (const item of (links || [])) {
+      const u = decodeBingRedirectUrl(item.href || '');
+      if (!/^https?:\/\//i.test(u)) continue;
+      if (SEARCH_BLACKLIST_RE.test(u)) continue;
+      if (SEARCH_CATEGORY_URL_RE.test(u)) continue;
+      let host = '';
+      try { host = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch (_) { continue; }
+      if (!host || seenHosts.has(host)) continue;
+      const combined = `${u} ${item.text || ''}`.toLowerCase();
+      if (!SEARCH_POSITIVE_RE.test(combined)) continue;
+      const brand = searchBrandKey(host);
+      const count = brandCount.get(brand) || 0;
+      if (count >= 2) continue;
+      seenHosts.add(host);
+      brandCount.set(brand, count + 1);
+      results.push({ url: u, host, title: String(item.text || '').trim(), engine: engName });
+      if (results.length >= maxHosts) break;
+    }
+  };
+
+  // Yandex + Bing ayni anda paralel (1.5-3.5 sn); yetersizse DDG + Google paralel yedegi
+  const primaryRuns = await Promise.all(primaryEngines.map(runEngine));
+  for (const r of primaryRuns) collect(r.eng, r.links);
+
+  if (results.length < 4) {
+    const fbRuns = await Promise.all(fallbackEngines.map(runEngine));
+    for (const r of fbRuns) collect(r.eng, r.links);
+  }
+
+  return { ok: results.length > 0, results };
+}
 
 function isSniffMediaUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   if (!/^https?:\/\//i.test(rawUrl)) return false;
   if (SNIFF_AD_TRACKER_RE.test(rawUrl)) return false;
+  if (SNIFF_SUBLIST_RE.test(rawUrl)) return false;
   return SNIFF_MEDIA_RE.test(rawUrl);
 }
 
@@ -1239,8 +1768,18 @@ function ensureSniffSessionHooks(ses) {
   if (sniffHooksInstalled || !ses?.webRequest) return;
   sniffHooksInstalled = true;
   ses.webRequest.onBeforeRequest((details, cb) => {
-    if (!sniffHandlers.has(details.webContentsId)) return cb({});
     const u = String(details.url || '');
+    const isHdfcHost = hdfcHostWin && !hdfcHostWin.isDestroyed() && details.webContentsId === hdfcHostWin.webContents.id;
+    if (isHdfcHost) {
+      if (SNIFF_AD_TRACKER_RE.test(u) || details.resourceType === 'font' || (details.resourceType === 'image' && /hdfilmcehennemi\.nl/i.test(u))) {
+        return cb({ cancel: true });
+      }
+      if (/\/__hdc\//i.test(u) && !sniffHandlers.has(details.webContentsId)) {
+        return cb({ cancel: true });
+      }
+      return cb({});
+    }
+    if (!sniffHandlers.has(details.webContentsId)) return cb({});
     if (SNIFF_AD_TRACKER_RE.test(u) || details.resourceType === 'font') {
       return cb({ cancel: true });
     }
@@ -1261,6 +1800,13 @@ function ensureSniffSessionHooks(ses) {
         }
       }
     }
+    if (entry.reqHeaderMap && details.url) {
+      entry.reqHeaderMap.set(details.url, reqHeaders);
+      if (entry.reqHeaderMap.size > 120) {
+        const firstK = entry.reqHeaderMap.keys().next().value;
+        if (firstK) entry.reqHeaderMap.delete(firstK);
+      }
+    }
     try {
       if (isSniffMediaUrl(details.url)) {
         entry.onMatch(details.url, reqHeaders);
@@ -1268,6 +1814,215 @@ function ensureSniffSessionHooks(ses) {
     } catch (_) {}
     cb({ requestHeaders: reqHeaders });
   });
+  ses.webRequest.onHeadersReceived((details, cb) => {
+    const entry = sniffHandlers.get(details.webContentsId);
+    const u = String(details.url || '');
+    if (entry && details.statusCode === 429 && /\/__hdc\/|hdfilmcehennemi\.|closeload|rapidrame|playmix|rplayer/i.test(u)) {
+      try { entry.onRateLimit?.(u); } catch (_) {}
+    }
+    if (entry && details.statusCode === 404 && /\/rplayer\/|\/video\/embed\//i.test(u)) {
+      try { entry.onEmbedDead?.(u); } catch (_) {}
+    }
+    if (entry && (details.statusCode === 200 || details.statusCode === 206)) {
+      if (/^https?:\/\//i.test(u) && !SNIFF_AD_TRACKER_RE.test(u) && !SNIFF_SUBLIST_RE.test(u)) {
+        const rh = details.responseHeaders || {};
+        const ctVal = String((rh['content-type'] || rh['Content-Type'] || [''])[0] || '');
+        if (SNIFF_CT_RE.test(ctVal)) {
+          const savedHdrs = (entry.reqHeaderMap && entry.reqHeaderMap.get(u)) || {};
+          const fmt = /mp4/i.test(ctVal) ? 'mp4' : /dash\+xml/i.test(ctVal) ? 'mpd' : 'm3u8';
+          try { entry.onMatch(u, savedHdrs, fmt); } catch (_) {}
+        }
+      }
+    }
+    cb({});
+  });
+}
+
+function buildEpisodeJumpJs(season, episode) {
+  const s = Math.max(1, Number(season) || 0);
+  const e = Math.max(1, Number(episode) || 0);
+  if (!s || !e) return '';
+  return `(function(){try{
+    if(window.__cpEpJumped)return false;
+    var u=String(location.href||'').toLowerCase();
+    var epRe=/(?:sezon[-_./]?0?${s}[-_./]+bolum[-_./]?0?${e}|0?${s}[-_.]?sezon[-_.]?0?${e}[-_.]?bolum|s0?${s}e0?${e})(?:[^0-9]|$)/i;
+    if(epRe.test(u))return false;
+    var links=Array.from(document.querySelectorAll('a[href]'));
+    for(var i=0;i<links.length;i++){
+      var h=String(links[i].href||'');
+      if(!/^https?:\\/\\//i.test(h))continue;
+      var txt=(links[i].innerText||links[i].textContent||'').trim();
+      if(epRe.test(h.toLowerCase())||new RegExp('(?:^|\\\\D)${s}\\\\.?\\\\s*sezon\\\\s*${e}\\\\.?\\\\s*b[oö]l[uü]m','i').test(txt)){
+        window.__cpEpJumped=true;location.href=h;return true;
+      }
+    }
+    if(!window.__cpSeasonTabClicked){
+      var stabs=Array.from(document.querySelectorAll('button,a,li,span,div[role="button"],[data-season]'));
+      for(var j=0;j<stabs.length;j++){
+        var el=stabs[j];
+        var ds=el.getAttribute('data-season');
+        var st=(el.innerText||el.textContent||'').trim();
+        if(ds===String(${s})||new RegExp('^(?:${s}\\\\.?\\\\s*sezon|sezon\\\\s*${s})$','i').test(st)){
+          window.__cpSeasonTabClicked=true;try{el.click();}catch(_){}return false;
+        }
+      }
+    }
+    return false;
+  }catch(_){return false;}})()`;
+}
+
+function buildHdfcSelfRecoverJs(searchQueries, { season = 0, episode = 0, year = 0 } = {}) {
+  const qs = (Array.isArray(searchQueries) ? searchQueries : []).map((q) => String(q || '').trim()).filter(Boolean).slice(0, 3);
+  if (!qs.length) return '';
+  const isTv = season > 0 && episode > 0;
+  return `(async function(){try{
+    if(window.__cpHdfcRecovered)return false;
+    var host=String(location.hostname||'').toLowerCase();
+    if(host.indexOf('hdfilmcehennemi')===-1)return false;
+    var titleTxt=String(document.title||'');
+    if(/just a moment|bir dakika|checking your browser|attention required/i.test(titleTxt)||document.getElementById('challenge-running')||document.querySelector('.cf-browser-verification,#challenge-stage')){return false;}
+    var h1Txt=String((document.querySelector('h1')&&document.querySelector('h1').innerText)||'');
+    var hasPlayer=Boolean(document.querySelector('.alternative-link[data-video],iframe[data-src*="__hdc"],iframe[src*="__hdc"],iframe[data-src*="closeload"],iframe[src*="closeload"],iframe[src*="rapidrame"]'));
+    var is404=/\\b404\\b|sayfa bulunamad|not found|arad[ıi][ğg][ıi]n[ıi]z sayfa/i.test(titleTxt+' '+h1Txt);
+    var isHome=String(location.pathname||'/')==='/';
+    if(hasPlayer&&!is404&&!isHome)return false;
+    if(!is404&&!isHome&&document.body&&document.body.innerText&&document.body.innerText.length>2500)return false;
+    window.__cpHdfcRecovered=true;
+    var queries=${JSON.stringify(qs)};
+    var isTv=${isTv ? 'true' : 'false'};
+    var targetYear=${Number(year) || 0};
+    var s=${Math.max(1, Number(season) || 1)};
+    var e=${Math.max(1, Number(episode) || 1)};
+    var norm=function(t){return String(t||'').toLowerCase().replace(/\\(\\s*(?:19|20)\\d{2}\\s*\\)/g,' ').replace(/ç/g,'c').replace(/ğ/g,'g').replace(/ı/g,'i').replace(/İ/g,'i').replace(/ö/g,'o').replace(/ş/g,'s').replace(/ü/g,'u').replace(/[^a-z0-9]+/g,' ').replace(/\\s+/g,' ').trim();};
+    var dice=function(a,b){var wa=a.split(' ').filter(Boolean);var wb=b.split(' ').filter(Boolean);if(!wa.length||!wb.length)return 0;var sa={};for(var x=0;x<wa.length;x++)sa[wa[x]]=1;var hit=0;for(var y=0;y<wb.length;y++)if(sa[wb[y]])hit++;return (2*hit)/(wa.length+wb.length);};
+    var normQs=queries.filter(function(q){return !/^tt\\d+$/i.test(q);}).map(norm).filter(Boolean);
+    var imdbQ=queries.find(function(q){return /^tt\\d+$/i.test(q);})||'';
+    for(var qi=0;qi<queries.length;qi++){
+      var q=queries[qi];
+      try{
+        var r=await fetch('/search/?q='+encodeURIComponent(q),{headers:{'X-Requested-With':'fetch','Accept':'application/json'}});
+        if(!r||!r.ok)continue;
+        var j=await r.json();
+        var cards=Array.isArray(j&&j.results)?j.results:[];
+        var bestHref='';var bestScore=-1;
+        for(var ci=0;ci<cards.length;ci++){
+          var ham=String(cards[ci]||'');
+          var hm=ham.match(/href=["']([^"']+)["']/i);
+          if(!hm)continue;
+          var href=hm[1];
+          var alt=(ham.match(/alt=["']([^"']*)["']/i)||[])[1]||'';
+          var h4=(ham.match(/class=["']title["'][^>]*>([\\s\\S]*?)<\\/h4>/i)||[])[1]||'';
+          var plain=(h4+' - '+alt).replace(/<[^>]+>/g,' ');
+          var tur=((ham.match(/class=["']type["'][^>]*>([\\s\\S]*?)<\\/span>/i)||[])[1]||'').toLowerCase();
+          var cardIsTv=/dizi/.test(tur)||/\\/dizi\\//.test(href);
+          if(isTv!==cardIsTv)continue;
+          var ym=ham.match(/\\b(19\\d{2}|20\\d{2})\\b/);
+          var cy=ym?Number(ym[1]):0;
+          if(targetYear&&cy&&Math.abs(targetYear-cy)>1)continue;
+          var segs=plain.split(/\\s[-:|]\\s/).map(norm).filter(Boolean);
+          segs.push(norm(h4.replace(/<[^>]+>/g,'')));segs.push(norm(alt));
+          var sc=0;
+          if(imdbQ&&ham.indexOf(imdbQ)!==-1)sc+=300;
+          var titleMatched=false;
+          for(var k=0;k<normQs.length;k++){
+            var nq=normQs[k];
+            for(var si=0;si<segs.length;si++){
+              if(!segs[si])continue;
+              if(segs[si]===nq){sc=Math.max(sc,150+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleMatched=true;}
+              else{var dc=dice(segs[si],nq);if(dc>=0.80){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleMatched=true;}}
+            }
+          }
+          if(!titleMatched&&!(imdbQ&&ham.indexOf(imdbQ)!==-1))continue;
+          if(/dublaj|dual/i.test(ham))sc+=20;
+          if(sc>bestScore&&sc>=95){bestScore=sc;bestHref=href;}
+        }
+        if(bestHref){
+          var dest=bestHref.indexOf('http')===0?bestHref:(location.origin+(bestHref.charAt(0)==='/'?'':'/')+bestHref);
+          if(isTv&&!/\\/sezon-\\d+\\/bolum-\\d+/i.test(dest)){dest=dest.replace(/\\/+$/,'')+'/sezon-'+s+'/bolum-'+e+'/';}
+          if(dest!==location.href){location.href=dest;return true;}
+        }
+      }catch(_){}
+    }
+    return false;
+  }catch(_){return false;}})()`;
+}
+
+function buildHdfcDualMountJs(maxMatches = 2) {
+  const limit = Math.max(1, Math.min(3, Number(maxMatches) || 1));
+  return `(async function(){try{
+    if(window.__cpHdfcMounting||window.__cpHdfcMounted)return false;
+    var host=String(location.hostname||'').toLowerCase();
+    if(host.indexOf('hdfilmcehennemi')===-1)return false;
+    var titleTxt=String(document.title||'');
+    if(/just a moment|bir dakika|checking your browser|attention required/i.test(titleTxt)||document.getElementById('challenge-running')||document.querySelector('.cf-browser-verification,#challenge-stage'))return false;
+    if(/\\b404\\b|sayfa bulunamad|not found/i.test(titleTxt)||String(location.pathname||'/')==='/')return false;
+    var tabs=Array.from(document.querySelectorAll('.language-link,[data-bs-toggle="tab"],.nav-tabs a,.nav-tabs button'));
+    if(tabs.length>1){
+      for(var ti=0;ti<tabs.length;ti++){
+        var tb=tabs[ti];
+        var tt=(tb.innerText||tb.textContent||'').trim();
+        if(/t[uü]rk[cç]e\\s*dublaj|\\bdublaj\\b|çift\\s*ses|\\bdual\\b/i.test(tt)&&!/^altyaz/i.test(tt)&&!(tb.classList&&tb.classList.contains('active'))){
+          try{tb.click();}catch(_){}
+          await new Promise(function(r){setTimeout(r,80);});
+          break;
+        }
+      }
+    }
+    var allBtns=Array.from(document.querySelectorAll('.alternative-link[data-video]')).filter(function(el){
+      if(el.closest&&el.closest('.tab-pane:not(.active)'))return false;
+      var r=el.getBoundingClientRect();
+      return r.width>10&&r.height>10&&r.top>=-10;
+    });
+    if(!allBtns.length){
+      allBtns=Array.from(document.querySelectorAll('.alternative-link[data-video]')).filter(function(el){
+        var r=el.getBoundingClientRect();
+        return r.width>10&&r.height>10;
+      });
+    }
+    if(!allBtns.length)return false;
+    window.__cpHdfcMounting=true;
+    var firstPass=[];var restPass=[];var seenFam={};var seenId={};
+    for(var bi=0;bi<allBtns.length;bi++){
+      var b=allBtns[bi];
+      var vid=String(b.getAttribute('data-video')||'').trim();
+      if(!vid||seenId[vid])continue;
+      seenId[vid]=1;
+      var txt=(b.innerText||b.textContent||'').toLowerCase();
+      var fam=/close/.test(txt)?'close':/rapid/.test(txt)?'rapid':/vidmoly/.test(txt)?'vidmoly':txt.replace(/[^a-z]+/g,'').slice(0,8)||('b'+bi);
+      if(!seenFam[fam]){seenFam[fam]=1;firstPass.push({vid:vid,fam:fam});}
+      else{restPass.push({vid:vid,fam:fam});}
+    }
+    var picks=firstPass.concat(restPass).slice(0,${limit});
+    var resList=await Promise.all(picks.map(function(pk){
+      var ac=typeof AbortController!=='undefined'?new AbortController():null;
+      var tm=ac?setTimeout(function(){try{ac.abort();}catch(_){}},3500):null;
+      return fetch('/video/'+encodeURIComponent(pk.vid)+'/',{headers:{'X-Requested-With':'fetch','Accept':'application/json'},...(ac?{signal:ac.signal}:{})})
+        .then(function(r){return r&&r.ok?r.json():null;})
+        .then(function(j){
+          var html=String(j&&j.data&&j.data.html||'');
+          var m=html.match(/(?:data-src|src)=["']([^"']+)["']/i);
+          return m?m[1]:'';
+        }).catch(function(){return '';})
+        .finally(function(){if(tm)clearTimeout(tm);});
+    }));
+    var idx=0;
+    for(var ri=0;ri<resList.length;ri++){
+      var u=String(resList[ri]||'').trim();
+      if(!u||!/^https?:\\/\\//i.test(u)&&u.charAt(0)!=='/')continue;
+      if(u.charAt(0)==='/')u=location.origin+u;
+      if(document.querySelector('iframe[data-cp-mount="'+u+'"]'))continue;
+      var ifr=document.createElement('iframe');
+      ifr.setAttribute('data-cp-mount',u);
+      ifr.setAttribute('allow','autoplay; fullscreen; encrypted-media');
+      ifr.style.cssText='position:fixed;top:0;left:'+(idx*640)+'px;width:640px;height:360px;z-index:999999;border:0;background:#000;';
+      ifr.src=u;
+      (document.body||document.documentElement).appendChild(ifr);
+      idx++;
+    }
+    window.__cpHdfcMounting=false;
+    if(idx>0)window.__cpHdfcMounted=true;
+    return idx;
+  }catch(_){window.__cpHdfcMounting=false;return false;}})()`;
 }
 
 async function sniffStream(targetUrl, opts = {}) {
@@ -1278,17 +2033,38 @@ async function sniffStream(targetUrl, opts = {}) {
   const referer = String(opts.referer || '');
   const userAgent = String(opts.userAgent || REAL_UA);
   const extraHeaders = (opts.headers && typeof opts.headers === 'object') ? opts.headers : null;
+  const dublajModu = opts.dublajModu === true;
+  const maxMatches = Math.max(1, Math.min(4, Number(opts.maxMatches) || 1));
+  const targetSeason = Math.max(0, Number(opts.season) || 0);
+  const targetEpisode = Math.max(0, Number(opts.episode) || 0);
+  const episodeJumpJs = (targetSeason && targetEpisode) ? buildEpisodeJumpJs(targetSeason, targetEpisode) : '';
+  const epUrlRe = (targetSeason && targetEpisode)
+    ? new RegExp(`(?:sezon[-_./]?0?${targetSeason}[-_./]+bolum[-_./]?0?${targetEpisode}|0?${targetSeason}[-_.]?sezon[-_.]?0?${targetEpisode}[-_.]?bolum|s0?${targetSeason}e0?${targetEpisode})(?:[^0-9]|$)`, 'i')
+    : null;
+  const sniffStartedAt = Date.now();
+  const hdfcRecoverJs = buildHdfcSelfRecoverJs(opts.searchQueries, {
+    season: targetSeason,
+    episode: targetEpisode,
+    year: opts.year || 0
+  });
+  const hdfcDualMountJs = buildHdfcDualMountJs(maxMatches);
 
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
+    let graceTimer = null;
     let nudgeTimer = null;
+    let nudgeInterval = null;
     let win = null;
     let wcId = null;
+    const matches = [];
+    const seenMatchKeys = new Set();
 
     const cleanup = () => {
       if (timer) { clearTimeout(timer); timer = null; }
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
       if (nudgeTimer) { clearTimeout(nudgeTimer); nudgeTimer = null; }
+      if (nudgeInterval) { clearInterval(nudgeInterval); nudgeInterval = null; }
       if (wcId !== null) sniffHandlers.delete(wcId);
       if (win) {
         sniffWins.delete(win);
@@ -1302,6 +2078,19 @@ async function sniffStream(targetUrl, opts = {}) {
       settled = true;
       cleanup();
       resolve(payload);
+    };
+
+    const finishWithCollected = () => {
+      if (!matches.length) return;
+      finish({
+        ok: true,
+        streamUrl: matches[0].streamUrl,
+        format: matches[0].format,
+        headers: matches[0].headers,
+        embedUrl: targetUrl,
+        finalUrl: matches[0].finalUrl || targetUrl,
+        streams: matches.slice(),
+      });
     };
 
     try {
@@ -1326,12 +2115,70 @@ async function sniffStream(targetUrl, opts = {}) {
       const ses = win.webContents.session;
       ensureSniffSessionHooks(ses);
 
+      let lastTapAt = 0;
+      const runNudge = () => {
+        if (settled || !win || win.isDestroyed()) return;
+        if (dublajModu) {
+          try {
+            if (hdfcRecoverJs) {
+              win.webContents.executeJavaScript(hdfcRecoverJs, true).catch(() => {});
+            }
+            if (hdfcDualMountJs) {
+              win.webContents.executeJavaScript(hdfcDualMountJs, true).catch(() => {});
+            }
+            if (episodeJumpJs) {
+              win.webContents.executeJavaScript(episodeJumpJs, true).catch(() => {});
+            }
+            const frames = win.webContents.mainFrame?.framesInSubtree || [win.webContents.mainFrame];
+            for (const fr of frames) {
+              if (!fr || fr.isDestroyed?.()) continue;
+              fr.executeJavaScript(DUBLAJ_NUDGE_JS, true).then((pt) => {
+                const nowTap = Date.now();
+                if (pt && typeof pt.x === 'number' && typeof pt.y === 'number' && (nowTap - lastTapAt >= 1100) && win && !win.isDestroyed()) {
+                  lastTapAt = nowTap;
+                  try {
+                    win.webContents.sendInputEvent({ type: 'mouseDown', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+                    win.webContents.sendInputEvent({ type: 'mouseUp', x: pt.x, y: pt.y, button: 'left', clickCount: 1 });
+                  } catch (_) {}
+                }
+              }).catch(() => {});
+            }
+          } catch (_) {}
+        } else {
+          win.webContents.executeJavaScript(
+            `(function(){try{var s=document.querySelectorAll('.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.play-button,#play,#playBtn,[aria-label*="Play" i],[aria-label*="Oynat" i]');for(var i=0;i<s.length&&i<3;i++){s[i].click();}}catch(_){}})()`,
+            true
+          ).catch(() => {});
+        }
+      };
+
       sniffHandlers.set(wcId, {
         referer,
         extraHeaders,
-        onMatch: async (matchedUrl, reqHeaders) => {
-          if (settled) return;
+        reqHeaderMap: new Map(),
+        onMatch: async (matchedUrl, reqHeaders, forcedFormat = '') => {
+          if (settled || matches.length >= maxMatches) return;
+          if (epUrlRe && win && !win.isDestroyed()) {
+            const curPageUrl = String(win.webContents.getURL() || targetUrl || '').toLowerCase();
+            if (!epUrlRe.test(curPageUrl) && (Date.now() - sniffStartedAt) < 2200) {
+              return;
+            }
+          }
+          let mKey = String(matchedUrl || '').toLowerCase();
+          try {
+            const mu = new URL(matchedUrl);
+            mKey = `${mu.origin}${mu.pathname}`;
+          } catch (_) {}
+          if (seenMatchKeys.has(mKey)) return;
+          seenMatchKeys.add(mKey);
+
           const headers = {};
+          const blockedHdrs = new Set(['host', 'content-length', 'connection', 'accept-encoding', 'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform']);
+          for (const [k, v] of Object.entries(reqHeaders || {})) {
+            if (!k || v == null || v === '') continue;
+            if (blockedHdrs.has(k.toLowerCase())) continue;
+            headers[k] = String(v);
+          }
           const ref = reqHeaders.Referer || reqHeaders.referer || referer || targetUrl;
           if (ref) headers.Referer = String(ref);
           const ua = reqHeaders['User-Agent'] || reqHeaders['user-agent'] || userAgent;
@@ -1348,43 +2195,927 @@ async function sniffStream(targetUrl, opts = {}) {
             } catch (_) {}
           }
           if (cookie) headers.Cookie = String(cookie);
-          finish({
-            ok: true,
+          const finalUrl = (win && !win.isDestroyed()) ? String(win.webContents.getURL() || targetUrl) : targetUrl;
+          matches.push({
             streamUrl: matchedUrl,
-            format: detectSniffFormat(matchedUrl),
+            format: forcedFormat || detectSniffFormat(matchedUrl),
             headers,
-            embedUrl: targetUrl
+            embedUrl: targetUrl,
+            finalUrl,
           });
+          if (settled) return;
+          if (matches.length >= maxMatches) {
+            finishWithCollected();
+            return;
+          }
+          if (!graceTimer && maxMatches > 1) {
+            graceTimer = setTimeout(() => finishWithCollected(), 2200);
+          }
+          if (win && !win.isDestroyed()) {
+            win.webContents.executeJavaScript('window.__cpWantNextSource=true;', true).catch(() => {});
+            setTimeout(runNudge, 80);
+          }
         }
       });
 
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      win.on('closed', () => finish({ ok: false, error: 'sniff-closed' }));
-      win.webContents.on('render-process-gone', () => finish({ ok: false, error: 'sniff-renderer-gone' }));
-      win.webContents.on('did-finish-load', () => {
+      win.on('closed', () => (matches.length ? finishWithCollected() : finish({ ok: false, error: 'sniff-closed' })));
+      win.webContents.on('render-process-gone', () => (matches.length ? finishWithCollected() : finish({ ok: false, error: 'sniff-renderer-gone' })));
+      win.webContents.on('did-navigate', () => { lastTapAt = 0; });
+      const scheduleNudges = (initialDelayMs) => {
         if (settled || !win || win.isDestroyed()) return;
-        nudgeTimer = setTimeout(() => {
-          if (settled || !win || win.isDestroyed()) return;
-          win.webContents.executeJavaScript(
-            `(function(){try{var s=document.querySelectorAll('.vjs-big-play-button,.plyr__control--overlaid,.play-btn,.play-button,#play,#playBtn,[aria-label*="Play" i],[aria-label*="Oynat" i]');for(var i=0;i<s.length&&i<3;i++){s[i].click();}}catch(_){}})()`,
-            true
-          ).catch(() => {});
-        }, 900);
-      });
+        if (!nudgeTimer) {
+          nudgeTimer = setTimeout(() => {
+            nudgeTimer = null;
+            runNudge();
+          }, initialDelayMs);
+        }
+        if (dublajModu && !nudgeInterval) {
+          nudgeInterval = setInterval(runNudge, 1300);
+        }
+      };
+      win.webContents.on('dom-ready', () => scheduleNudges(450));
+      win.webContents.on('did-finish-load', () => scheduleNudges(150));
 
-      timer = setTimeout(() => finish({ ok: false, error: 'sniff-timeout' }), timeoutMs);
+      timer = setTimeout(() => {
+        if (matches.length) finishWithCollected();
+        else finish({ ok: false, error: 'sniff-timeout' });
+      }, timeoutMs);
 
       const loadOpts = {};
       if (referer) loadOpts.httpReferrer = referer;
       if (userAgent) loadOpts.userAgent = userAgent;
-      win.loadURL(targetUrl, loadOpts).catch(() => {
-        // loadURL may reject if window was already destroyed on early match
-        if (!settled) finish({ ok: false, error: 'sniff-load-failed' });
-      });
+      win.loadURL(targetUrl, loadOpts).catch(() => {});
     } catch (err) {
       finish({ ok: false, error: String((err && err.message) || err).slice(0, 200) });
     }
   });
+}
+
+/* ---- Birincil hdfilmcehennemi Oturum Cozucusu + Otomatik Domain Kesif Motoru ---- */
+const HDFC_DEFAULT_ORIGIN = 'https://www.hdfilmcehennemi.ws';
+const HDFC_HOST_RE = /(^|\.)hdfilmcehennemi\.[a-z]{2,8}$/i;
+const HDFC_COMMUNITY_FEEDS = [
+  'https://cdn.izlelan.com/domains.json',
+  'https://raw.githubusercontent.com/patr0nq/veriler/main/siteurl.txt',
+  'https://raw.githubusercontent.com/keyiflerolsun/Kekik-cloudstream/master/HDFilmCehennemi/src/main/kotlin/com/keyiflerolsun/HDFilmCehennemi.kt',
+  'https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/alanlar.json',
+];
+const HDFC_TLD_PRIORITY = [
+  'ws', 'nl', 'lol', 'pw', 'cx', 'life', 'to', 'cc', 'co', 'tv',
+  'net', 'org', 'com', 'dev', 'pro', 'vip', 'fun', 'one', 'top',
+  'live', 'club', 'site', 'online', 'xyz', 'io', 'me', 'sh', 'gg',
+  'la', 'biz', 'info',
+];
+
+let hdfcLiveOriginMem = '';
+let hdfcLiveVerifiedAt = 0;
+let hdfcDiscoverPromise = null;
+
+const HDFC_EXCLUDED_CLONE_HOSTS = new Set([
+  'hdfilmcehennemi.land',
+  'www.hdfilmcehennemi.land',
+]);
+
+function normalizeHdfcOrigin(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+    if (!HDFC_HOST_RE.test(u.hostname)) return '';
+    if (HDFC_EXCLUDED_CLONE_HOSTS.has(u.hostname.toLowerCase())) return '';
+    const host = u.hostname.startsWith('www.') ? u.hostname : `www.${u.hostname}`;
+    return `https://${host}`;
+  } catch (_) {
+    return '';
+  }
+}
+
+function hdfcDomainStateFile() {
+  try {
+    return path.join(app.getPath('userData'), 'hdfc-live-domain.json');
+  } catch (_) {
+    return '';
+  }
+}
+
+function getLiveHdfcOrigin() {
+  if (hdfcLiveOriginMem) return hdfcLiveOriginMem;
+  try {
+    const f = hdfcDomainStateFile();
+    if (f && fs.existsSync(f)) {
+      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+      const norm = normalizeHdfcOrigin(parsed?.origin);
+      if (norm) {
+        hdfcLiveOriginMem = norm;
+        hdfcLiveVerifiedAt = Number(parsed?.verifiedAt) || 0;
+        return norm;
+      }
+    }
+  } catch (_) {}
+  return HDFC_DEFAULT_ORIGIN;
+}
+
+function saveLiveHdfcOrigin(urlOrOrigin, source = 'auto') {
+  const norm = normalizeHdfcOrigin(urlOrOrigin);
+  if (!norm) return getLiveHdfcOrigin();
+  const changed = hdfcLiveOriginMem && hdfcLiveOriginMem !== norm;
+  hdfcLiveOriginMem = norm;
+  hdfcLiveVerifiedAt = Date.now();
+  if (changed) {
+    // Domain degistiyse eski kanonik/embed onbellegini yeni origin'e temizle
+    try { hdfcCanonicalCache.clear(); } catch (_) {}
+  }
+  try {
+    const f = hdfcDomainStateFile();
+    if (f) {
+      fs.writeFileSync(f, JSON.stringify({ origin: norm, verifiedAt: hdfcLiveVerifiedAt, source }, null, 2), 'utf8');
+    }
+  } catch (_) {}
+  return norm;
+}
+
+function rewriteHdfcUrl(rawUrl, targetOrigin = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s || !/^https?:\/\//i.test(s)) return s;
+  try {
+    const u = new URL(s);
+    if (!HDFC_HOST_RE.test(u.hostname)) return s;
+    const live = normalizeHdfcOrigin(targetOrigin) || getLiveHdfcOrigin();
+    if (!live) return s;
+    const lu = new URL(live);
+    u.protocol = lu.protocol;
+    u.hostname = lu.hostname;
+    u.port = '';
+    return u.toString();
+  } catch (_) {
+    return s;
+  }
+}
+
+function isRealHdfcHtml(html) {
+  const txt = String(html || '');
+  if (txt.length < 1500) return false;
+  if (/just a moment|bir dakika|attention required|erişime engellenmiştir|5651 sayılı|btk\.gov\.tr/i.test(txt)) {
+    return false;
+  }
+  if (/wp-content\/|wp-includes\/|wp-json/i.test(txt)) return false;
+  const m = txt.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const title = m ? m[1] : '';
+  return /hdfilmcehennemi/i.test(title) && (/images\/(?:list|thumb)\/poster\//i.test(txt) || /class=["'][^"']*poster/i.test(txt));
+}
+
+async function probeHdfcOriginHttp(origin, timeoutMs = 4500) {
+  const norm = normalizeHdfcOrigin(origin);
+  if (!norm) return null;
+  const ac = new AbortController();
+  const tm = setTimeout(() => { try { ac.abort(); } catch (_) {} }, timeoutMs);
+  try {
+    const r = await fetch(`${norm}/`, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: ac.signal,
+      headers: {
+        'User-Agent': REAL_UA,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'tr-TR,tr;q=0.9',
+      },
+    });
+    const finalNorm = normalizeHdfcOrigin(r?.url || norm) || norm;
+    if (r && r.status >= 200 && r.status < 400) {
+      const html = await r.text().catch(() => '');
+      if (isRealHdfcHtml(html)) {
+        return { origin: finalNorm, status: r.status, verified: true };
+      }
+    }
+    return null;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(tm);
+  }
+}
+
+async function discoverLiveHdfcOrigin(opts = {}) {
+  const force = Boolean(opts.force);
+  const current = normalizeHdfcOrigin(opts.startOrigin) || getLiveHdfcOrigin();
+  if (!force && hdfcLiveOriginMem && (Date.now() - hdfcLiveVerifiedAt) < 6 * 60 * 60 * 1000) {
+    return { ok: true, origin: hdfcLiveOriginMem, cached: true };
+  }
+  if (hdfcDiscoverPromise) return hdfcDiscoverPromise;
+
+  hdfcDiscoverPromise = (async () => {
+    // 1) Mevcut origin'i dogrula (yonlendirme varsa otomatik yakala)
+    const curHit = await probeHdfcOriginHttp(current, 4000);
+    if (curHit?.verified) {
+      const saved = saveLiveHdfcOrigin(curHit.origin, curHit.origin === current ? 'current-verified' : 'redirect');
+      return { ok: true, origin: saved, source: curHit.origin === current ? 'current-verified' : 'redirect' };
+    }
+
+    // 2) Topluluk listelerinden aday topla
+    const seen = new Set([current]);
+    const candidates = [];
+    await Promise.allSettled(HDFC_COMMUNITY_FEEDS.map(async (feedUrl) => {
+      const ac = new AbortController();
+      const tm = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 3500);
+      try {
+        const r = await fetch(feedUrl, { signal: ac.signal, headers: { 'User-Agent': REAL_UA } });
+        if (!r || !r.ok) return;
+        const txt = await r.text();
+        const ms = txt.match(/https?:\/\/(?:www\.)?hdfilmcehennemi\.[a-z]{2,8}/gi) || [];
+        for (const m of ms) {
+          const n = normalizeHdfcOrigin(m);
+          if (n && !seen.has(n)) {
+            seen.add(n);
+            candidates.push({ origin: n, source: 'community' });
+          }
+        }
+      } catch (_) {
+      } finally {
+        clearTimeout(tm);
+      }
+    }));
+
+    // 3) Oncelikli TLD matrisini ekle
+    for (const tld of HDFC_TLD_PRIORITY) {
+      const o = `https://www.hdfilmcehennemi.${tld}`;
+      if (!seen.has(o)) {
+        seen.add(o);
+        candidates.push({ origin: o, source: 'tld-scan' });
+      }
+    }
+
+    // 4) 6'li paralel gruplarla canli dogrula
+    const BATCH = 6;
+    for (let i = 0; i < candidates.length; i += BATCH) {
+      const slice = candidates.slice(i, i + BATCH);
+      const hits = await Promise.all(slice.map(async (item) => {
+        const res = await probeHdfcOriginHttp(item.origin, 4000);
+        return res?.verified ? { origin: res.origin, source: item.source } : null;
+      }));
+      const winner = hits.find(Boolean);
+      if (winner) {
+        const saved = saveLiveHdfcOrigin(winner.origin, winner.source);
+        return { ok: true, origin: saved, source: winner.source };
+      }
+    }
+
+    return { ok: false, origin: current, error: 'not-found' };
+  })().finally(() => {
+    hdfcDiscoverPromise = null;
+  });
+
+  return hdfcDiscoverPromise;
+}
+
+let hdfcHostWin = null;
+let hdfcWarmPromise = null;
+let hdfcQueuePromise = Promise.resolve();
+let hdfcJobSeq = 0;
+let hdfcActiveCancel = null;
+let hdfcActiveEntry = null;
+const hdfcInFlight = new Map(); // jobKey -> { promise, seq, requestIds: Set }
+const hdfcCanonicalCache = new Map(); // key -> { canonical, ts }
+const HDFC_CANONICAL_TTL_MS = 15 * 60 * 1000;
+
+function hdfcCanonicalKeys(opts = {}, isTv = false) {
+  const norm = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  const y = Number(opts.year) || 0;
+  const pref = isTv ? 'tv' : 'movie';
+  return [...new Set([opts.imdbId, opts.originalTitle, opts.title].map(norm).filter(Boolean))]
+    .map((id) => `${pref}|${id}|${y}`);
+}
+
+function getHdfcCanonicalCache(opts = {}, isTv = false) {
+  const now = Date.now();
+  for (const k of hdfcCanonicalKeys(opts, isTv)) {
+    const hit = hdfcCanonicalCache.get(k);
+    if (hit && hit.canonical && now - hit.ts < HDFC_CANONICAL_TTL_MS) return hit.canonical;
+  }
+  return '';
+}
+
+function setHdfcCanonicalCache(opts = {}, isTv = false, canonical = '') {
+  if (!canonical) return;
+  const entry = { canonical, ts: Date.now() };
+  for (const k of hdfcCanonicalKeys(opts, isTv)) {
+    hdfcCanonicalCache.set(k, entry);
+  }
+  while (hdfcCanonicalCache.size > 80) {
+    const oldest = hdfcCanonicalCache.keys().next().value;
+    if (!oldest) break;
+    hdfcCanonicalCache.delete(oldest);
+  }
+}
+
+async function searchHdfcCanonicalInHost(win, { queries = [], isTv = false, year = 0 } = {}) {
+  if (!win || win.isDestroyed() || !queries.length) return { ok: false, error: 'bad-args' };
+  return win.webContents.executeJavaScript(`(async function(){try{
+    var t=String(document.title||'');
+    if(/just a moment|bir dakika|checking|attention required/i.test(t)||document.getElementById('challenge-running'))return {ok:false,error:'cf-challenge'};
+    var norm=function(s){return String(s||'').toLowerCase().replace(/\\(\\s*(?:19|20)\\d{2}\\s*\\)/g,' ').replace(/ç/g,'c').replace(/ğ/g,'g').replace(/ı/g,'i').replace(/İ/g,'i').replace(/ö/g,'o').replace(/ş/g,'s').replace(/ü/g,'u').replace(/[^a-z0-9]+/g,' ').replace(/\\s+/g,' ').trim();};
+    var stripArt=function(s){return String(s||'').replace(/^(?:the|a|an)\\s+/i,'').trim();};
+    var cleanTail=function(s){return String(s||'').replace(/\\b(?:turkce|dublaj|altyazili|full|hd|izle|film|dizi|1080p|720p)\\b/gi,' ').replace(/\\s+/g,' ').trim();};
+    var dice=function(a,b){var wa=a.split(' ').filter(Boolean),wb=b.split(' ').filter(Boolean);if(!wa.length||!wb.length)return 0;var sa=new Set(wa),h=0;for(var i=0;i<wb.length;i++)if(sa.has(wb[i]))h++;return (2*h)/(wa.length+wb.length);};
+    var queries=${JSON.stringify(queries)};
+    var isTv=${isTv ? 'true' : 'false'};
+    var targetYear=${Number(year) || 0};
+    var imdbQ=queries.find(function(q){return /^tt\\d+$/i.test(q);})||'';
+    var normQs=queries.filter(function(q){return !/^tt\\d+$/i.test(q);}).map(norm).filter(Boolean);
+    var best='',bestSc=-1;
+    for(var si=0;si<queries.length;si++){
+      var q=queries[si];
+      var ac=typeof AbortController!=='undefined'?new AbortController():null;
+      var tm=ac?setTimeout(function(){try{ac.abort();}catch(_){}},7500):null;
+      var sr=await fetch('/search/?q='+encodeURIComponent(q),{headers:{'X-Requested-With':'fetch',Accept:'application/json'},...(ac?{signal:ac.signal}:{})})
+        .then(function(r){return r&&r.ok?r.json():null;}).catch(function(){return null;})
+        .finally(function(){if(tm)clearTimeout(tm);});
+      var cards=(sr&&Array.isArray(sr.results))?sr.results:[];
+      for(var ci=0;ci<cards.length;ci++){
+        var ham=String(cards[ci]||'');
+        var hm=ham.match(/href=["']([^"']+)["']/i);
+        if(!hm)continue;
+        var href=hm[1];
+        var alt=(ham.match(/alt=["']([^"']*)["']/i)||[])[1]||'';
+        var h4=(ham.match(/class=["']title["'][^>]*>([\\s\\S]*?)<\\/h4>/i)||[])[1]||'';
+        var tur=((ham.match(/class=["']type["'][^>]*>([\\s\\S]*?)<\\/span>/i)||[])[1]||'').toLowerCase();
+        var cardIsTv=/dizi/.test(tur)||/\\/dizi\\//.test(href);
+        if(isTv!==cardIsTv)continue;
+        var cy=Number((ham.match(/\\b(19\\d{2}|20\\d{2})\\b/)||[])[1]||0);
+        var imdbHit=imdbQ&&(ham.indexOf(imdbQ)!==-1||(si===0&&queries[0]===imdbQ));
+        var maxYearDiff=isTv?12:1;
+        if(!imdbHit&&targetYear&&cy&&Math.abs(targetYear-cy)>maxYearDiff)continue;
+        var slugPart=href.replace(/^https?:\\/\\/[^/]+/i,'').replace(/\\/+$/,'').split('/').filter(Boolean).pop()||'';
+        slugPart=slugPart.replace(/-(?:izle|hd\\d*)$/i,'').replace(/-/g,' ');
+        var plain=(h4+' - '+alt).replace(/<[^>]+>/g,' ');
+        var segs=plain.split(/\\s[-:|]\\s/).concat([h4.replace(/<[^>]+>/g,''),alt,slugPart]).map(norm).filter(Boolean);
+        var sc=imdbHit?300:0;
+        var titleOk=sc>0;
+        for(var k=0;k<normQs.length;k++){
+          var qv=[normQs[k],stripArt(normQs[k])].filter(Boolean);
+          for(var gi=0;gi<segs.length;gi++){
+            var sv=[segs[gi],stripArt(segs[gi]),cleanTail(segs[gi]),stripArt(cleanTail(segs[gi]))].filter(Boolean);
+            for(var qi=0;qi<qv.length;qi++)for(var vi=0;vi<sv.length;vi++){
+              if(sv[vi]===qv[qi]){sc=Math.max(sc,150+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}
+              else{var dc=dice(sv[vi],qv[qi]);if(dc>=0.78){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}}
+            }
+          }
+        }
+        if(!titleOk)continue;
+        if(/dublaj|dual/i.test(ham))sc+=20;
+        if(sc>bestSc&&sc>=93){bestSc=sc;best=href;}
+      }
+      if(best)break;
+    }
+    if(!best)return {ok:false,error:'not-found'};
+    return {ok:true,canonical:best.indexOf('http')===0?best:(location.origin+(best.charAt(0)==='/'?'':'/')+best)};
+  }catch(err){return {ok:false,error:String(err&&err.message||err)};}})()`, true).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+}
+
+async function presearchHdfcNl(opts = {}) {
+  const isTv = opts.type === 'tv' || opts.type === 'series';
+  const hit = getHdfcCanonicalCache(opts, isTv);
+  if (hit) return { ok: true, canonical: hit, cached: true };
+  if (!hdfcHostWin || hdfcHostWin.isDestroyed() || hdfcActiveCancel) return { ok: false, skipped: true };
+  const curUrl = String(hdfcHostWin.webContents.getURL() || '');
+  if (!/hdfilmcehennemi\.[a-z]{2,6}/i.test(curUrl)) return { ok: false, skipped: true };
+  const queries = [...new Set([opts.imdbId, opts.originalTitle, opts.title].map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 3);
+  if (!queries.length) return { ok: false, error: 'bad-args' };
+  const res = await searchHdfcCanonicalInHost(hdfcHostWin, { queries, isTv, year: Number(opts.year) || 0 });
+  if (res && res.ok && res.canonical) {
+    setHdfcCanonicalCache(opts, isTv, res.canonical);
+  }
+  return res;
+}
+
+async function ensureHdfcWarmHost() {
+  if (hdfcHostWin && !hdfcHostWin.isDestroyed()) {
+    const cur = String(hdfcHostWin.webContents.getURL() || '');
+    if (/hdfilmcehennemi\.[a-z]{2,6}/i.test(cur)) {
+      const alive = await hdfcHostWin.webContents.executeJavaScript(
+        '({ ok: /hdfilmcehennemi\\.[a-z]{2,6}/i.test(location.hostname || "") && !/just a moment|bir dakika|checking|attention required/i.test(document.title || "") && Boolean(document.body && document.body.children.length > 0) })'
+      ).catch(() => ({ ok: false }));
+      if (alive && alive.ok) return hdfcHostWin;
+    }
+  }
+  if (hdfcWarmPromise) return hdfcWarmPromise;
+  hdfcWarmPromise = (async () => {
+    try {
+      if (!hdfcHostWin || hdfcHostWin.isDestroyed()) {
+        hdfcHostWin = new BrowserWindow({
+          show: false,
+          width: 1320,
+          height: 800,
+          webPreferences: {
+            partition: 'persist:cinepulse-sniff',
+            contextIsolation: true,
+            sandbox: true,
+            nodeIntegration: false,
+            javascript: true,
+            autoplayPolicy: 'no-user-gesture-required'
+          }
+        });
+        sniffWins.add(hdfcHostWin);
+        hdfcHostWin.webContents.setAudioMuted(true);
+        hdfcHostWin.webContents.setUserAgent(REAL_UA);
+        hdfcHostWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        hdfcHostWin.on('closed', () => { hdfcHostWin = null; });
+        ensureSniffSessionHooks(hdfcHostWin.webContents.session);
+      }
+      const startOrigin = getLiveHdfcOrigin();
+      const navFirst = await loadHdfcPage(hdfcHostWin, `${startOrigin}/`, 10000).catch(() => ({ ok: false }));
+      const checkWarmReady = async (loops = 10) => {
+        for (let i = 0; i < loops; i++) {
+          if (!hdfcHostWin || hdfcHostWin.isDestroyed()) return { ready: false };
+          const info = await hdfcHostWin.webContents.executeJavaScript(
+            '({ t: document.title || "", origin: location.origin || "", okOrigin: /hdfilmcehennemi\\.[a-z]{2,8}/i.test(location.hostname || ""), cf: Boolean(document.getElementById("challenge-running") || document.querySelector(".cf-browser-verification,#challenge-stage,.cf-turnstile")) })'
+          ).catch(() => ({ t: '', origin: '', okOrigin: false, cf: false }));
+          if (info.okOrigin && info.t && /hdfilmcehennemi/i.test(info.t) && !/just a moment|bir dakika|checking|attention required/i.test(info.t)) {
+            if (info.origin) saveLiveHdfcOrigin(info.origin, 'warm-nav');
+            return { ready: true, origin: info.origin };
+          }
+          await new Promise((r) => setTimeout(r, 550));
+        }
+        return { ready: false };
+      };
+      const firstReady = navFirst && navFirst.ok ? await checkWarmReady(10) : { ready: false };
+      if (firstReady.ready) return hdfcHostWin;
+      // Mevcut domain BTK engelli / olu / degismis ise otomatik yeni canli domaini kesfet ve ac
+      const disc = await discoverLiveHdfcOrigin({ force: true, startOrigin }).catch(() => null);
+      if (disc && disc.ok && disc.origin && disc.origin !== startOrigin && hdfcHostWin && !hdfcHostWin.isDestroyed()) {
+        await loadHdfcPage(hdfcHostWin, `${disc.origin}/`, 10000).catch(() => {});
+        await checkWarmReady(10);
+      }
+      return hdfcHostWin && !hdfcHostWin.isDestroyed() ? hdfcHostWin : null;
+    } finally {
+      hdfcWarmPromise = null;
+    }
+  })();
+  return hdfcWarmPromise;
+}
+
+function loadHdfcPage(win, targetUrl, timeoutMs = 14000) {
+  return new Promise((resolve) => {
+    if (!win || win.isDestroyed()) return resolve({ ok: false, error: 'win-destroyed' });
+    let done = false;
+    const onDomReady = () => finish({ ok: true });
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(tm);
+      try { if (win && !win.isDestroyed()) win.webContents.removeListener('dom-ready', onDomReady); } catch (_) {}
+      resolve(res);
+    };
+    const tm = setTimeout(() => finish({ ok: false, error: 'nav-timeout' }), Math.max(3000, timeoutMs));
+    win.webContents.once('dom-ready', onDomReady);
+    win.loadURL(targetUrl).then(() => finish({ ok: true })).catch((err) => {
+      const msg = String((err && err.message) || err);
+      if (/ERR_ABORTED|-3\b/.test(msg)) finish({ ok: true });
+      else finish({ ok: false, error: msg });
+    });
+  });
+}
+
+async function resolveHdfcNl(opts = {}) {
+  const isTvEarly = opts.type === 'tv' || opts.type === 'series' || (!opts.type && Number(opts.season) > 0 && Number(opts.episode) > 0);
+  const normKeyPart = (v) => String(v || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  // DetailView prewarm (imdbId bos olabilir) ile PlayerModal (imdbId dolu) ayni icerigi
+  // birbirini iptal etmeden (preempt etmeden) paylassin diye baslik/pageUrl tabanli tek anahtar.
+  const keyId = normKeyPart(opts.originalTitle || opts.title || opts.pageUrl || opts.cachedUrl || opts.imdbId);
+  const jobKey = keyId ? `${isTvEarly ? 'tv' : 'movie'}|${keyId}|s${isTvEarly ? (Number(opts.season) || 1) : 0}e${isTvEarly ? (Number(opts.episode) || 1) : 0}` : '';
+  const reqId = String(opts.requestId || `anon-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
+  if (jobKey && hdfcInFlight.has(jobKey)) {
+    const existing = hdfcInFlight.get(jobKey);
+    existing.requestIds.add(reqId);
+    return existing.promise;
+  }
+
+  const mySeq = ++hdfcJobSeq;
+  if (hdfcActiveCancel) {
+    try { hdfcActiveCancel(); } catch (_) {}
+  }
+
+  const requestIds = new Set([reqId]);
+  const runJob = async () => {
+    if (mySeq !== hdfcJobSeq) {
+      return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+    }
+    const timeoutMs = Math.max(4000, Math.min(42000, Number(opts.timeoutMs) || 38000));
+    const maxMatches = Math.max(1, Math.min(4, Number(opts.maxMatches) || 4));
+    const isTv = opts.type === 'tv' || opts.type === 'series' || (!opts.type && Number(opts.season) > 0 && Number(opts.episode) > 0);
+    const s = Math.max(1, Number(opts.season) || 1);
+    const e = Math.max(1, Number(opts.episode) || 1);
+    const year = Number(opts.year) || 0;
+    const pageUrl = rewriteHdfcUrl(String(opts.pageUrl || opts.cachedUrl || '').trim());
+    const cachedRootUrl = rewriteHdfcUrl(String(opts.cachedRootUrl || '').trim());
+    const cachedHdcs = Array.isArray(opts.cachedHdcs)
+      ? opts.cachedHdcs.filter((u) => /^https?:\/\//i.test(String(u || ''))).map((u) => rewriteHdfcUrl(u))
+      : [];
+    const queries = [...new Set([opts.imdbId, opts.originalTitle, opts.title].map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 3);
+    const DECOY_CL_HASH = '52c80cd425813121fbd5307b0a4c60ef4b64a9b3d476e1ea0a4a18e3308fe352';
+    const allowBalestra = /balestra/i.test(`${opts.title || ''} ${opts.originalTitle || ''}`);
+    if (!cachedHdcs.length && !pageUrl && !cachedRootUrl && !queries.length) return { ok: false, error: 'bad-args', streams: [], hdcs: [] };
+
+    const win = await ensureHdfcWarmHost();
+    if (mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+    if (!win || win.isDestroyed()) return { ok: false, error: 'warm-host-failed', streams: [], hdcs: [] };
+    const wcId = win.webContents.id;
+    const ses = win.webContents.session;
+    const t0 = Date.now();
+    const matches = [];
+    const seenKeys = new Set();
+    const seenFamilies = new Set();
+    let graceTimer = null;
+    let rlTimer = null;
+    let rlRetries = 0;
+    let saw429 = false;
+    let rateLimited = false;
+    let deadEmbedCount = 0;
+    const seenDeadUrls = new Set();
+    let resolveDone = null;
+    let cancelled = false;
+    const donePromise = new Promise((r) => { resolveDone = r; });
+
+    let chosenHdcs = [];
+    let finalEpUrl = pageUrl || '';
+    let expectedCount = maxMatches;
+    const finishNow = () => {
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+      if (rlTimer) { clearTimeout(rlTimer); rlTimer = null; }
+      if (resolveDone) { const r = resolveDone; resolveDone = null; r(); }
+    };
+    const cancelThis = () => {
+      cancelled = true;
+      finishNow();
+      try { if (win && !win.isDestroyed()) win.webContents.stop(); } catch (_) {}
+    };
+    hdfcActiveCancel = cancelThis;
+    hdfcActiveEntry = hdfcInFlight.get(jobKey) || { seq: mySeq, requestIds };
+
+    const mountChosenHdcs = (urls) => win.webContents.executeJavaScript(`(function(){
+      document.querySelectorAll('iframe[data-cp-mount]').forEach(function(el){el.remove();});
+      var urls=${JSON.stringify(urls)};
+      urls.forEach(function(u,ci){
+        var mountOne=function(){
+          var ifr=document.createElement('iframe');
+          ifr.setAttribute('data-cp-mount',u);
+          ifr.setAttribute('allow','autoplay; fullscreen; encrypted-media');
+          ifr.style.cssText='position:fixed;top:0;left:'+(ci*340)+'px;width:340px;height:240px;z-index:999999;border:0;background:#000;';
+          ifr.src=u;
+          (document.body||document.documentElement).appendChild(ifr);
+        };
+        if(ci===0)mountOne();else setTimeout(mountOne,ci*650);
+      });
+    })()`, true).catch(() => {});
+
+    const getActiveHdfcOrigin = () => {
+      try {
+        const u = new URL(String(finalEpUrl || (win && !win.isDestroyed() ? win.webContents.getURL() : '') || `${getLiveHdfcOrigin()}/`));
+        if (HDFC_HOST_RE.test(u.hostname)) return `${u.origin}/`;
+      } catch (_) {}
+      return `${getLiveHdfcOrigin()}/`;
+    };
+
+    const armSniffHandler = () => sniffHandlers.set(wcId, {
+      referer: getActiveHdfcOrigin(),
+      extraHeaders: null,
+      reqHeaderMap: new Map(),
+      onRateLimit: () => {
+        saw429 = true;
+        if (cancelled || !resolveDone || matches.length > 0 || !chosenHdcs.length) return;
+        if (rlRetries < 2 && !rlTimer) {
+          rlRetries += 1;
+          const delayMs = rlRetries === 1 ? 4000 : 6500;
+          rlTimer = setTimeout(() => {
+            rlTimer = null;
+            if (!cancelled && resolveDone && matches.length === 0 && win && !win.isDestroyed()) {
+              mountChosenHdcs(chosenHdcs);
+            }
+          }, delayMs);
+        } else if (rlRetries >= 2 && !rlTimer) {
+          rateLimited = true;
+          if (!graceTimer) {
+            graceTimer = setTimeout(() => {
+              if (!matches.length) finishNow();
+            }, 2000);
+          }
+        }
+      },
+      onEmbedDead: (deadUrl) => {
+        const key = String(deadUrl || '').split('?')[0].toLowerCase();
+        if (!key || seenDeadUrls.has(key)) return;
+        seenDeadUrls.add(key);
+        deadEmbedCount += 1;
+        if (cancelled || !resolveDone || matches.length > 0 || rlTimer || !chosenHdcs.length) return;
+        if (deadEmbedCount >= chosenHdcs.length && !graceTimer) {
+          graceTimer = setTimeout(() => {
+            if (!matches.length) finishNow();
+          }, 1500);
+        }
+      },
+      onMatch: async (matchedUrl, reqHeaders, forcedFormat = '') => {
+        if (!resolveDone || matches.length >= expectedCount) return;
+        if (!allowBalestra && /balestra-2024/i.test(String(matchedUrl || ''))) return;
+        let mKey = String(matchedUrl || '').toLowerCase();
+        let famKey = mKey;
+        try {
+          const mu = new URL(matchedUrl);
+          mKey = `${mu.origin}${mu.pathname}`;
+          famKey = /playmix\.uno|closeload/i.test(mu.hostname) ? 'closeload' : /rapidrame/i.test(mu.hostname) ? 'rapidrame' : mu.hostname;
+        } catch (_) {}
+        if (seenKeys.has(mKey)) return;
+        // Ayni URL (mKey) haricinde birden fazla Close/Rapidrame dublaj alternatifine izin ver
+        seenKeys.add(mKey);
+        seenFamilies.add(famKey);
+
+        const headers = {};
+        const blocked = new Set(['host', 'content-length', 'connection', 'accept-encoding', 'sec-fetch-dest', 'sec-fetch-mode', 'sec-fetch-site', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform']);
+        for (const [k, v] of Object.entries(reqHeaders || {})) {
+          if (!k || v == null || v === '' || blocked.has(k.toLowerCase())) continue;
+          headers[k] = String(v);
+        }
+        headers.Referer = String(reqHeaders.Referer || reqHeaders.referer || getActiveHdfcOrigin());
+        headers['User-Agent'] = String(reqHeaders['User-Agent'] || reqHeaders['user-agent'] || REAL_UA);
+        if (reqHeaders.Origin || reqHeaders.origin) headers.Origin = String(reqHeaders.Origin || reqHeaders.origin);
+        let cookie = reqHeaders.Cookie || reqHeaders.cookie || '';
+        if (!cookie && ses?.cookies?.get) {
+          try {
+            const list = await ses.cookies.get({ url: matchedUrl });
+            if (Array.isArray(list) && list.length) cookie = list.map((c) => `${c.name}=${c.value}`).join('; ');
+          } catch (_) {}
+        }
+        if (cookie) headers.Cookie = String(cookie);
+        const matchItem = {
+          streamUrl: matchedUrl,
+          format: forcedFormat || detectSniffFormat(matchedUrl),
+          headers,
+          embedUrl: getActiveHdfcOrigin(),
+        };
+        matches.push(matchItem);
+        try { opts.onStream?.(matchItem, finalEpUrl); } catch (_) {}
+        if (matches.length >= expectedCount) {
+          finishNow();
+        } else if (!graceTimer) {
+          graceTimer = setTimeout(finishNow, 5500);
+        }
+      }
+    });
+
+    try {
+      if (cachedHdcs.length > 0) {
+        chosenHdcs = cachedHdcs.slice(0, maxMatches);
+        armSniffHandler();
+        await mountChosenHdcs(chosenHdcs);
+      } else {
+        // 1) In-page search (use canonical pre-search cache if available)
+        let canonical = rewriteHdfcUrl(pageUrl || cachedRootUrl || getHdfcCanonicalCache(opts, isTv));
+        if (!canonical) {
+          const searchRes = await searchHdfcCanonicalInHost(win, { queries, isTv, year });
+
+          if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+          if (!searchRes || !searchRes.ok || !searchRes.canonical) {
+            return { ok: false, error: searchRes?.error || 'not-found', streams: [], hdcs: [] };
+          }
+          canonical = searchRes.canonical;
+          setHdfcCanonicalCache(opts, isTv, canonical);
+        }
+
+        // 2) Real loadURL navigation (syncs server _hdv/CF session so /video/{id}/ does not return decoy)
+        let epUrl = canonical;
+        const epRegex = new RegExp(`/sezon-0?${s}/bolum-0?${e}(?:-[a-z0-9-]+)?/?$`, 'i');
+
+        if (!isTv || epRegex.test(canonical)) {
+          const nav = await loadHdfcPage(win, epUrl, 14000);
+          if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+          if (!nav.ok) return { ok: false, error: nav.error || 'ep-nav-failed', finalUrl: epUrl, streams: [], hdcs: [] };
+        } else {
+          // Dizi: /dizi/{slug}/ HTML'ini tek sefer cekip gercek -hd1..-hd4 bolum URL'sini al, yoksa /sezon-s/bolum-e/ dene
+          const rootHtml = await win.webContents.executeJavaScript(`(async function(){
+            var ac=typeof AbortController!=='undefined'?new AbortController():null;
+            var tm=ac?setTimeout(function(){try{ac.abort();}catch(_){}},10000):null;
+            return await fetch(${JSON.stringify(canonical)},ac?{signal:ac.signal}:undefined).then(function(r){return r&&r.ok?r.text():'';}).catch(function(){return '';}).finally(function(){if(tm)clearTimeout(tm);});
+          })()`, true).catch(() => '');
+          if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+          let exactEp = '';
+          if (rootHtml) {
+            const exactRe = new RegExp(`href=["']([^"']*\\/sezon-0?${s}\\/bolum-0?${e}(?:-hd\\d+)?\\/?)["']`, 'i');
+            const flexRe = new RegExp(`href=["']([^"']*\\/sezon-0?${s}\\/bolum-0?${e}(?:-[a-z0-9-]+)?\\/?)["']`, 'i');
+            const epM = (rootHtml.match(exactRe) || rootHtml.match(flexRe) || [])[1] || '';
+            if (epM) exactEp = epM.startsWith('http') ? epM : (new URL(canonical).origin + (epM.startsWith('/') ? '' : '/') + epM);
+          }
+          epUrl = exactEp || `${canonical.replace(/\/+$/, '')}/sezon-${s}/bolum-${e}/`;
+          const navExact = await loadHdfcPage(win, epUrl, 14000);
+          if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+          if (!navExact.ok) return { ok: false, error: navExact.error || 'ep-nav-failed', finalUrl: epUrl, streams: [], hdcs: [] };
+        }
+        finalEpUrl = epUrl;
+        await new Promise((r) => setTimeout(r, 350));
+        if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+
+        // 3) Extract clean Dublaj/DUAL buttons directly from live document + parallel /video/{id}/ (without mounting yet)
+        const prep = await win.webContents.executeJavaScript(`(async function(){try{
+          document.querySelectorAll('iframe[data-cp-mount]').forEach(function(el){el.remove();});
+          var t=String(document.title||'');
+          if(/just a moment|bir dakika|checking|attention required/i.test(t)||document.getElementById('challenge-running'))return {ok:false,error:'cf-challenge'};
+          var langBlocks=Array.from(document.querySelectorAll('.video-alternatives'));
+          var dubButtons=[];var allCleanButtons=[];
+          var collectFrom=function(root,target){
+            Array.from(root.querySelectorAll('.alternative-link[data-video]')).forEach(function(b){
+              var vid=String(b.getAttribute('data-video')||'').trim();
+              if(!vid||vid==='961439')return;
+              var cls=String(b.className||'').trim();
+              var extraCls=cls.split(/\\s+/).filter(function(c){return c&&!/^(alternative-link|active|selected|current|focused|loaded|show|btn|button|primary|secondary|default)$/i.test(c);});
+              if(extraCls.some(function(c){return /^[a-z0-9]{5,8}$/i.test(c);}))return;
+              target.push({vid:vid,txt:(b.textContent||'').trim()});
+            });
+          };
+          if(langBlocks.length>0){
+            for(var li=0;li<langBlocks.length;li++){
+              var blk=langBlocks[li];
+              var links=Array.from(blk.querySelectorAll('.language-link'));
+              var hdrs=links.length?links:Array.from(blk.querySelectorAll('.language-tab'));
+              var panes=Array.from(blk.querySelectorAll('.alternative-tab'));
+              if(panes.length>1){
+                for(var pi=0;pi<panes.length;pi++){
+                  var pid=panes[pi].getAttribute('id')||'';
+                  var pairedHdr=pid?blk.querySelector('[data-target="#'+pid+'"],[data-bs-target="#'+pid+'"],[href="#'+pid+'"]'):null;
+                  var hdrEl=pairedHdr||hdrs[pi];
+                  var lt=String((hdrEl&&hdrEl.textContent)||'').toLowerCase();
+                  if(/dublaj|\\bdual\\b/.test(lt)){collectFrom(panes[pi],dubButtons);}
+                }
+              }else{
+                var lt=String((hdrs[0]&&hdrs[0].textContent)||'').toLowerCase();
+                if(/dublaj|\\bdual\\b/.test(lt)){collectFrom(panes[0]||blk,dubButtons);}
+              }
+            }
+          }
+          if(!dubButtons.length){
+            var panes=Array.from(document.querySelectorAll('.tab-pane'));
+            for(var pi=0;pi<panes.length;pi++){
+              var pid=panes[pi].getAttribute('id')||'';
+              var tabEl=pid?document.querySelector('[data-bs-target="#'+pid+'"],[href="#'+pid+'"]'):null;
+              var tt=String((tabEl&&tabEl.textContent)||'').toLowerCase();
+              if(/dublaj|\\bdual\\b/.test(tt))collectFrom(panes[pi],dubButtons);
+            }
+          }
+          if(!dubButtons.length){
+            var hasAltyaziOnlyTab=Array.from(document.querySelectorAll('.language-tab,.language-link,.nav-tabs a,.nav-tabs button')).some(function(el){
+              var lt=String(el.textContent||'').toLowerCase();
+              return /altyaz/.test(lt)&&!/dublaj|\\bdual\\b/.test(lt);
+            });
+            var hasAnyDubTab=Array.from(document.querySelectorAll('.language-tab,.language-link,.nav-tabs a,.nav-tabs button')).some(function(el){
+              return /dublaj|\\bdual\\b/.test(String(el.textContent||'').toLowerCase());
+            });
+            if(hasAltyaziOnlyTab&&!hasAnyDubTab)return {ok:false,error:'no-dublaj'};
+            collectFrom(document,allCleanButtons);
+          }
+          var pool=dubButtons.length?dubButtons:allCleanButtons;
+          var seenVid={};var picks=[];
+          for(var pki=0;pki<pool.length;pki++){
+            if(seenVid[pool[pki].vid])continue;
+            seenVid[pool[pki].vid]=1;picks.push(pool[pki]);
+          }
+          if(!picks.length)return {ok:false,error:'no-video-buttons'};
+
+          var hdcs=[];var seenHdc={};
+          var allowBalestra=${allowBalestra ? 'true' : 'false'};
+          var DECOY_CL=${JSON.stringify(DECOY_CL_HASH)};
+          var activeLang=String((document.querySelector('.language-link.active,.language-tab.active')&&document.querySelector('.language-link.active,.language-tab.active').textContent)||'').toLowerCase();
+          var activeSafe=!activeLang||/dublaj|\\bdual\\b/.test(activeLang);
+          if(activeSafe){
+            Array.from(document.querySelectorAll('iframe[data-src*="/__hdc/"],iframe[src*="/__hdc/"]')).forEach(function(df){
+              var du=String(df.getAttribute('data-src')||df.getAttribute('src')||'').trim();
+              if(!du||seenHdc[du]||(!allowBalestra&&du.indexOf(DECOY_CL)!==-1))return;
+              seenHdc[du]=1;
+              var dfam=/\\/__hdc\\/c\\//i.test(du)?'close':/\\/__hdc\\/r\\//i.test(du)?'rapid':'other';
+              hdcs.push({url:du.indexOf('http')===0?du:(location.origin+(du.charAt(0)==='/'?'':'/')+du),fam:dfam});
+            });
+          }
+          var hasActiveClose=hdcs.some(function(h){return h.fam==='close';});
+          var hasActiveRapid=hdcs.some(function(h){return h.fam==='rapid';});
+          var sortedPicks=picks.slice().sort(function(a,b){
+            var ra=/close/i.test(a.txt)?0:/rapid/i.test(a.txt)?1:2;
+            var rb=/close/i.test(b.txt)?0:/rapid/i.test(b.txt)?1:2;
+            return ra-rb;
+          });
+          var toFetch=sortedPicks.filter(function(pk){
+            if(hasActiveClose&&/close/i.test(pk.txt))return false;
+            if(hasActiveRapid&&/rapid/i.test(pk.txt))return false;
+            return true;
+          }).slice(0,3);
+
+          var fetchVideo=function(pk){
+            var acV=typeof AbortController!=='undefined'?new AbortController():null;
+            var tmV=acV?setTimeout(function(){try{acV.abort();}catch(_){}},14000):null;
+            return fetch('/video/'+encodeURIComponent(pk.vid)+'/',{headers:{'X-Requested-With':'fetch','Content-Type':'application/json',Accept:'*/*'},...(acV?{signal:acV.signal}:{})})
+              .then(function(r){return r&&r.ok?r.json():null;})
+              .then(function(j){
+                var h=String(j&&j.data&&j.data.html||'');
+                var m=h.match(/(?:data-src|src)=["']([^"']+)["']/i);
+                return m?{vid:pk.vid,txt:pk.txt,hdc:m[1]}:null;
+              }).catch(function(){return null;}).finally(function(){if(tmV)clearTimeout(tmV);});
+          };
+          var vResults=await Promise.all(toFetch.map(fetchVideo));
+          for(var ri=0;ri<toFetch.length;ri++){
+            var curV=vResults[ri];
+            var badCur=!curV||!curV.hdc||(!allowBalestra&&curV.hdc.indexOf(DECOY_CL)!==-1);
+            if(badCur){
+              await new Promise(function(r){setTimeout(r,600);});
+              var retried=await fetchVideo(toFetch[ri]);
+              if(retried&&retried.hdc&&(allowBalestra||retried.hdc.indexOf(DECOY_CL)===-1)){
+                vResults[ri]=retried;
+              }
+            }
+          }
+
+          for(var vi=0;vi<vResults.length;vi++){
+            var vr=vResults[vi];
+            if(!vr||!vr.hdc||seenHdc[vr.hdc])continue;
+            if(!allowBalestra&&vr.hdc.indexOf(DECOY_CL)!==-1)continue;
+            seenHdc[vr.hdc]=1;
+            var fam=/\\/__hdc\\/c\\//i.test(vr.hdc)?'close':/\\/__hdc\\/r\\//i.test(vr.hdc)?'rapid':'other';
+            hdcs.push({url:vr.hdc.indexOf('http')===0?vr.hdc:(location.origin+(vr.hdc.charAt(0)==='/'?'':'/')+vr.hdc),fam:fam});
+          }
+          hdcs.sort(function(a,b){var o={close:0,rapid:1,other:2};return (o[a.fam]??2)-(o[b.fam]??2);});
+          var firstFam=[];var restFam=[];var seenF={};
+          for(var fi=0;fi<hdcs.length;fi++){
+            if(!seenF[hdcs[fi].fam]){seenF[hdcs[fi].fam]=1;firstFam.push(hdcs[fi]);}
+            else restFam.push(hdcs[fi]);
+          }
+          var chosen=firstFam.concat(restFam).slice(0,${maxMatches});
+          if(!chosen.length)return {ok:false,error:'no-hdc'};
+          // Eski sayfa oynatici iframe'lerini kaldir ki yalniz chosenHdcs mount edildikten sonra temiz yakalama yapilsin
+          document.querySelectorAll('iframe').forEach(function(el){el.remove();});
+          return {ok:true,hdcs:chosen.map(function(c){return c.url;})};
+        }catch(err){return {ok:false,error:String(err&&err.message||err)};}})()`, true).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+
+        if (cancelled || mySeq !== hdfcJobSeq) return { ok: false, error: 'preempted', streams: [], hdcs: [] };
+        if (!prep || !prep.ok || !Array.isArray(prep.hdcs) || !prep.hdcs.length) {
+          return { ok: false, error: prep?.error || 'prep-failed', finalUrl: finalEpUrl, streams: [], hdcs: [] };
+        }
+        chosenHdcs = prep.hdcs;
+        armSniffHandler();
+        await mountChosenHdcs(chosenHdcs);
+      }
+
+      expectedCount = Math.min(maxMatches, chosenHdcs.length);
+      const remainingMs = Math.max(16000, timeoutMs - (Date.now() - t0));
+      const hardTimer = setTimeout(finishNow, remainingMs);
+      const nudgeTimer = setInterval(() => {
+        if (!win || win.isDestroyed() || !resolveDone) return;
+        const frames = win.webContents.mainFrame?.framesInSubtree || [];
+        for (const fr of frames) {
+          if (!fr || fr === win.webContents.mainFrame || fr.isDestroyed?.()) continue;
+          fr.executeJavaScript(`(function(){try{document.querySelectorAll('video').forEach(function(v){v.muted=true;v.play&&v.play().catch(function(){});});document.querySelectorAll('.vjs-big-play-button,.plyr__control--overlaid,.jw-icon-display,.jw-display-icon-container,.play-btn,.play-button,#play,#playBtn,[aria-label*="Play" i],[aria-label*="Oynat" i]').forEach(function(b){b.click();});}catch(_){}})()`, true).catch(() => {});
+        }
+      }, 320);
+
+      try {
+        await donePromise;
+      } finally {
+        clearTimeout(hardTimer);
+        clearInterval(nudgeTimer);
+      }
+
+      if (cancelled || mySeq !== hdfcJobSeq) {
+        return { ok: false, error: 'preempted', finalUrl: finalEpUrl, streams: [], hdcs: [] };
+      }
+      if (!matches.length) {
+        const errCode = (rateLimited || saw429) ? 'rate-limited-429' : (deadEmbedCount >= chosenHdcs.length && chosenHdcs.length > 0 ? 'embed-dead-404' : 'hdfc-sniff-timeout');
+        return { ok: false, error: errCode, finalUrl: finalEpUrl, streams: [], hdcs: chosenHdcs };
+      }
+      return {
+        ok: true,
+        streamUrl: matches[0].streamUrl,
+        format: matches[0].format,
+        headers: matches[0].headers,
+        finalUrl: finalEpUrl,
+        streams: matches.slice(),
+        hdcs: chosenHdcs,
+      };
+    } finally {
+      if (hdfcActiveCancel === cancelThis) hdfcActiveCancel = null;
+      if (hdfcActiveEntry?.seq === mySeq) hdfcActiveEntry = null;
+      if (jobKey && hdfcInFlight.get(jobKey)?.seq === mySeq) hdfcInFlight.delete(jobKey);
+      sniffHandlers.delete(wcId);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (rlTimer) clearTimeout(rlTimer);
+      if (win && !win.isDestroyed()) {
+        win.webContents.executeJavaScript(`try{document.querySelectorAll('iframe[data-cp-mount]').forEach(function(el){el.remove();});}catch(_){}`).catch(() => {});
+      }
+    }
+  };
+
+  const p = hdfcQueuePromise.then(runJob, runJob);
+  hdfcQueuePromise = p.catch(() => {});
+  if (jobKey) {
+    hdfcInFlight.set(jobKey, { promise: p, seq: mySeq, requestIds });
+    p.finally(() => {
+      if (hdfcInFlight.get(jobKey)?.seq === mySeq) hdfcInFlight.delete(jobKey);
+    });
+  }
+  return p;
 }
 
 ipcMain.handle('cinepulse:sniff-stream', async (_e, url, opts) => {
@@ -1392,6 +3123,66 @@ ipcMain.handle('cinepulse:sniff-stream', async (_e, url, opts) => {
     return await sniffStream(url, opts || {});
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
+ipcMain.handle('cinepulse:resolve-hdfc-domain', async (_e, opts) => {
+  try {
+    return await discoverLiveHdfcOrigin(opts || {});
+  } catch (err) {
+    return { ok: false, origin: getLiveHdfcOrigin(), error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
+ipcMain.handle('cinepulse:resolve-hdfc-nl', async (event, opts) => {
+  try {
+    const cleanOpts = { ...(opts || {}) };
+    const reqId = String(cleanOpts.requestId || '');
+    cleanOpts.onStream = (st, finalUrl) => {
+      try {
+        if (event?.sender && !event.sender.isDestroyed()) {
+          event.sender.send('cinepulse:hdfc-stream', { requestId: reqId, stream: st, finalUrl });
+        }
+      } catch (_) {}
+    };
+    return await resolveHdfcNl(cleanOpts);
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err).slice(0, 200), streams: [] };
+  }
+});
+
+ipcMain.handle('cinepulse:presearch-hdfc-nl', async (_e, opts) => {
+  try {
+    return await presearchHdfcNl(opts || {});
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err).slice(0, 200) };
+  }
+});
+
+ipcMain.handle('cinepulse:cancel-hdfc-nl', async (_e, requestId) => {
+  try {
+    const rid = String(requestId || '');
+    if (!rid) return { ok: false };
+    if (hdfcActiveEntry && hdfcActiveEntry.requestIds) {
+      if (!hdfcActiveEntry.requestIds.has(rid)) return { ok: false };
+      hdfcActiveEntry.requestIds.delete(rid);
+      if (hdfcActiveEntry.requestIds.size === 0 && hdfcActiveCancel) {
+        hdfcActiveCancel();
+        return { ok: true, cancelled: true };
+      }
+      return { ok: true, cancelled: false };
+    }
+    return { ok: false };
+  } catch (_) {
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('cinepulse:search-pages', async (_e, query, opts) => {
+  try {
+    return await searchPages(query, opts || {});
+  } catch (err) {
+    return { ok: false, results: [], error: String((err && err.message) || err).slice(0, 200) };
   }
 });
 
@@ -1761,6 +3552,7 @@ async function checkDesktopUpdate({ manual = false } = {}) {
       } catch (_) { }
       isQuitting = true;
       try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
+      closeChromiumFetchBridge();
       app.quit();
       return { ok: true, state: 'installing' };
     }
@@ -2039,7 +3831,7 @@ ipcMain.handle('cinepulse:restart-sidecar', async () => {
       sidecarProc = null;
     }
   } catch (_) { }
-  startSidecar();
+  await startSidecar();
   const up = await waitForSidecar(15);
   return { ok: up };
 });
@@ -2082,6 +3874,7 @@ function createSplash() {
 
 function createMainWindow() {
   const saved = store ? store.get('window', null) : null;
+  netSession();
   mainWin = new BrowserWindow({
     width: (saved && saved.width) || 1366,
     height: (saved && saved.height) || 850,
@@ -2121,6 +3914,7 @@ function createMainWindow() {
       try { destroyAllGhosts(); } catch (_) { }
       try { if (splashWin && !splashWin.isDestroyed()) splashWin.destroy(); } catch (_) { }
       try { if (sidecarProc) sidecarProc.kill(); } catch (_) { }
+      closeChromiumFetchBridge();
       app.quit();
     }
   });
@@ -2167,6 +3961,15 @@ function createMainWindow() {
 
 app.whenReady().then(async () => {
   app.setAppUserModelId('com.cinepulse.studio');
+  try {
+    app.configureHostResolver({
+      enableBuiltInResolver: true,
+      secureDnsMode: 'secure',
+      secureDnsServers: ['https://dns.google/dns-query', 'https://1.1.1.1/dns-query']
+    });
+  } catch (err) {
+    logSidecar(`configureHostResolver skipped: ${(err && err.message) || err}`);
+  }
   store = createStore(app.getPath('userData'));
   createSplash();
   // Ilk acilis denetimi: eksik varsa geleneksel kurulum sayfasi acilir,
@@ -2179,13 +3982,18 @@ app.whenReady().then(async () => {
       if (decision !== 'ready') skippedSetup = true;
     }
   } catch (_) { }
-  if (!(await sidecarAlive())) startSidecar();
+  try {
+    await startChromiumFetchBridge();
+  } catch (err) {
+    logSidecar(`chromium bridge start error: ${(err && err.message) || err}`);
+  }
+  if (!(await sidecarAlive())) await startSidecar();
   let up = await waitForSidecar();
   if (!up) {
     // Otomatik onarim: zombie temizle + bir kez daha dene, kullaniciya sorma.
     logSidecar('sidecar ilk denemede ayaga kalkmadi, otomatik temizlik deneniyor');
     try { if (sidecarProc) { sidecarProc.kill(); sidecarProc = null; } } catch (_) { }
-    startSidecar();
+    await startSidecar();
     up = await waitForSidecar(20);
   }
   if (!up) {
@@ -2199,6 +4007,25 @@ app.whenReady().then(async () => {
     );
   }
   createMainWindow();
+  setTimeout(() => {
+    ensureHdfcWarmHost().catch(() => {});
+    const goldenHosts = [
+      'https://www.hdfilmizle.live/',
+      'https://www.setfilmizle.ltd/',
+      'https://sezonlukdizi.cc/',
+      'https://www.diziyou.love/',
+      'https://animecix.tv/',
+      'https://cizgimax.online/',
+      'https://belgeselx.com/',
+    ];
+    Promise.allSettled(goldenHosts.map((u) => {
+      const ac = new AbortController();
+      const tm = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 4000);
+      return net.fetch(u, { method: 'HEAD', headers: { 'User-Agent': REAL_UA }, signal: ac.signal })
+        .catch(() => {})
+        .finally(() => clearTimeout(tm));
+    }));
+  }, 1500);
   if (skippedSetup && mainWin && !mainWin.isDestroyed()) {
     dialog.showMessageBox(mainWin, {
       type: 'warning',
@@ -2252,6 +4079,7 @@ app.on('before-quit', () => {
   try {
     if (sidecarProc) sidecarProc.kill();
   } catch (_) { }
+  closeChromiumFetchBridge();
   try {
     if (sidecarLogFd) fs.closeSync(sidecarLogFd);
   } catch (_) { }

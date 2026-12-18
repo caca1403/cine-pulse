@@ -39,6 +39,7 @@ export function kaynaklariIsit(sorgu = {}) {
     imdbId = '',
     title = '',
     originalTitle = '',
+    year = '',
     season = 1,
     episode = 1
   } = sorgu || {};
@@ -57,8 +58,10 @@ export function kaynaklariIsit(sorgu = {}) {
         title,
         originalTitle: originalTitle || '',
         seriesTitle: title,
+        year: year || '',
         season,
-        episode
+        episode,
+        isPrewarm: true
       });
     } catch (hata) {
       console.debug('[ısıtma] tarama başarısız (oynatıcı kendi taramasını yapar) —', String(hata?.message || hata).slice(0, 120));

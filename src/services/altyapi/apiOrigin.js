@@ -83,6 +83,18 @@ export function publicApiUrl(path = '') {
   return apiUrl(path);
 }
 
+/**
+ * Tüm platformların (Android Capacitor, Electron Masaüstü ve Web) aynı merkezi
+ * Worker ucunu (ör. /api/evrensel-cache) kullanması için paylaşımlı API kökü.
+ */
+export function sharedApiUrl(path = '') {
+  if (isNativeCapacitor()) return `${PUBLIC_API_ORIGIN}${path}`;
+  if (typeof window !== 'undefined' && window.CinePulseDesktop?.isDesktop) {
+    return `${PUBLIC_API_ORIGIN}${path}`;
+  }
+  return apiUrl(path);
+}
+
 export function isNativeCapacitor() {
   try {
     if (typeof window === 'undefined') return false;

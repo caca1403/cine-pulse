@@ -17,9 +17,29 @@ contextBridge.exposeInMainWorld('CinePulseDesktop', {
   // Genel ag yakalama cozucusu: gizli pencerede m3u8/mpd/mp4 + basliklari yakalar.
   sniffStream: (url, opts) =>
     ipcRenderer.invoke('cinepulse:sniff-stream', url, opts || {}),
+  // Domain-bagimsiz evrensel arama: gizli pencerede canli sayfa URL'lerini bulur.
+  searchPages: (query, opts) =>
+    ipcRenderer.invoke('cinepulse:search-pages', query, opts || {}),
+  // Birincil hdfilmcehennemi cozucusu: tek sicak oturumda arama + CloseLoad & Rapidrame yakalar.
+  resolveHdfcDomain: (opts) =>
+    ipcRenderer.invoke('cinepulse:resolve-hdfc-domain', opts || {}),
+  resolveHdfcNl: (opts) =>
+    ipcRenderer.invoke('cinepulse:resolve-hdfc-nl', opts || {}),
+  presearchHdfcNl: (opts) =>
+    ipcRenderer.invoke('cinepulse:presearch-hdfc-nl', opts || {}),
+  cancelHdfcNl: (requestId) =>
+    ipcRenderer.invoke('cinepulse:cancel-hdfc-nl', requestId),
+  onHdfcStream: (cb) => {
+    const fn = (_e, data) => { try { cb(data); } catch (_) {} };
+    ipcRenderer.on('cinepulse:hdfc-stream', fn);
+    return () => ipcRenderer.removeListener('cinepulse:hdfc-stream', fn);
+  },
   // Chromium ag yigini ile fetch (Node proxy CF 403 aldiginda).
   netFetch: (url, opts) =>
     ipcRenderer.invoke('cinepulse:net-fetch', url, opts || {}),
+  // Canli eklenti motoru icin dogrudan Node fetch (adblock/CORS/forbidden-header engeli sifir).
+  motorFetch: (url, opts) =>
+    ipcRenderer.invoke('cinepulse:motor-fetch', url, opts || {}),
   // Kalici magaza: eklenti ac/kapa, pencere disi ayarlar (userData'da durur).
   storeGet: (key, fallback = null) =>
     ipcRenderer.invoke('cinepulse:store-get', key, fallback),

@@ -6,6 +6,7 @@
 
 import { isStrictMediaTitleMatch } from '../icerik/mediaMatcher.js';
 import { apiUrl } from '../altyapi/apiOrigin.js';
+import { motorFetch } from './canliEklentiMotoru.js';
 
 const API_BASE = 'https://api.dramaplus.tv';
 const SITE_ORIGIN = 'https://dramaplus.tv';
@@ -14,48 +15,97 @@ const CATALOG_TTL_MS = 10 * 60 * 1000;
 
 let catalogCache = null;
 let catalogCacheAt = 0;
+let catalogInFlight = null;
 
 function normalizeText(str) {
   return String(str || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/İ/g, 'i')
     .toLowerCase()
     .replace(/[ğüşıöç]/g, ch => ({ ğ: 'g', ü: 'u', ş: 's', ı: 'i', ö: 'o', ç: 'c' }[ch] || ch))
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
 
+const MATCH_NOISE = new Set(['turkce', 'dublaj', 'dublajli', 'altyazi', 'altyazili', 'izle', 'full', 'hd', 'bolum']);
+
+function isDramaPlusTitleMatch(candidateTitle, cleanCandidates, normCandidates) {
+  if (!candidateTitle) return false;
+  if (isStrictMediaTitleMatch(candidateTitle, cleanCandidates, 0.72)) return true;
+  const rNorm = normalizeText(candidateTitle);
+  if (normCandidates.includes(rNorm)) return true;
+  const cTokens = rNorm.split(/\s+/).filter(w => w && !MATCH_NOISE.has(w));
+  for (const qNorm of normCandidates) {
+    const qTokens = qNorm.split(/\s+/).filter(w => w && !MATCH_NOISE.has(w));
+    if (cTokens.length >= 2 && cTokens.length === qTokens.length) {
+      if ([...cTokens].sort().join(' ') === [...qTokens].sort().join(' ')) return true;
+    }
+    if (Math.min(cTokens.length, qTokens.length) >= 3) {
+      const qSet = new Set(qTokens);
+      let overlap = 0;
+      for (const tok of new Set(cTokens)) if (qSet.has(tok)) overlap += 1;
+      const dice = (2 * overlap) / (new Set(cTokens).size + qSet.size);
+      if (dice >= 0.85) return true;
+    }
+  }
+  return false;
+}
+
 function cleanTitle(raw) {
   return String(raw || '')
+    .replace(/^\s*(?:\(|\[)?\s*(?:t[üu]rk[çc]e\s*)?(?:dublaj(?:l[ıi])?|altyaz[ıi](?:l[ıi])?|tr\s*dublaj|tr\s*altyaz[ıi])\s*(?:\)|\])?\s*[:\-–—|]*\s*/i, '')
     .replace(/\s*(?:[İI]zle)?\s*[—–\-|]\s*(?:T[üu]rk[çc]e\s*)?(?:Dublajl?[ıi]|Altyaz[ıi]l?[ıi])(?:\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m)?[\s\S]*$/i, '')
     .replace(/\s*[·•|\-–—]\s*\d+\s*B[öo]l[üu]m[\s\S]*$/i, '')
     .trim();
 }
 
 async function fetchJsonSafe(url, timeoutMs = 16000) {
+  const reqHeaders = {
+    Accept: 'application/json',
+    Referer: `${SITE_ORIGIN}/`,
+    Origin: SITE_ORIGIN,
+    'User-Agent': PLAYER_UA,
+  };
   try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': PLAYER_UA },
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) return null;
-    return await res.json().catch(() => null);
-  } catch (_) {
-    return null;
+    const res = await motorFetch(url, { headers: reqHeaders, timeoutMs });
+    if (res && res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data) return data;
+    }
+  } catch (_) {}
+
+  if (typeof window !== 'undefined') {
+    try {
+      const proxied = apiUrl(`/api/proxy?url=${encodeURIComponent(url)}&ref=${encodeURIComponent(`${SITE_ORIGIN}/`)}`);
+      const res = await fetch(proxied, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return await res.json().catch(() => null);
+    } catch (_) {}
   }
+  return null;
 }
 
 async function loadCatalog() {
   if (catalogCache && Date.now() - catalogCacheAt < CATALOG_TTL_MS) {
     return catalogCache;
   }
-  const rows = await fetchJsonSafe(`${API_BASE}/api/catalog`, 18000);
-  if (Array.isArray(rows) && rows.length > 0) {
-    catalogCache = rows;
-    catalogCacheAt = Date.now();
-    return rows;
-  }
-  return catalogCache || [];
+  if (catalogInFlight) return catalogInFlight;
+  catalogInFlight = (async () => {
+    const lite = await fetchJsonSafe(`${API_BASE}/api/catalog?lite=1`, 16000);
+    const rows = Array.isArray(lite) ? lite : (Array.isArray(lite?.items) ? lite.items : null);
+    if (Array.isArray(rows) && rows.length > 0) {
+      catalogCache = rows;
+      catalogCacheAt = Date.now();
+      return rows;
+    }
+    return catalogCache || [];
+  })().finally(() => {
+    catalogInFlight = null;
+  });
+  return catalogInFlight;
 }
 
 function mapCatalogRow(r) {
@@ -137,72 +187,92 @@ export async function fetchDramaPlusDetails(slug) {
   };
 }
 
+async function fetchTextOrHead(url, headers, timeoutMs = 15000) {
+  try {
+    const res = await motorFetch(url, { headers, timeoutMs });
+    if (res && (res.ok || res.status === 206)) return res;
+  } catch (_) {}
+
+  if (typeof window !== 'undefined') {
+    try {
+      const proxied = apiUrl(`/api/proxy?url=${encodeURIComponent(url)}&ref=${encodeURIComponent(`${SITE_ORIGIN}/`)}`);
+      const browserHeaders = headers?.Range ? { Range: headers.Range } : undefined;
+      const res = await fetch(proxied, { headers: browserHeaders, signal: AbortSignal.timeout(timeoutMs) });
+      if (res && (res.ok || res.status === 206)) return res;
+    } catch (_) {}
+  }
+  return null;
+}
+
 async function resolveAndVerifyStream(rawUrl) {
-  rawUrl = String(rawUrl || '').replace(/^resolve:/i, '').trim();
-  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+  rawUrl = String(rawUrl || '').trim();
+  if (!rawUrl) return null;
+
+  let streamOrigin = SITE_ORIGIN;
+  if (/^resolve:/i.test(rawUrl)) {
+    const srcTarget = rawUrl.replace(/^resolve:/i, '').trim();
+    if (!srcTarget) return null;
+    try {
+      if (/^https?:\/\//i.test(srcTarget)) {
+        streamOrigin = new URL(srcTarget).origin;
+      }
+    } catch (_) {}
+    const resolved = await fetchJsonSafe(`${API_BASE}/api/resolve?src=${encodeURIComponent(srcTarget)}`, 14000);
+    if (!resolved?.ok || !resolved?.url || !/^https?:\/\//i.test(resolved.url)) return null;
+    rawUrl = String(resolved.url).trim();
+  }
+
+  if (!/^https?:\/\//i.test(rawUrl)) return null;
   let host = '';
   try { host = new URL(rawUrl).hostname.toLowerCase(); } catch (_) { return null; }
 
   // Known Cloudflare-gated host returning 403 HTML without challenge solve
   if (host === 'cdn.dramatr.com') return null;
 
+  if (host === 'api.dramaplus.tv' || host === 'dramaplus.tv') {
+    streamOrigin = SITE_ORIGIN;
+  }
+
   const reqHeaders = {
     'User-Agent': PLAYER_UA,
-    Referer: `${SITE_ORIGIN}/`,
-    Origin: SITE_ORIGIN
+    Referer: `${streamOrigin}/`,
+    Origin: streamOrigin,
   };
-
-  const isBrowser = typeof window !== 'undefined';
-  const proxyFor = (u) => isBrowser
-    ? apiUrl(`/api/proxy?url=${encodeURIComponent(u)}&ref=${encodeURIComponent(`${SITE_ORIGIN}/`)}`)
-    : u;
 
   // Freedrama wrapper page -> extract direct .mp4/.m3u8 media URL
   if (host.endsWith('freedrama.ai')) {
-    try {
-      const pageRes = await fetch(proxyFor(rawUrl), {
-        headers: isBrowser ? undefined : reqHeaders,
-        signal: AbortSignal.timeout(15000)
-      });
-      if (!pageRes.ok) return null;
-      const html = await pageRes.text();
-      const mediaUrl = html.match(/https?:\/\/[^"'\s\\<>]+(?:\.mp4|\.m3u8)[^"'\s\\<>]*/i)?.[0];
-      if (!mediaUrl) return null;
-      rawUrl = mediaUrl;
-    } catch (_) {
-      return null;
-    }
+    const pageRes = await fetchTextOrHead(rawUrl, reqHeaders, 15000);
+    if (!pageRes) return null;
+    const html = await pageRes.text().catch(() => '');
+    const mediaUrl = html.match(/https?:\/\/[^"'\s\\<>]+(?:\.mp4|\.m3u8)[^"'\s\\<>]*/i)?.[0];
+    if (!mediaUrl) return null;
+    rawUrl = mediaUrl;
   }
 
   const looksM3u8 = /\.m3u8(?:\?|$)|m3u8/i.test(rawUrl) && !/\.mp4(?:\?|$)/i.test(rawUrl);
   try {
     if (looksM3u8) {
-      const res = await fetch(proxyFor(rawUrl), {
-        headers: isBrowser ? undefined : reqHeaders,
-        signal: AbortSignal.timeout(15000)
-      });
-      if (!res.ok) return null;
+      const res = await fetchTextOrHead(rawUrl, reqHeaders, 15000);
+      if (!res || !res.ok) return null;
       const txt = await res.text().catch(() => '');
       if (!/#EXTM3U/.test(txt.slice(0, 128))) return null;
-      return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'm3u8', isHls: true, headers: reqHeaders };
+      return { url: rawUrl, format: 'm3u8', isHls: true, headers: reqHeaders };
     }
-    const res = await fetch(proxyFor(rawUrl), {
-      headers: isBrowser ? { Range: 'bytes=0-1023' } : { ...reqHeaders, Range: 'bytes=0-1023' },
-      signal: AbortSignal.timeout(15000)
-    });
-    if (res.status !== 200 && res.status !== 206) return null;
-    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    const res = await fetchTextOrHead(rawUrl, { ...reqHeaders, Range: 'bytes=0-1023' }, 15000);
+    if (!res || (res.status !== 200 && res.status !== 206)) return null;
+    const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
     if (ct.includes('text/html') || ct.includes('application/json')) return null;
     if (/#EXTM3U/i.test(ct) || ct.includes('mpegurl')) {
-      return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'm3u8', isHls: true, headers: reqHeaders };
+      return { url: rawUrl, format: 'm3u8', isHls: true, headers: reqHeaders };
     }
-    return { url: isBrowser ? rawUrl : (res.url || rawUrl), format: 'mp4', isHls: false, headers: reqHeaders };
+    return { url: rawUrl, format: 'mp4', isHls: false, headers: reqHeaders };
   } catch (_) {
     return null;
   }
 }
 
 export async function fetchDramaPlusEpisodeSources({
+  tmdbId = '',
   titles = [],
   seriesTitle = '',
   title = '',
@@ -211,7 +281,7 @@ export async function fetchDramaPlusEpisodeSources({
   episode = 1,
   isDub = true
 } = {}) {
-  const allTitles = [...new Set([seriesTitle, title, originalTitle, ...(Array.isArray(titles) ? titles : [titles])])]
+  const allTitles = [...new Set([tmdbId, seriesTitle, title, originalTitle, ...(Array.isArray(titles) ? titles : [titles])])]
     .filter(t => typeof t === 'string' && t.trim().length > 1)
     .map(t => t.trim());
   if (allTitles.length === 0) return [];
@@ -230,24 +300,26 @@ export async function fetchDramaPlusEpisodeSources({
   let matchedSeries = null;
   if (targetId) {
     const detail = await fetchJsonSafe(`${API_BASE}/api/series?id=${encodeURIComponent(targetId)}`);
-    if (detail?.series) matchedSeries = detail.series;
+    if (detail?.series) {
+      const detailIsDub = /dublaj/i.test(`${detail.series.lang || ''} ${detail.series.badge || ''} ${detail.series.title || ''}`);
+      if (detailIsDub === Boolean(isDub)) matchedSeries = detail.series;
+    }
   }
 
   if (!matchedSeries) {
     const cleanCandidates = [...new Set(allTitles
-      .filter(t => !/^(?:ddz_|dml_|sz_|dp_|diz_)/.test(t))
+      .filter(t => !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t))
       .map(cleanTitle)
       .filter(t => t.length > 1))];
     if (cleanCandidates.length === 0) return [];
 
     const rows = await loadCatalog();
-    const normCandidates = cleanCandidates.map(normalizeText).filter(Boolean);
+    const normCandidates = cleanCandidates.map(t => normalizeText(t)).filter(Boolean);
     const matching = rows.filter(r => {
       const rTitle = cleanTitle(r.title || '');
-      const rNorm = normalizeText(rTitle);
-      return isStrictMediaTitleMatch(rTitle, cleanCandidates, 0.72) || normCandidates.includes(rNorm);
+      return isDramaPlusTitleMatch(rTitle, cleanCandidates, normCandidates);
     });
-    matchedSeries = matching.find(r => /dublaj/i.test(`${r.lang || ''} ${r.badge || ''}`) === Boolean(isDub)) || matching[0] || null;
+    matchedSeries = matching.find(r => /dublaj/i.test(`${r.lang || ''} ${r.badge || ''} ${r.title || ''}`) === Boolean(isDub)) || null;
     if (matchedSeries && (!Array.isArray(matchedSeries.episodes) || !matchedSeries.episodes.length)) {
       const full = await fetchJsonSafe(`${API_BASE}/api/series?id=${encodeURIComponent(matchedSeries.id)}`);
       if (full?.series) matchedSeries = full.series;
@@ -257,12 +329,19 @@ export async function fetchDramaPlusEpisodeSources({
   if (!matchedSeries || !Array.isArray(matchedSeries.episodes)) return [];
 
   const epObj = matchedSeries.episodes.find(e => Number(e?.num) === episodeNum) || matchedSeries.episodes[episodeNum - 1];
-  if (!epObj?.url) return [];
+  const candidateUrls = [epObj?.url, ...(Array.isArray(epObj?.alt) ? epObj.alt : [])]
+    .filter(u => typeof u === 'string' && u.trim().length > 0);
+  if (!candidateUrls.length) return [];
 
-  const verified = await resolveAndVerifyStream(epObj.url);
+  let verified = null;
+  for (const cand of candidateUrls.slice(0, 3)) {
+    verified = await resolveAndVerifyStream(cand);
+    if (verified) break;
+  }
   if (!verified) return [];
 
-  const sourceIsDub = /dublaj/i.test(`${matchedSeries.lang || ''} ${matchedSeries.badge || ''} ${matchedSeries.title || ''}`) || isDub === true;
+  const sourceIsDub = /dublaj/i.test(`${matchedSeries.lang || ''} ${matchedSeries.badge || ''} ${matchedSeries.title || ''}`);
+  if (sourceIsDub !== Boolean(isDub)) return [];
   const label = sourceIsDub
     ? `🇹🇷 Nova S${seasonNum}E${episodeNum} (TR Dublaj 1080p)`
     : `⚡ Nova S${seasonNum}E${episodeNum} (TR Altyazı 1080p)`;

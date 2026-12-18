@@ -900,9 +900,13 @@ final class NativePlayerView {
         marka.setText(brandSpan);
         marka.setTextSize(30);
         marka.setTypeface(null, android.graphics.Typeface.BOLD);
-        marka.setLetterSpacing(-0.03f);
+        marka.setLetterSpacing(0f);
+        marka.setIncludeFontPadding(true);
+        marka.setPadding((int) (14 * d), 0, (int) (14 * d), 0);
         marka.setGravity(android.view.Gravity.CENTER);
-        orta.addView(marka);
+        orta.addView(marka, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View limeLine = new View(activity);
         limeLine.setBackgroundColor(0xFFDFFF76);
@@ -917,9 +921,13 @@ final class NativePlayerView {
         dilek.setTextColor(0xFFDBE3EE);
         dilek.setTextSize(13);
         dilek.setTypeface(null, android.graphics.Typeface.BOLD);
-        dilek.setLetterSpacing(0.14f);
+        dilek.setLetterSpacing(0.08f);
+        dilek.setIncludeFontPadding(true);
+        dilek.setPadding((int) (12 * d), 0, (int) (12 * d), 0);
         dilek.setGravity(android.view.Gravity.CENTER);
-        orta.addView(dilek);
+        orta.addView(dilek, new android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
 
         if (perdeBaslik != null && !perdeBaslik.isEmpty()) {
             android.widget.TextView ad = new android.widget.TextView(activity);
@@ -946,7 +954,7 @@ final class NativePlayerView {
         orta.addView(bar, barLp);
 
         FrameLayout.LayoutParams ortaLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ortaLp.gravity = android.view.Gravity.CENTER;
         ov.addView(orta, ortaLp);
 
@@ -2753,10 +2761,9 @@ final class NativePlayerView {
                 else if (ipucu.contains("altyaz") || ipucu.contains("sub") || ipucu.contains("orijinal"))
                     ad = "Orijinal dil" + kuyruk;
             } else if (sesYolSayisi <= 1) {
-                // Son güvenlik ağı (kullanıcı 2026-10-28: "her türlü çözmeli"):
-                // metadata da JS de sustuysa tek bilinmeyen ses yolu = ya
-                // altyazıyla gelen özgün dil ya da yerel dublaj.
-                ad = (altyaziYolVarMi ? "Orijinal dil" : "Türkçe (Dublaj)") + kuyruk;
+                // Kanitsiz tek bilinmeyen ses yoluna ASLA sahte "Türkçe (Dublaj)" deme.
+                // Yalnızca açık dublaj ipucu (yukarıdaki blok) varsa Dublaj yazılır.
+                ad = "Orijinal dil" + kuyruk;
             }
         }
         return ad;

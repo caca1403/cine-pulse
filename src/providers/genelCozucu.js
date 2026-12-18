@@ -5,9 +5,16 @@
    platformun ag katmanindan yakalar; kisa sureli onbellekle temiz sonuc doner.
    ========================================================================== */
 
+import {
+  getHdfcLiveOrigin,
+  rewriteHdfcUrl,
+  reportHdfcLiveOrigin,
+  discoverLiveHdfcOrigin,
+} from '../services/kaynak/hdfcDomain.js';
+
 const AD_TRACKER_PATTERN = /(?:^|[./_-])(doubleclick\.net|googlesyndication\.com|google-analytics\.com|googletagmanager\.com|yandex\.ru|histats\.com|popads\.net|popcash\.net|exoclick\.com|juicyads\.com|propellerads\.com|adsterra\.com|trafficjunky\.net|adnxs\.com|taboola\.com|outbrain\.com|wargamings\.net|recaptcha|gstatic\.com\/recaptcha|videosample|preroll|vast)(?:[/?#.]|$)|\/ads?\//i;
 
-const HLS_PLAYLIST_PATTERN = /(?:\.m3u8(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt)(?:[?#].*)?$)/i;
+const HLS_PLAYLIST_PATTERN = /(?:\.m3u8(?:[?#].*)?$|\/(?:master\.txt|txt\/master|playlist\.txt|manifest\.php)(?:[?#].*)?$)/i;
 const MPD_PATTERN = /\.mpd(?:[?#].*)?$/i;
 const MP4_PATTERN = /\.mp4(?:[?#].*)?$/i;
 const M4S_PATTERN = /\.m4s(?:[?#].*)?$/i;
@@ -18,8 +25,10 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const cache = new Map(); // cacheKey -> { expiresAt, value }
 const inflight = new Map(); // cacheKey -> Promise
 const androidPending = new Map(); // requestId -> { resolve, timer }
+const androidSearchPending = new Map();
 let androidSeq = 0;
 let androidHandlerWin = null;
+let androidSearchHandlerWin = null;
 
 function getGlobalWindow(explicitWin) {
   if (explicitWin !== undefined) return explicitWin;
@@ -149,7 +158,13 @@ async function sniffWithElectron(win, url, opts) {
     timeoutMs: opts.timeoutMs,
     referer: opts.referer || '',
     userAgent: opts.userAgent || '',
-    headers: opts.headers || undefined
+    headers: opts.headers || undefined,
+    dublajModu: opts.dublajModu === true,
+    season: opts.season || 0,
+    episode: opts.episode || 0,
+    maxMatches: Math.max(1, Math.min(4, Number(opts.maxMatches) || 1)),
+    searchQueries: Array.isArray(opts.searchQueries) ? opts.searchQueries.slice(0, 3) : undefined,
+    year: Number(opts.year) || 0
   });
   return res || null;
 }
@@ -172,7 +187,21 @@ function sniffWithAndroid(win, url, opts) {
 
     androidPending.set(id, { resolve, timer });
     try {
-      const headersJson = opts.headers && typeof opts.headers === 'object' ? JSON.stringify(opts.headers) : '';
+      const hdrPayload = (opts.headers && typeof opts.headers === 'object') ? { ...opts.headers } : {};
+      if (opts.season && opts.episode) {
+        hdrPayload['X-Cp-Season'] = String(opts.season);
+        hdrPayload['X-Cp-Episode'] = String(opts.episode);
+      }
+      if (opts.dublajModu === true) {
+        hdrPayload['X-Cp-Dublaj'] = '1';
+      }
+      if (Array.isArray(opts.searchQueries) && opts.searchQueries.length) {
+        hdrPayload['X-Cp-Search-Q'] = JSON.stringify(opts.searchQueries.slice(0, 3));
+      }
+      if (opts.year) {
+        hdrPayload['X-Cp-Year'] = String(opts.year);
+      }
+      const headersJson = Object.keys(hdrPayload).length ? JSON.stringify(hdrPayload) : '';
       bridge.sniffStream(
         id,
         String(url),
@@ -237,8 +266,14 @@ async function sniffWithWebFallback(url, opts) {
 function normalizeSniffResult(raw, embedUrl, opts = {}) {
   if (!raw || raw.ok === false) return null;
   const streamUrl = String(raw.streamUrl || raw.url || '').trim();
-  if (!isValidMediaStreamUrl(streamUrl)) return null;
-  const format = raw.format || detectStreamFormat(streamUrl);
+  const explicitFormat = ['m3u8', 'mpd', 'mp4', 'm4s'].includes(String(raw.format || '').toLowerCase())
+    ? String(raw.format).toLowerCase()
+    : '';
+  // Content-Type ile yakalanan (uzantısız / .gif / .txt) akışlar da kabul edilir
+  if (!isValidMediaStreamUrl(streamUrl)) {
+    if (!explicitFormat || !/^https?:\/\//i.test(streamUrl) || isAdOrTrackerUrl(streamUrl)) return null;
+  }
+  const format = explicitFormat || detectStreamFormat(streamUrl);
   if (!format) return null;
 
   const headers = packageStreamHeaders(raw.headers || {}, {
@@ -248,10 +283,35 @@ function normalizeSniffResult(raw, embedUrl, opts = {}) {
     cookie: raw.cookies || raw.cookie || ''
   });
 
+  const normStreams = [];
+  if (Array.isArray(raw.streams) && raw.streams.length > 0) {
+    for (const s of raw.streams) {
+      if (!s || typeof s.streamUrl !== 'string') continue;
+      const su = s.streamUrl.trim();
+      const sFmt = ['m3u8', 'mpd', 'mp4', 'm4s'].includes(String(s.format || '').toLowerCase())
+        ? String(s.format).toLowerCase()
+        : (detectStreamFormat(su) || '');
+      if (!isValidMediaStreamUrl(su) && (!sFmt || !/^https?:\/\//i.test(su) || isAdOrTrackerUrl(su))) continue;
+      normStreams.push({
+        streamUrl: su,
+        format: sFmt || format,
+        headers: packageStreamHeaders(s.headers || raw.headers || {}, {
+          embedUrl: s.embedUrl || raw.embedUrl || embedUrl,
+          referer: opts.referer || '',
+          userAgent: opts.userAgent || '',
+          cookie: s.cookies || s.cookie || raw.cookies || raw.cookie || ''
+        }),
+        ...(s.finalUrl || raw.finalUrl ? { finalUrl: String(s.finalUrl || raw.finalUrl).trim() } : {})
+      });
+    }
+  }
+
   return {
     streamUrl,
     format,
-    headers
+    headers,
+    ...(raw.finalUrl ? { finalUrl: String(raw.finalUrl).trim() } : {}),
+    ...(normStreams.length > 0 ? { streams: normStreams } : {})
   };
 }
 
@@ -278,7 +338,7 @@ export async function genelAkisCoz(url, opts = {}) {
 
   const useCache = opts.cache !== false;
   const cacheTtlMs = Math.max(0, Number(opts.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS));
-  const cacheKey = `${target}::${opts.referer || ''}`;
+  const cacheKey = `${target}::${opts.referer || ''}::${opts.dublajModu ? 1 : 0}::${opts.season || 0}::${opts.episode || 0}::${opts.maxMatches || 1}`;
 
   if (useCache && cacheTtlMs > 0) {
     const cached = cache.get(cacheKey);
@@ -337,3 +397,198 @@ export async function genelAkisCoz(url, opts = {}) {
 }
 
 export const sniffStream = genelAkisCoz;
+
+/**
+ * Birincil hdfilmcehennemi.nl oturum çözücüsü (Electron tek sıcak pencere).
+ * CloseLoad + Rapidrame akışlarını paralel çıkarıp normalize eder.
+ */
+export async function evrenselHdfcOnAra(opts = {}) {
+  const win = getGlobalWindow(opts.win);
+  const desktop = win?.CinePulseDesktop;
+  if (!desktop || typeof desktop.presearchHdfcNl !== 'function') return null;
+  try {
+    const isTv = opts.type === 'tv' || opts.type === 'series';
+    return await desktop.presearchHdfcNl({
+      imdbId: String(opts.imdbId || '').trim(),
+      title: String(opts.title || '').trim(),
+      originalTitle: String(opts.originalTitle || '').trim(),
+      type: isTv ? 'tv' : 'movie',
+      year: Number(opts.year) || 0,
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function evrenselHdfcCoz(opts = {}) {
+  const win = getGlobalWindow(opts.win);
+  const desktop = win?.CinePulseDesktop;
+  const sig = opts.signal || null;
+  if (sig?.aborted) return null;
+
+  // Android yerel WebView yolu (Electron IPC yoksa NativePageResolver.sniffStream + hdfcRecoverJs kullan)
+  if (!desktop || typeof desktop.resolveHdfcNl !== 'function') {
+    if (!win?.CinePulseWebView || typeof win.CinePulseWebView.sniffStream !== 'function') return null;
+    const isTv = opts.type === 'tv' || opts.type === 'series';
+    const sNum = Math.max(1, Number(opts.season) || 1);
+    const eNum = Math.max(1, Number(opts.episode) || 1);
+    const searchQueries = [...new Set([opts.imdbId, opts.originalTitle, opts.title].map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 3);
+    const runAndroidWithOrigin = async (origin, budgetMs) => {
+      const cachedTarget = rewriteHdfcUrl(String(opts.pageUrl || opts.cachedUrl || '').trim(), origin);
+      const targetUrl = cachedTarget || `${origin}/`;
+      const res = await genelAkisCoz(targetUrl, {
+        platform: 'android',
+        referer: `${origin}/`,
+        timeoutMs: Math.max(10000, Math.min(35000, budgetMs)),
+        season: isTv ? sNum : 0,
+        episode: isTv ? eNum : 0,
+        dublajModu: true,
+        searchQueries,
+        year: Number(opts.year) || 0,
+        signal: sig,
+      });
+      if (!res?.streamUrl || sig?.aborted) return null;
+      const finalUrl = res.finalUrl || targetUrl;
+      reportHdfcLiveOrigin(finalUrl, 'android-nav');
+      return { ...res, finalUrl };
+    };
+    try {
+      const initialOrigin = getHdfcLiveOrigin();
+      const totalBudget = Math.max(12000, Math.min(35000, Number(opts.timeoutMs) || 28000));
+      const first = await runAndroidWithOrigin(initialOrigin, Math.min(totalBudget, 18000));
+      if (first) return first;
+      if (sig?.aborted) return null;
+      // Ilk deneme basarisizsa (domain tasinmis/BTK engelli olabilir) yeni canli domaini otomatik bul ve tekrar dene
+      const disc = await discoverLiveHdfcOrigin({ force: true, startOrigin: initialOrigin, win }).catch(() => null);
+      if (disc?.ok && disc.origin && disc.origin !== initialOrigin && !sig?.aborted) {
+        return await runAndroidWithOrigin(disc.origin, Math.max(12000, totalBudget - 10000));
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+  const requestId = `hdfc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const onAbort = () => {
+    try { desktop.cancelHdfcNl?.(requestId)?.catch?.(() => {}); } catch (_) {}
+  };
+  if (sig && typeof sig.addEventListener === 'function') {
+    sig.addEventListener('abort', onAbort, { once: true });
+  }
+  let offStream = null;
+  if (typeof opts.onStream === 'function' && typeof desktop.onHdfcStream === 'function') {
+    offStream = desktop.onHdfcStream((payload) => {
+      if (!payload || (payload.requestId && payload.requestId !== requestId) || sig?.aborted) return;
+      const st = payload.stream;
+      if (!st?.streamUrl) return;
+      const ref = payload.finalUrl || st.embedUrl || `${getHdfcLiveOrigin()}/`;
+      if (payload.finalUrl) reportHdfcLiveOrigin(payload.finalUrl, 'desktop-stream');
+      const norm = normalizeSniffResult(st, ref, { referer: ref });
+      if (norm?.streamUrl) {
+        try { opts.onStream({ ...norm, finalUrl: ref }); } catch (_) {}
+      }
+    });
+  }
+
+  try {
+    const isTv = opts.type === 'tv' || opts.type === 'series';
+    const raw = await desktop.resolveHdfcNl({
+      imdbId: String(opts.imdbId || '').trim(),
+      title: String(opts.title || '').trim(),
+      originalTitle: String(opts.originalTitle || '').trim(),
+      type: isTv ? 'tv' : 'movie',
+      year: Number(opts.year) || 0,
+      season: isTv ? (Number(opts.season) || 1) : 0,
+      episode: isTv ? (Number(opts.episode) || 1) : 0,
+      maxMatches: Math.max(1, Math.min(4, Number(opts.maxMatches) || 4)),
+      timeoutMs: Math.max(4000, Math.min(42000, Number(opts.timeoutMs) || 38000)),
+      pageUrl: rewriteHdfcUrl(String(opts.pageUrl || '').trim()),
+      cachedUrl: rewriteHdfcUrl(String(opts.cachedUrl || '').trim()),
+      cachedRootUrl: rewriteHdfcUrl(String(opts.cachedRootUrl || '').trim()),
+      cachedHdcs: Array.isArray(opts.cachedHdcs) ? opts.cachedHdcs.map((u) => rewriteHdfcUrl(u)) : undefined,
+      requestId,
+    });
+    if (!raw || raw.ok === false || sig?.aborted) return null;
+    const liveRef = raw.finalUrl || `${getHdfcLiveOrigin()}/`;
+    if (raw.finalUrl) reportHdfcLiveOrigin(raw.finalUrl, 'desktop-result');
+    const norm = normalizeSniffResult(raw, liveRef, {
+      referer: liveRef,
+    });
+    if (!norm) return null;
+    if (Array.isArray(raw.hdcs) && raw.hdcs.length) norm.hdcs = raw.hdcs;
+    return norm;
+  } catch (_) {
+    return null;
+  } finally {
+    if (typeof offStream === 'function') {
+      try { offStream(); } catch (_) {}
+    }
+    if (sig && typeof sig.removeEventListener === 'function') {
+      sig.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function ensureAndroidSearchHandler(win) {
+  if (!win || androidSearchHandlerWin === win) return;
+  androidSearchHandlerWin = win;
+  win.__cinepulseSearchPages = (id, rawJson) => {
+    const entry = androidSearchPending.get(id);
+    if (!entry) return;
+    androidSearchPending.delete(id);
+    clearTimeout(entry.timer);
+    let data = null;
+    try {
+      data = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    } catch (_) {
+      data = null;
+    }
+    entry.resolve(data || { ok: false, results: [] });
+  };
+}
+
+/**
+ * Domain-bağımsız sayfa arama köprüsü (Electron BrowserWindow / Android WebView).
+ * Düz web ortamında null/boş dizi döner.
+ */
+export async function evrenselSayfalariAra(query, opts = {}) {
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const win = getGlobalWindow(opts.win);
+  const maxHosts = Math.max(2, Math.min(10, Number(opts.maxHosts) || 7));
+  const timeoutMs = Math.max(4000, Math.min(20000, Number(opts.timeoutMs) || 10000));
+
+  try {
+    if (win?.CinePulseDesktop && typeof win.CinePulseDesktop.searchPages === 'function') {
+      const res = await win.CinePulseDesktop.searchPages(q, { maxHosts, timeoutMs });
+      return Array.isArray(res?.results) ? res.results : [];
+    }
+  } catch (_) {}
+
+  try {
+    const bridge = win?.CinePulseWebView;
+    if (bridge && typeof bridge.searchPages === 'function') {
+      ensureAndroidSearchHandler(win);
+      const id = `search-${++androidSeq}`;
+      const res = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          if (androidSearchPending.has(id)) {
+            androidSearchPending.delete(id);
+            resolve({ ok: false, results: [] });
+          }
+        }, timeoutMs + 1500);
+        androidSearchPending.set(id, { resolve, timer });
+        try {
+          bridge.searchPages(id, q, maxHosts, timeoutMs);
+        } catch (_) {
+          clearTimeout(timer);
+          androidSearchPending.delete(id);
+          resolve({ ok: false, results: [] });
+        }
+      });
+      return Array.isArray(res?.results) ? res.results : [];
+    }
+  } catch (_) {}
+
+  return [];
+}

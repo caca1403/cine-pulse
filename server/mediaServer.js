@@ -410,6 +410,21 @@ async function dayanikliFetch(url, secenek = {}, ayar = {}) {
   throw sonHata;
 }
 
+async function fetchViaChromiumBridge(fetchUrl, method, upstreamHeaders, timeoutMs) {
+  const bridgeUrl = String(process.env.CINEPULSE_CHROMIUM_BRIDGE_URL || '').trim().replace(/\/+$/, '');
+  const token = String(process.env.CINEPULSE_CHROMIUM_BRIDGE_TOKEN || '').trim();
+  if (!bridgeUrl || !token) return null;
+  const target = `${bridgeUrl}/chromium-fetch?url=${encodeURIComponent(fetchUrl)}`;
+  return await fetch(target, {
+    method: method === 'HEAD' ? 'HEAD' : 'GET',
+    headers: {
+      'x-cp-bridge-token': token,
+      'x-cp-upstream-headers': JSON.stringify(upstreamHeaders || {})
+    },
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+}
+
 /** Açılışta TMDB bağlantılarını ısıtır: ilk köprü isteği 15+ sn beklemesin. */
 async function baglantilariIsit() {
   const hedefler = [
@@ -2446,10 +2461,12 @@ const server = http.createServer(async (req, res) => {
       if (!ref && (extraHeaders['Referer'] || extraHeaders['referer'])) {
         ref = extraHeaders['Referer'] || extraHeaders['referer'];
       }
+      const clientUa = String(req.headers['user-agent'] || '').trim();
+      const browserClientUa = /^Mozilla\/5\.0/i.test(clientUa) ? clientUa : '';
       const ua = forcedUa
         || extraHeaders['User-Agent']
         || extraHeaders['user-agent']
-        || (isRecTv ? 'okhttp/4.12.0' : (req.headers['user-agent'] || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'));
+        || (isRecTv ? 'okhttp/4.12.0' : (browserClientUa || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'));
 
       const upstreamHeaders = {
         ...extraHeaders,
@@ -2500,7 +2517,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
 
       const isNumericTxtSegment = /(?:\/\d{3,}|\/seg-\d[^/]*)\.txt(?:[?#]|$)/i.test(decodedTarget);
-      const isPlaylist = decodedTarget.includes('.m3u8') || (decodedTarget.includes('.txt') && !isNumericTxtSegment) || /\/(?:master|index|playlist|hls|list)(?:[/?#]|$)/i.test(decodedTarget);
+      const isPlaylist = decodedTarget.includes('.m3u8') || (decodedTarget.includes('.txt') && !isNumericTxtSegment) || /\/(?:master|index|playlist|hls|list)(?:[/?#]|$)|\/[ml]\.php(?:[?#]|$)|\/api\/v2\/media\//i.test(decodedTarget);
       let upstreamRes = null;
       let text = '';
       let rawBodyBuffer = null;
@@ -2522,26 +2539,61 @@ const server = http.createServer(async (req, res) => {
       }
       if (!isHls) {
         try {
-          const isDirectSegmentUrl = !isPlaylist && /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s|mp4|webm|mkv)(?:[?#]|$)/i.test(fetchUrl);
+          const isDirectSegmentUrl = !isPlaylist && (isNumericTxtSegment || /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s|mp4|webm|mkv)(?:[?#]|$)/i.test(fetchUrl));
           const fetchTimeoutMs = isDirectSegmentUrl ? 25000 : 8000;
-          upstreamRes = await dayanikliFetch(fetchUrl, {
-            method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-            headers: upstreamHeaders,
-            signal: AbortSignal.timeout(fetchTimeoutMs)
-          }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
-          upstreamStatus = upstreamRes.status;
-          contentType = upstreamRes.headers.get('content-type') || '';
-          finalUpstreamUrl = (upstreamRes.url && upstreamRes.url.startsWith('http')) ? upstreamRes.url : fetchUrl;
+          const reqMethod = req.method === 'HEAD' ? 'HEAD' : 'GET';
+          const preferChromiumBridge = Boolean(process.env.CINEPULSE_CHROMIUM_BRIDGE_URL) && (/pichive\.online/i.test(fetchUrl) || /pichive\.online/i.test(ref));
 
-          const ctLower = contentType.toLowerCase();
-          if (isPlaylist || ctLower.includes('mpegurl') || (ctLower.includes('text/plain') && !isDirectSegmentUrl)) {
-            rawBodyBuffer = Buffer.from(await upstreamRes.arrayBuffer());
-            bodyConsumed = true;
-            const prefix = rawBodyBuffer.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
-            if (prefix.startsWith('#EXTM3U')) {
-              text = rawBodyBuffer.toString('utf8');
-              isHls = true;
-              rawBodyBuffer = null;
+          if (preferChromiumBridge) {
+            upstreamRes = await fetchViaChromiumBridge(fetchUrl, reqMethod, upstreamHeaders, fetchTimeoutMs);
+            if (!upstreamRes) {
+              upstreamRes = await dayanikliFetch(fetchUrl, {
+                method: reqMethod,
+                headers: upstreamHeaders,
+                signal: AbortSignal.timeout(fetchTimeoutMs)
+              }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
+            }
+          } else {
+            try {
+              upstreamRes = await dayanikliFetch(fetchUrl, {
+                method: reqMethod,
+                headers: upstreamHeaders,
+                signal: AbortSignal.timeout(fetchTimeoutMs)
+              }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
+            } catch (_) {
+              upstreamRes = null;
+            }
+            if ((!upstreamRes || upstreamRes.status === 403 || upstreamRes.status === 503) && process.env.CINEPULSE_CHROMIUM_BRIDGE_URL) {
+              try {
+                const bridgeRes = await fetchViaChromiumBridge(fetchUrl, reqMethod, upstreamHeaders, fetchTimeoutMs);
+                if (bridgeRes) {
+                  try {
+                    if (upstreamRes?.body && typeof upstreamRes.body.cancel === 'function') {
+                      upstreamRes.body.cancel().catch(() => {});
+                    }
+                  } catch (_) {}
+                  upstreamRes = bridgeRes;
+                }
+              } catch (_) {}
+            }
+          }
+
+          if (upstreamRes) {
+            upstreamStatus = upstreamRes.status;
+            contentType = upstreamRes.headers.get('content-type') || '';
+            const rawFinalUrl = upstreamRes.headers.get('x-cp-final-url') || upstreamRes.url || '';
+            finalUpstreamUrl = /^https?:\/\//i.test(rawFinalUrl) ? rawFinalUrl : fetchUrl;
+
+            const ctLower = contentType.toLowerCase();
+            if (isPlaylist || ctLower.includes('mpegurl') || (ctLower.includes('text/plain') && !isDirectSegmentUrl)) {
+              rawBodyBuffer = Buffer.from(await upstreamRes.arrayBuffer());
+              bodyConsumed = true;
+              const prefix = rawBodyBuffer.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+              if (prefix.startsWith('#EXTM3U')) {
+                text = rawBodyBuffer.toString('utf8');
+                isHls = true;
+                rawBodyBuffer = null;
+              }
             }
           }
         } catch (_) {
@@ -2578,7 +2630,7 @@ const server = http.createServer(async (req, res) => {
           const isDizisolPlaylist = fullLineUrl.includes('dizisol.com') &&
             !fullLineUrl.includes('/ts?') && !fullLineUrl.includes('/ts/');
           const isDramalarCdn = /^https?:\/\/cdn\.dramalar\.com(?:[/:?#]|$)/i.test(fullLineUrl);
-          const needsProxy = forceProxyAll || Boolean(ref) || Boolean(forcedUa) || Boolean(forcedOrigin) || Boolean(rawHeadersParam) || isDizisolPlaylist || isDramalarCdn || /(?:prectv|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|daioncdn|ercdn|fastplay\.mom)/i.test(ref) || /(?:uk-traffic-076|ag2m4|playmix|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|sprintcdn|edgeon|mariuannastluisborg|moveonjoy|daioncdn|ercdn)/i.test(fullLineUrl);
+          const needsProxy = forceProxyAll || Boolean(ref) || Boolean(forcedUa) || Boolean(forcedOrigin) || Boolean(rawHeadersParam) || isDizisolPlaylist || isDramalarCdn || /(?:prectv|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|daioncdn|ercdn|fastplay\.mom|pichive\.online|pichive)/i.test(ref) || /(?:uk-traffic-076|ag2m4|playmix|hdfilmcehennemi|filmmakinesi|closeload|rapidrame|byse|filemoon|sprintcdn|edgeon|mariuannastluisborg|moveonjoy|daioncdn|ercdn|pichive\.online|pichive)/i.test(fullLineUrl);
           if (
             !needsProxy &&
             (
@@ -2614,6 +2666,48 @@ const server = http.createServer(async (req, res) => {
           return `/api/hls_proxy?url=${encodeURIComponent(fullLineUrl)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${uaParam}${headersParam}${gatewayTokenQuery()}`;
         }).join('\n');
 
+        if (/blueflix\.top/i.test(finalUpstreamUrl)) {
+          // blueflix.top master listelerinde 1080p segment start_time (1.483s) audio_tur (1.400s)
+          // ile kaydigi icin tek karede donma yapiyor; 720p (1.400s) one alinir ve bastaki
+          // gereksiz #EXT-X-DISCONTINUITY kaldirilir.
+          const linesOut = rewritten.split('\n');
+          const streamBlocks = [];
+          const otherLines = [];
+          for (let li = 0; li < linesOut.length; li++) {
+            const lt = linesOut[li].trim();
+            if (lt.startsWith('#EXT-X-STREAM-INF') && li + 1 < linesOut.length && !linesOut[li + 1].trim().startsWith('#')) {
+              streamBlocks.push([linesOut[li], linesOut[li + 1]]);
+              li += 1;
+            } else if (lt === '#EXT-X-DISCONTINUITY' && otherLines.filter((x) => x.trim() && !x.trim().startsWith('#')).length === 0) {
+              // ilk segment oncesi bos discontinuity etiketini atla
+            } else {
+              otherLines.push(linesOut[li]);
+            }
+          }
+          if (streamBlocks.length >= 2) {
+            streamBlocks.sort((a, b) => {
+              const a720 = /720/.test(a[0]) ? 0 : 1;
+              const b720 = /720/.test(b[0]) ? 0 : 1;
+              return a720 - b720;
+            });
+            const finalText = [...otherLines, ...streamBlocks.flat()].join('\n');
+            res.writeHead(upstreamStatus || 200, {
+              'Content-Type': 'application/vnd.apple.mpegurl',
+              'Access-Control-Allow-Origin': '*',
+              'Cache-Control': 'no-cache'
+            });
+            res.end(finalText);
+            return;
+          }
+          res.writeHead(upstreamStatus || 200, {
+            'Content-Type': 'application/vnd.apple.mpegurl',
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-cache'
+          });
+          res.end(otherLines.join('\n'));
+          return;
+        }
+
         res.writeHead(upstreamStatus || 200, {
           'Content-Type': 'application/vnd.apple.mpegurl',
           'Access-Control-Allow-Origin': '*',
@@ -2644,7 +2738,7 @@ const server = http.createServer(async (req, res) => {
         if (!res.writableEnded) res.end(req.method === 'HEAD' ? undefined : rawBodyBuffer);
         return;
       }
-      if (upstreamRes && upstreamRes.body && !bodyConsumed) {
+      if (upstreamRes && !bodyConsumed && (upstreamRes.body || req.method === 'HEAD')) {
         const isMkv = contentType.includes('matroska') || decodedTarget.includes('.mkv');
         const ctLow = contentType.toLowerCase();
         const isSpoofedTxtSeg = ctLow.includes('text/plain') && /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s)(?:[?#]|$)/i.test(fetchUrl);
@@ -2664,6 +2758,10 @@ const server = http.createServer(async (req, res) => {
 
         try {
           if (!res.headersSent) res.writeHead(upstreamRes.status, headers);
+          if (req.method === 'HEAD' || !upstreamRes.body) {
+            res.end();
+            return;
+          }
           const stream = Readable.fromWeb(upstreamRes.body);
           stream.on('error', () => { if (!res.writableEnded) res.end(); });
           req.on('close', () => { try { stream.destroy(); } catch (_) {} });

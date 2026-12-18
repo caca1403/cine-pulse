@@ -13,8 +13,13 @@ import java.util.zip.GZIPInputStream;
 import org.json.*;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /** Device-local transport. Playlists, segments and keys share headers and cookies. */
 final class NativeMediaGateway extends NanoHTTPD {
@@ -22,6 +27,187 @@ final class NativeMediaGateway extends NanoHTTPD {
     private final MainActivity activity;
     private final String token = UUID.randomUUID().toString();
     private static final int MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
+    private static final long DOH_TTL_MS = 10L * 60L * 1000L;
+    private static final ConcurrentHashMap<String, String[]> DOH_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Boolean> POISONED_HOST_CACHE = new ConcurrentHashMap<>();
+
+    static boolean isHostPoisoned(String host) {
+        if (host == null || host.isEmpty() || host.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) return false;
+        String key = host.toLowerCase(Locale.ROOT);
+        Boolean cached = POISONED_HOST_CACHE.get(key);
+        if (cached != null) return cached;
+        boolean poisoned = false;
+        try {
+            for (InetAddress address : InetAddress.getAllByName(key)) {
+                if ("195.175.254.2".equals(address.getHostAddress())) {
+                    poisoned = true;
+                    break;
+                }
+            }
+        } catch (UnknownHostException uhe) {
+            poisoned = true;
+        } catch (Exception ignored) {
+            return false;
+        }
+        POISONED_HOST_CACHE.put(key, poisoned);
+        return poisoned;
+    }
+
+    static android.webkit.WebResourceResponse dohInterceptIfPoisoned(android.webkit.WebResourceRequest request) {
+        try {
+            if (request == null || request.getUrl() == null) return null;
+            if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+            String scheme = request.getUrl().getScheme();
+            if (!"https".equalsIgnoreCase(scheme)) return null;
+            String host = request.getUrl().getHost();
+            if (!isHostPoisoned(host)) return null;
+            String dohIp = dohResolveIpv4(host);
+            if (dohIp == null) {
+                android.util.Log.w("CP-DoH", "dohIp=null for " + host);
+                return null;
+            }
+            String target = request.getUrl().toString();
+            URL url = new URL(target);
+            int port = url.getPort() > 0 ? url.getPort() : 443;
+            URL ipUrl = new URL("https", dohIp, port, url.getFile());
+            HttpsURLConnection hc = (HttpsURLConnection) ipUrl.openConnection();
+            hc.setSSLSocketFactory(createSniSocketFactory(host));
+            hc.setHostnameVerifier((h, session) -> HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session));
+            hc.setInstanceFollowRedirects(true);
+            hc.setConnectTimeout(8000);
+            hc.setReadTimeout(15000);
+            hc.setRequestProperty("Host", url.getAuthority());
+            Map<String, String> rh = request.getRequestHeaders();
+            if (rh != null) {
+                for (Map.Entry<String, String> e : rh.entrySet()) {
+                    String k = e.getKey();
+                    if (k == null) continue;
+                    String lk = k.toLowerCase(Locale.ROOT);
+                    if ("host".equals(lk) || "accept-encoding".equals(lk) || "content-length".equals(lk) || "connection".equals(lk)) continue;
+                    if (e.getValue() != null && !e.getValue().isEmpty()) hc.setRequestProperty(k, e.getValue());
+                }
+            }
+            String cookies = CookieManager.getInstance().getCookie(target);
+            if (cookies != null && !cookies.isEmpty()) hc.setRequestProperty("Cookie", cookies);
+            int status = hc.getResponseCode();
+            for (Map.Entry<String, List<String>> e : hc.getHeaderFields().entrySet()) {
+                if (e.getKey() != null && e.getKey().equalsIgnoreCase("Set-Cookie")) {
+                    for (String ck : e.getValue()) CookieManager.getInstance().setCookie(target, ck);
+                }
+            }
+            String rawCt = hc.getContentType();
+            byte[] data;
+            if (status == 204 || status == 304) {
+                data = new byte[0];
+            } else {
+                InputStream stream = (status >= 400) ? hc.getErrorStream() : hc.getInputStream();
+                if (stream == null) stream = new ByteArrayInputStream(new byte[0]);
+                data = readLimited(stream, MAX_PLAYLIST_BYTES);
+            }
+            hc.disconnect();
+            String mime = "text/html";
+            String charset = "utf-8";
+            if (rawCt != null && !rawCt.isEmpty()) {
+                String[] parts = rawCt.split(";");
+                mime = parts[0].trim();
+                for (int i = 1; i < parts.length; i++) {
+                    String pt = parts[i].trim().toLowerCase(Locale.ROOT);
+                    if (pt.startsWith("charset=")) charset = parts[i].trim().substring(8).trim();
+                }
+            }
+            android.util.Log.w("CP-DoH", "OK " + status + " " + host + " -> " + dohIp + " len=" + data.length + " " + request.getUrl().getPath());
+            Map<String, String> respHeaders = new HashMap<>();
+            respHeaders.put("Access-Control-Allow-Origin", "*");
+            return new android.webkit.WebResourceResponse(mime, charset, status, status >= 400 ? "Error" : "OK", respHeaders, new ByteArrayInputStream(data));
+        } catch (Throwable err) {
+            android.util.Log.w("CP-DoH", "ERR " + String.valueOf(err));
+            return null;
+        }
+    }
+
+    private static boolean isPoisonedOrLocalIp(String ip) {
+        if (ip == null || ip.isEmpty()) return true;
+        if (ip.equals("195.175.254.2") || ip.equals("0.0.0.0") || ip.equals("127.0.0.1")) return true;
+        return ip.startsWith("10.") || ip.startsWith("192.168.") || ip.startsWith("127.") || ip.startsWith("169.254.");
+    }
+
+    private static String dohResolveIpv4(String host) {
+        if (host == null || host.isEmpty() || host.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) return null;
+        String key = host.toLowerCase(Locale.ROOT);
+        String[] cached = DOH_CACHE.get(key);
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.length == 2) {
+            try {
+                if (now - Long.parseLong(cached[1]) < DOH_TTL_MS) return cached[0];
+            } catch (Exception ignored) {}
+        }
+        String[] endpoints = new String[] {
+            "https://dns.google/resolve?name=" + key + "&type=A",
+            "https://cloudflare-dns.com/dns-query?name=" + key + "&type=A"
+        };
+        for (String ep : endpoints) {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(ep).openConnection();
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(4000);
+                c.setRequestProperty("Accept", "application/dns-json");
+                if (c.getResponseCode() != 200) continue;
+                try (InputStream in = c.getInputStream()) {
+                    String json = new String(readLimited(in, 65536), StandardCharsets.UTF_8);
+                    JSONArray answers = new JSONObject(json).optJSONArray("Answer");
+                    if (answers == null) continue;
+                    for (int i = 0; i < answers.length(); i++) {
+                        JSONObject a = answers.optJSONObject(i);
+                        if (a != null && a.optInt("type") == 1) {
+                            String ip = a.optString("data", "").trim();
+                            if (!isPoisonedOrLocalIp(ip)) {
+                                DOH_CACHE.put(key, new String[] { ip, String.valueOf(now) });
+                                return ip;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static SSLSocketFactory createSniSocketFactory(final String sniHost) {
+        final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        return new SSLSocketFactory() {
+            @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+            @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
+            private Socket applySni(Socket s) {
+                if (s instanceof SSLSocket) {
+                    SSLSocket ssl = (SSLSocket) s;
+                    SSLParameters params = ssl.getSSLParameters();
+                    if (params == null) params = new SSLParameters();
+                    params.setServerNames(Collections.singletonList(new javax.net.ssl.SNIHostName(sniHost)));
+                    ssl.setSSLParameters(params);
+                }
+                return s;
+            }
+            @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+                return applySni(base.createSocket(s, sniHost, port, autoClose));
+            }
+            @Override public Socket createSocket(String host, int port) throws IOException {
+                return applySni(base.createSocket(host, port));
+            }
+            @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+                return applySni(base.createSocket(host, port, localHost, localPort));
+            }
+            @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+                return applySni(base.createSocket(host, port));
+            }
+            @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+                return applySni(base.createSocket(address, port, localAddress, localPort));
+            }
+        };
+    }
 
     NativeMediaGateway(MainActivity context) throws Exception {
         super("127.0.0.1", 0);
@@ -471,10 +657,32 @@ final class NativeMediaGateway extends NanoHTTPD {
             URL url = new URL(target);
             if (!url.getProtocol().equals("https") && !url.getProtocol().equals("http")) throw new IOException("Unsupported scheme");
             if (url.getUserInfo() != null) throw new IOException("User info not allowed");
-            for (InetAddress address : InetAddress.getAllByName(url.getHost())) {
-                if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()) throw new IOException("Local destination");
+            String origHost = url.getHost();
+            String dohIp = null;
+            boolean needDoh = false;
+            try {
+                for (InetAddress address : InetAddress.getAllByName(origHost)) {
+                    if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()) throw new IOException("Local destination");
+                    if ("195.175.254.2".equals(address.getHostAddress())) needDoh = true;
+                }
+            } catch (UnknownHostException uhe) {
+                needDoh = true;
             }
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            if (needDoh && "https".equals(url.getProtocol())) {
+                dohIp = dohResolveIpv4(origHost);
+            }
+            HttpURLConnection conn;
+            if (dohIp != null) {
+                int port = url.getPort() > 0 ? url.getPort() : 443;
+                URL ipUrl = new URL("https", dohIp, port, url.getFile());
+                HttpsURLConnection hc = (HttpsURLConnection) ipUrl.openConnection();
+                hc.setSSLSocketFactory(createSniSocketFactory(origHost));
+                hc.setHostnameVerifier((h, session) -> HttpsURLConnection.getDefaultHostnameVerifier().verify(origHost, session));
+                hc.setRequestProperty("Host", url.getAuthority());
+                conn = hc;
+            } else {
+                conn = (HttpURLConnection) url.openConnection();
+            }
             conn.setInstanceFollowRedirects(false); conn.setConnectTimeout(8000); conn.setReadTimeout(20000); conn.setRequestMethod(method);
             for (Map.Entry<String, String> e : headers.entrySet()) conn.setRequestProperty(e.getKey(), e.getValue());
             String cookies = CookieManager.getInstance().getCookie(target);

@@ -14,6 +14,8 @@ import { renderSeasonSelector } from '../components/player/SeasonSelector.js';
 import { renderMediaCard, attachMediaCardEvents, isAnimeItem } from '../components/ui/MediaCard.js';
 import { openPlayerModal } from '../components/player/openPlayer.js';
 import { kaynaklariIsit } from '../services/kaynak/kaynakOnIsitma.js';
+import { diziMotoruTara, filmMotoruTara } from '../services/kaynak/canliEklentiMotoru.js';
+import '../styles/player-cinema.css';
 import { openCastExplorerModal } from '../components/modals/CastExplorerModal.js';
 import { showToast } from '../components/ui/Toast.js';
 import { getNextEpisodeInfo } from '../services/icerik/tvmazeService.js';
@@ -767,16 +769,83 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
          kullanıcı özeti/oyuncuları okurken biter. Oynatıcı açıldığında taze
          önbellek anında ilk kareyi açar (bkz. kaynakOnIsitma.js). Isıtma
          hatası yüzeye çıkmaz — oynatıcı her durumda kendi taramasını yapar. */
+      const releaseYear = year || String(media.release_date || media.first_air_date || '').slice(0, 4) || '';
+      const mediaImdbId = String(media.imdb_id || media.external_ids?.imdb_id || '').trim();
       try {
         const isitTur = effectiveType === 'movie' ? 'movie' : (isAnime ? 'anime' : effectiveType);
+        const hedefSezon = isitTur === 'movie' ? 1 : (lastWatchedEp?.season || 1);
+        const hedefBolum = isitTur === 'movie' ? 1 : (lastWatchedEp?.episode || 1);
         kaynaklariIsit({
           type: isitTur,
           tmdbId: id,
+          imdbId: mediaImdbId,
           title,
           originalTitle,
-          season: isitTur === 'movie' ? 1 : (lastWatchedEp?.season || 1),
-          episode: isitTur === 'movie' ? 1 : (lastWatchedEp?.episode || 1)
+          year: releaseYear,
+          season: hedefSezon,
+          episode: hedefBolum
         });
+
+        // Detay sayfasında canlı "Yayın Kaynakları" şeridi (hazır olanlar tıklanabilir pill olarak dizilir)
+        const actionAnchor = container.querySelector('.detail-actions, .hero-actions, #btn-play-movie')?.closest('.detail-actions, .hero-actions')
+          || container.querySelector('#btn-play-movie')?.parentElement;
+        if (actionAnchor && !container.querySelector('#detail-live-sources')) {
+          const box = document.createElement('div');
+          box.id = 'detail-live-sources';
+          box.className = 'detail-live-sources';
+          box.innerHTML = `
+            <div class="detail-live-sources-head">
+              <span>Yayın Kaynakları ${isitTur === 'movie' ? '' : `· S${hedefSezon} B${hedefBolum}`}</span>
+              <span class="detail-live-sources-status" data-role="st">Taranıyor…</span>
+            </div>
+            <div class="detail-live-sources-list" data-role="list"></div>
+          `;
+          actionAnchor.insertAdjacentElement('afterend', box);
+          const stEl = box.querySelector('[data-role="st"]');
+          const listEl = box.querySelector('[data-role="list"]');
+          const addedKeys = new Set();
+          const motorFn = isitTur === 'movie' ? filmMotoruTara : diziMotoruTara;
+          const escTxt = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+          motorFn({
+            tmdbId: id,
+            imdbId: mediaImdbId,
+            title,
+            originalTitle,
+            year: releaseYear,
+            season: hedefSezon,
+            episode: hedefBolum,
+            timeoutMs: 18000,
+            onStream: (s) => {
+              if (!s || !document.body.contains(box)) return;
+              const k = `${s.provider}|${s.dilDurumu}|${s.quality}`;
+              if (addedKeys.has(k)) return;
+              addedKeys.add(k);
+              const isDub = Boolean(s.isDub || s.trSes || s.isDual);
+              const langTxt = s.isDual ? 'Çift Ses' : isDub ? 'Türkçe Dublaj' : 'Altyazı';
+              const pill = document.createElement('button');
+              pill.type = 'button';
+              pill.className = `detail-source-pill ${isDub ? 'is-dub' : ''}`;
+              pill.innerHTML = `
+                <span class="detail-source-pill-dot"></span>
+                <span>${escTxt(s.provider || 'Pulse')} · ${escTxt(s.quality || '1080p')}</span>
+                <span class="detail-source-pill-lang">${langTxt}</span>
+              `;
+              pill.onclick = () => {
+                const playTrigger = container.querySelector('#btn-play-movie, #btn-continue-series, .btn-play-episode');
+                if (playTrigger) playTrigger.click();
+              };
+              listEl.appendChild(pill);
+              stEl.textContent = `${addedKeys.size} kaynak hazır · tıklayınca anında açılır`;
+            }
+          }).then((all) => {
+            if (!document.body.contains(box)) return;
+            if (!addedKeys.size && !(all && all.length)) {
+              stEl.textContent = 'Pulse Prime oynatıcıda hazır';
+            } else {
+              stEl.textContent = `${addedKeys.size} kaynak hazır · Pulse Prime paralel bağlı`;
+            }
+          }).catch(() => {});
+        }
       } catch (_) { /* ısıtma opsiyonel: akışı asla engellemez */ }
 
       const playMovieBtn = container.querySelector('#btn-play-movie');
@@ -794,9 +863,11 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
               isAnime,
               isSeries: false,
               tmdbId: id,
+              imdbId: mediaImdbId,
               title: title,
               seriesTitle: title,
               originalTitle: originalTitle,
+              year: releaseYear,
               posterPath: media.poster_path,
               backdropPath: media.backdrop_path,
               duration: movieDurationSec,

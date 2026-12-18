@@ -14,13 +14,16 @@ import { fetchDramaDizilerimEpisodeSources } from './dramaDizilerimScraper.js';
 import { fetchDramalarEpisodeSources } from './dramalarScraper.js';
 import { fetchDramaPlusEpisodeSources } from './dramaplusScraper.js';
 import { fetchDramaIzleseneEpisodeSources } from './dramaIzleseneScraper.js';
+import { fetchShortizleEpisodeSources } from './shortizleScraper.js';
 import { dogrulanmislariAyir } from './kaynakDogrulayici.js';
-import { torrentKaynaklariBul } from './torrentKaynak.js';
+import { evrenselDublajTara } from './evrenselDublaj.js';
+import { diziMotoruTara, filmMotoruTara } from './canliEklentiMotoru.js';
 import { kaynakTara, gercekKaynakEtiketi, oynatmaAdresi } from '../../providers/vekil.js';
 import { kapiAnahtari, sicildeMi, oluKaydet } from './kaynakKapisi.js';
 import { anahtarOlustur, kimlikOlustur, onbellekYaz } from './kaynakOnbellek.js';
 import { isNativeAndroidApp } from '../platform/platformBridge.js';
 import { apiUrl } from '../altyapi/apiOrigin.js';
+import { tmdbKimlikGetir } from '../icerik/tmdbApi.js';
 
 /** Çift dilli (Türkçe seslendirme + altyazı taşıyan) yayınları karşı dil
  *  listesinin girdisine çevirir. Yayınlayıcı katman tek yönlü çağırır. */
@@ -149,9 +152,10 @@ export function sesTipiBul(srv, category = '') {
   const id = String(srv.id || '');
   if (id.endsWith('_xd')) return 'dublaj';    // bilinçli dublaj kopyası
   if (id.endsWith('_xs')) return 'altyazi';   // bilinçli altyazı kopyası
-  if (srv.trSes || srv.isDual) return 'dublaj';   // gerçek Türkçe ses izi
+  if (srv.trSes || srv.isDual || srv.isDub || srv.dublaj || srv.dilDurumu === 'dublaj' || srv.dilDurumu === 'cift') return 'dublaj';
+  if (id.startsWith('sp_evrensel_')) return 'dublaj';
   if (srv.trAltyazi) return 'altyazi';            // gerçek Türkçe altyazı izi
-  if (yerliKaynakMi(srv)) return category === 'dubbed' ? 'dublaj' : 'altyazi';
+  if (yerliKaynakMi(srv) || id.startsWith('motor_')) return category === 'dubbed' ? 'dublaj' : 'altyazi';
   return 'ozgun';                                  // Türkçe iz yok → Özgün Dil
 }
 
@@ -349,7 +353,30 @@ function siralamaSkoru(s) {
   const hay = `${s.displayName || s.name || ''} ${s.streamUrl || s.url || ''}`.toLowerCase();
   const kalite = /\b(?:4k|2160p)\b/.test(hay) ? 0 : /\b1080p\b/.test(hay) ? 1 : /\b720p\b/.test(hay) ? 2 : /\b480p\b/.test(hay) ? 3 : 1;
   const dogrudan = /\.(m3u8|mp4|mkv|webm|m4s|mpd)(\?|#|$)/i.test(hay) || hay.includes('/api/hls_proxy') ? 0 : 5;
-  return kalite + dogrudan;
+  const trDubBoost = s?.oncedenDogrulandi && (s.dublaj || s.isDub || s.ciftDil || s.trSes) ? -0.5 : 0;
+  return kalite + dogrudan + trDubBoost;
+}
+
+function icAkisAnahtari(item) {
+  let u = String(item?.hamAdres || item?.rawUrl || item?.streamUrl || item?.url || '');
+  for (let i = 0; i < 3; i += 1) {
+    const m = u.match(/[?&]url=([^&]+)/i);
+    if (!m) break;
+    try { u = decodeURIComponent(m[1]); } catch (_) { break; }
+  }
+  try {
+    const parsed = new URL(u);
+    const path = parsed.pathname;
+    const isGenericLeaf = /^\/(?:master|index|playlist|play)\.(?:m3u8|mpd|mp4|txt)$/i.test(path)
+      || /\.(?:php|aspx?)$/i.test(path)
+      || /\/(?:stream|play|manifest|video|watch|media)\b/i.test(path);
+    if (isGenericLeaf && parsed.search) {
+      return `${parsed.host.toLowerCase()}${path}${parsed.search}`;
+    }
+    return `${parsed.host.toLowerCase()}${path}`;
+  } catch (_) {
+    return u.toLowerCase();
+  }
 }
 
 const DOGRUDAN_AKIS_RE = /\.(m3u8|mp4|mkv|webm|m4s|mpd)([?&#]|$)/i;
@@ -457,6 +484,7 @@ export async function getStreamingServersProgressive({
   year = null,
   season = 1,
   episode = 1,
+  isPrewarm = false,
   signal = null,
   onUpdate = () => { }
 }) {
@@ -497,8 +525,10 @@ export async function getStreamingServersProgressive({
 
   // Aynı içerik için tarama zaten uçuşta (ör. detay sayfası ön-ısıtması):
   // ikinci kopya başlatmak yerine mevcut taramaya abone ol.
+  // KRİTİK: Detay sayfası prewarm (isPrewarm: true) hdfilmcehennemi.nl (resolveHdfcNl)
+  // taramasını atladığı için gerçek Oynat (!isPrewarm) çağrısı prewarm'a yapışmamalıdır.
   const ucus = ucustakiTaramalar.get(cacheKey);
-  if (ucus && !signal?.aborted) {
+  if (ucus && !signal?.aborted && (isPrewarm || !ucus.isPrewarm)) {
     if (ucus.sonPayload) {
       try { onUpdate({ ...ucus.sonPayload, isComplete: false }); } catch (_) { }
     }
@@ -521,7 +551,7 @@ export async function getStreamingServersProgressive({
     }
   };
   onUpdate = yayinla;
-  const _ucusKayit = { dinleyiciler, sonPayload: null, promesa: null };
+  const _ucusKayit = { dinleyiciler, sonPayload: null, promesa: null, isPrewarm: Boolean(isPrewarm) };
   const _calistir = async () => {
 
     const onbellek = streamServersCache.get(cacheKey);
@@ -538,8 +568,35 @@ export async function getStreamingServersProgressive({
       try { sessionStorage.removeItem(`cp_streams_${CACHE_VERSION}_${cacheKey}`); } catch (h) { console.debug('[kaynak] önbellek silinemedi (gizli mod/kota?) —', String(h?.message || h).slice(0, 80)); }
     }
 
+    // Devam Et / Ana Sayfa kartından açıldığında imdbId ve orijinal İngilizce ad eksik olabiliyor;
+    // HDFC ve diğer kaynaklar "Sihirbazlar" yerine "The Magicians" + "tt4254242" ile %100 eşleşsin.
+    let resolvedImdbId = String(imdbId || '').trim();
+    let resolvedOriginalTitle = String(originalTitle || '').trim();
+    let resolvedYear = year;
+    const temizTmdb = String(tmdbId || '').replace(KISA_DIZI_ONEK_RE, '').trim();
+    const kimlikEksik = !kisaDizi && /^\d+$/.test(temizTmdb) && (
+      !resolvedImdbId ||
+      !resolvedOriginalTitle ||
+      resolvedOriginalTitle.toLowerCase() === targetTitle.toLowerCase()
+    );
+    if (kimlikEksik) {
+      try {
+        const kimlik = await Promise.race([
+          tmdbKimlikGetir(normType, temizTmdb),
+          new Promise((r) => setTimeout(() => r(null), 2600)),
+        ]);
+        if (kimlik) {
+          if (!resolvedImdbId && kimlik.imdbId) resolvedImdbId = kimlik.imdbId;
+          if (kimlik.originalTitle && (!resolvedOriginalTitle || resolvedOriginalTitle.toLowerCase() === targetTitle.toLowerCase())) {
+            resolvedOriginalTitle = kimlik.originalTitle;
+          }
+          if (!resolvedYear && kimlik.year) resolvedYear = kimlik.year;
+        }
+      } catch (_) {}
+    }
+
     const slug = tmdbId ? String(tmdbId).replace(KISA_DIZI_ONEK_RE, '') : '';
-    const candidateTitles = [...new Set([targetTitle, cleanTitle(targetTitle), originalTitle, cleanTitle(originalTitle), slug, tmdbId].filter(Boolean))];
+    const candidateTitles = [...new Set([targetTitle, cleanTitle(targetTitle), resolvedOriginalTitle, cleanTitle(resolvedOriginalTitle), slug, tmdbId].filter(Boolean))];
 
     let currentDubbed = [];
     let currentSubtitled = [];
@@ -781,11 +838,28 @@ export async function getStreamingServersProgressive({
           item.dogrulanamadi = true;
         }
         const key = `${(item.id || '').split('_').slice(0, 2).join('_')}||${(item.streamUrl || '').toLowerCase()}`;
-        if (seenUrls[category].has(key)) continue;
+        const akisKey = icAkisAnahtari(item);
+        if (seenUrls[category].has(key) || (akisKey && seenHost[category].has(akisKey))) continue;
         seenUrls[category].add(key);
+        if (akisKey) seenHost[category].add(akisKey);
         // Doğrudan akışlar (m3u8/mp4/mkv/webm/m4s/mpd) ve önceden doğrulanmış akışlar
         // doğrulamaKuyrugu'nu beklemeden ANINDA listeye girip yayinlaKismi() ile verilir.
         if (item.oncedenDogrulandi === true || item.requiresVerification === true || dogrudanAkisMi(item)) {
+          if (!item.koprulendi && item.headers && typeof item.headers === 'object' && Object.keys(item.headers).length > 0) {
+            const ham = String(item.url || item.streamUrl || '').trim();
+            if (/^https?:\/\//i.test(ham) && !ham.startsWith('/api/') && !/\/api\/hls_proxy|127\.0\.0\.1|localhost/i.test(ham)) {
+              try {
+                const sar = oynatmaAdresi(ham, item.headers);
+                if (sar && sar !== ham) {
+                  item.rawStreamUrl = item.rawStreamUrl || ham;
+                  item.hamAdres = item.hamAdres || ham;
+                  item.url = sar;
+                  item.streamUrl = sar;
+                  item.koprulendi = true;
+                }
+              } catch (_) {}
+            }
+          }
           oncedenDogrulanmis.push(item);
         } else {
           added.push(item);
@@ -820,21 +894,18 @@ export async function getStreamingServersProgressive({
     };
 
     // ── kahraman sağlayıcı katmanı (film / dizi) ──────────────────────
-    // Kısa dizi hattı DEĞİLDİRSE tüm kayıtlar (kahraman koduyla) taranır.
-    // Yalnız doğrudan m3u8/mp4 listelenir; gömülü oynatıcı ve ölü yayın elenir.
-    //
-    // KISA DİZİ GARANTİSİ: tarama 75 sn'ye kadar sürebilir. Dora/Rhea hatları
-    // bu taramanın ARKASINDA bekletilemezdi — kahraman taraması başlatılır ama
-    // AŞAĞIDaki Promise.allSettled'a katılır, yani kısa diziyle AYNI ANDA koşar.
+    // Eski site kazıyıcı çekirdekleri kaldırıldığı için `KAYIT` boştur ve
+    // `kaynakTara` anında boş döner; yalnızca `evrenselDublajTara`
+    // (`hdfilmcehennemi.nl`) ve `kisaDizi` kaynakları aktiftir.
     let kahramanTaramasi = null;
     if (!kisaDizi && kahramanKatmaniAcikMi()) {
       kahramanTaramasi = kaynakTara({
         tur: String(type).toLowerCase(),
         tmdbId: String(tmdbId || '').replace(KISA_DIZI_ONEK_RE, ''),
-        imdbId: String(imdbId || '').trim(),
+        imdbId: resolvedImdbId,
         title: targetTitle,
-        originalTitle: String(originalTitle || '').trim(),
-        year,
+        originalTitle: resolvedOriginalTitle,
+        year: resolvedYear,
         season,
         episode,
         signal,
@@ -899,30 +970,81 @@ export async function getStreamingServersProgressive({
 
     await Promise.allSettled([
       kahramanTaramasi,
-      // Torrent yedek kaynakları (YTS / EZTV / apibay) — paralel, 6 sn timeout, subtitled havuzuna
-      !kisaDizi && imdbId && torrentKaynaklariBul({ type, imdbId, title: targetTitle, season, episode, signal })
-        .then(res => addStreams(res, 'subtitled')).catch(() => []),
+      // Evrensel Türkçe Dublaj katmanı (yalnız hdfilmcehennemi — her zaman önbelleksiz, canlı ve özel)
+      !kisaDizi && evrenselDublajTara({
+        tmdbId,
+        imdbId: resolvedImdbId,
+        type,
+        title: targetTitle,
+        originalTitle: resolvedOriginalTitle || targetTitle,
+        year: resolvedYear,
+        season,
+        episode,
+        isPrewarm,
+        signal,
+        onlyHdfcNl: true,
+        deps: { deadlineMs: 42000 },
+        onFound: (streams) => addStreams(streams, 'dubbed'),
+      }).catch(() => []),
+      // Birleşik Canlı Eklenti Motoru: Dizi Motoru (6 site) / Film Motoru (5 site)
+      // Prewarm'da da çalışır → DetailView açıldığında akışlar RAM'e ısınır, OYNAT tıklanınca <300ms!
+      !kisaDizi && (type === 'tv' ? diziMotoruTara : filmMotoruTara)({
+        tmdbId,
+        imdbId: resolvedImdbId,
+        title: targetTitle,
+        originalTitle: resolvedOriginalTitle || targetTitle,
+        year: resolvedYear,
+        season,
+        episode,
+        signal,
+        timeoutMs: isPrewarm ? 16000 : 24000,
+        onStream: (st) => {
+          if (!st) return;
+          const rawUrl = st.rawStreamUrl || st.streamUrl || st.url || '';
+          const wrapped = (rawUrl && st.headers && Object.keys(st.headers).length)
+            ? oynatmaAdresi(rawUrl, st.headers)
+            : rawUrl;
+          const ready = {
+            ...st,
+            streamUrl: wrapped || rawUrl,
+            url: wrapped || rawUrl,
+            rawStreamUrl: rawUrl,
+            oncedenDogrulandi: true,
+          };
+          if (ready.dilDurumu === 'cift') {
+            addStreams([ready], 'dubbed');
+            addStreams([ready], 'subtitled');
+          } else {
+            addStreams([ready], ready.isDub ? 'dubbed' : 'subtitled');
+          }
+        },
+      }).catch((h) => { hataKaydet(type === 'tv' ? 'dizi-motoru' : 'film-motoru', agHataKodu(h)); return []; }),
       // Dora — kesintisiz CDN 1080p HLS
       // (.catch(()=>[]) dönüş değeri AYNI; hata artık saglayiciHatasi'nda kodlanır — D-2)
-      kisaDizi && fetchDramalarEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+      kisaDizi && fetchDramalarEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
         .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('dora-sesli', agHataKodu(h)); return []; }),
-      kisaDizi && fetchDramalarEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+      kisaDizi && fetchDramalarEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
         .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('dora-altyazi', agHataKodu(h)); return []; }),
       // Rhea — NetShort / FlexTV / DramaBox hatları
-      kisaDizi && fetchDramaDizilerimEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+      kisaDizi && fetchDramaDizilerimEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
         .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('rhea-sesli', agHataKodu(h)); return []; }),
-      kisaDizi && fetchDramaDizilerimEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+      kisaDizi && fetchDramaDizilerimEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
         .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('rhea-altyazi', agHataKodu(h)); return []; }),
       // Nova — DramaPlus kısa dizi hattı
-      kisaDizi && fetchDramaPlusEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+      kisaDizi && fetchDramaPlusEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
         .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('nova-sesli', agHataKodu(h)); return []; }),
-      kisaDizi && fetchDramaPlusEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+      kisaDizi && fetchDramaPlusEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
         .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('nova-altyazi', agHataKodu(h)); return []; }),
       // Vega — DramaIzlesene kısa dizi hattı
-      kisaDizi && fetchDramaIzleseneEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+      kisaDizi && fetchDramaIzleseneEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
         .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('vega-sesli', agHataKodu(h)); return []; }),
-      kisaDizi && fetchDramaIzleseneEpisodeSources({ titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
-        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('vega-altyazi', agHataKodu(h)); return []; })
+      kisaDizi && fetchDramaIzleseneEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('vega-altyazi', agHataKodu(h)); return []; }),
+      // Starfire — shortizle.com kısa dizi hattı
+      kisaDizi && fetchShortizleEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
+        .then(res => addStreams(res, 'dubbed')).catch((h) => { hataKaydet('starfire-sesli', agHataKodu(h)); return []; }),
+      kisaDizi && fetchShortizleEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: false })
+        .then(res => addStreams(res, 'subtitled')).catch((h) => { hataKaydet('starfire-altyazi', agHataKodu(h)); return []; })
     ]);
 
     /* DOĞRULAMA KAPISI KAPANIŞI — tüm sağlayıcılar bitti, kuyrukta kalan

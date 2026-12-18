@@ -34,18 +34,7 @@ test('series/cizgi film eşlemeleri korunur', () => {
   assert.equal(turDestekler({ turler: ['tv'] }, 'movie'), false);
 });
 
-test('anime taraması boş dönmez: animeye özel çekirdekler listede', () => {
+test('anime taraması: KAYIT boşken kayitlar("anime") güvenle boş döner', () => {
   const liste = kayitlar('anime').map(([ad]) => ad);
-  /* Geçici tek-kaynak modu (2026-11-22): Hydrogen dışı her kayıt kapalıyken
-     beklenti "liste dolu" değil, "liste BOŞ değil"dir — Hydrogen tv havuzunu
-     kapsadığı için anime/çizgi film taraması yine de başlar. */
-  if (TEK_KAYNAK_MODU) {
-    assert.ok(liste.length >= 1, 'tek kaynak modunda anime listesi boş kalmamalı');
-    assert.deepEqual([...new Set(liste)], [TEK_KAYNAK_MODU], 'tek kaynak modunda başka kaynak listelenmemeli');
-    return;
-  }
-  assert.ok(liste.length >= 3, `anime listesi boş/eksik: ${liste.length}`);
-  for (const beklenen of ['Zinc', 'Molybdenum', 'Titanium']) {
-    assert.ok(liste.includes(beklenen), `${beklenen} anime listesinde yok`);
-  }
+  assert.deepEqual(liste, []);
 });

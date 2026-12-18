@@ -149,7 +149,7 @@ test('çekirdek sayısı beklenen kayıtlarla örtüşür', () => {
   // Yayın vermeyen 30 çekirdek arsive alındı (kahraman-cekirdekler/arsiv-kapanlar)
   // ve kayıttan çıkarıldı; bu test artık sayıyı sabitleyerek yeni bir sessiz
   // çekirdek kaybını yakalar.
-  assert.ok(tumCekirdekler.length >= 1, `çekirdek sayısı düşük: ${tumCekirdekler.length}`);
+  assert.equal(tumCekirdekler.length, 0, `beklenmeyen çekirdek dosyası kaldı: ${tumCekirdekler.join(', ')}`);
 });
 
 test('çekirdeklerde gölgelenmiş interop kalıbı kalmadı', () => {

@@ -1,0 +1,12 @@
+{
+  "name": "cinepulse-hf-motor-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "cheerio-without-node-native": "^0.20.22-1"
+  }
+}

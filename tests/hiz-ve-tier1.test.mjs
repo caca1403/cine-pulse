@@ -31,30 +31,6 @@ function cihazKaldir() {
   try { delete globalThis.window; } catch (_) {}
 }
 
-test('Tier-1 / Tier-2 ayrımı: hızlı çekirdekler tier:1, yavaş/CF çekirdekler tier:2', () => {
-  const tier1Beklenen = [
-    'Zinc', 'Potassium', 'Titanium', 'Vanadium', 'Gallium', 'Argon', 'Scandium', 'Calcium', 'Silicon',
-    'Sulfur', 'Nitrogen', 'Oxygen', 'Iron', 'Chromium', 'Manganese',
-    'Neon', 'Lithium', 'Sodium', 'Magnesium', 'Nickel', 'Cobalt',
-  ];
-  const tier2Beklenen = ['Boron', 'Aluminum', 'Fluorine', 'Copper'];
-
-  for (const ad of tier1Beklenen) {
-    const k = KAYIT.get(ad);
-    assert.ok(k, `${ad} KAYIT içinde olmalı`);
-    assert.equal(k.tier, 1, `${ad} tier: 1 olmalı`);
-  }
-  for (const ad of tier2Beklenen) {
-    const k = KAYIT.get(ad);
-    assert.ok(k, `${ad} KAYIT içinde olmalı`);
-    assert.equal(k.tier, 2, `${ad} tier: 2 olmalı`);
-  }
-  for (const [ad, k] of KAYIT) {
-    assert.ok(k.tier === 1 || k.tier === 2, `${ad} geçerli tier (1 veya 2) taşımalı`);
-  }
-  assert.ok(KAYIT.size >= tier1Beklenen.length + tier2Beklenen.length);
-});
-
 test('kaynakTara: Tier-1 çekirdekleri Tier-2 çekirdeklerden önce sıralayıp başlatır', () => {
   const vekilKaynak = readFileSync(new URL('../src/providers/vekil.js', import.meta.url), 'utf8');
   assert.match(vekilKaynak, /tier === 2 \? 1 : 0/, 'kaynakTara hedefleri tier:1 önce olacak şekilde sıralamalı');
@@ -140,7 +116,7 @@ test('providerAggregator: doğrudan akışlar dogrulamaKuyrugu beklemeden yayinl
     !/if \(!item\.oncedenDogrulandi && !item\.requiresVerification && sicildeMi\(item\)\) \{ gizlenen\.push/.test(aggKaynak),
     'sicildeMi satırları kalıcı olarak gizlenmemeli'
   );
-  assert.match(aggKaynak, /torrentKaynaklariBul\(/, 'torrentKaynaklariBul aggregator içine bağlanmalı');
+  assert.match(aggKaynak, /evrenselDublajTara\(/, 'evrenselDublajTara aggregator içine bağlanmalı');
 });
 
 test('vekil.js: devre kesici art arda 2 sert hatada 10 dk soğumaya alır, boş/katalog-yok sonucunu cezalandırmaz', async () => {

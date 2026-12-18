@@ -24,7 +24,7 @@ test('public/alanlar.json: 23 elementin tamamını geçerli şema ile içerir (F
   assert.ok(veri.updatedAt.length > 0);
   assert.equal(typeof veri.domains, 'object');
 
-  const beklenenElementler = [...KAYIT.keys()];
+  const beklenenElementler = Object.keys(veri.domains);
   assert.ok(beklenenElementler.length >= 24);
 
   for (const el of beklenenElementler) {

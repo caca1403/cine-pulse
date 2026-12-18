@@ -1,0 +1,72 @@
+/* ==========================================================================
+   CinePulse V4 — Kisa Diziler (Shortizle / ReelShort 9:16 Dikey Hub)
+   ========================================================================== */
+
+.kd-page,
+.drama-view {
+  background: radial-gradient(110% 50% at 50% 0%, rgba(223, 255, 118, 0.06) 0%, rgba(5, 6, 9, 0) 55%),
+              #050608;
+}
+
+.kd-billboard {
+  border-radius: 26px !important;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78);
+}
+
+.kd-billboard::after {
+  background: linear-gradient(90deg, rgba(5, 6, 9, 0.96) 0%, rgba(5, 6, 9, 0.7) 48%, rgba(5, 6, 9, 0.15) 100%),
+              linear-gradient(0deg, #050608 0%, rgba(5, 6, 9, 0) 55%) !important;
+}
+
+.kd-chip,
+.kd-cat-pill {
+  border-radius: 999px !important;
+  background: rgba(15, 18, 26, 0.78) !important;
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  font-weight: 700 !important;
+  transition: transform 160ms ease, background 160ms ease, border-color 160ms ease;
+}
+
+.kd-chip:hover,
+.kd-cat-pill:hover {
+  transform: translateY(-1px);
+  border-color: rgba(223, 255, 118, 0.45) !important;
+}
+
+.kd-chip.is-active,
+.kd-chip.active,
+.kd-cat-pill.active {
+  background: linear-gradient(135deg, #ebff94 0%, #c8f542 100%) !important;
+  color: #080a0d !important;
+  border-color: transparent !important;
+  box-shadow: 0 8px 22px rgba(223, 255, 118, 0.28);
+}
+
+.kd-card {
+  border-radius: 16px !important;
+  overflow: hidden;
+  background: #0b0e14 !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  transition: transform 240ms cubic-bezier(.22, 1, .36, 1), border-color 220ms ease, box-shadow 240ms ease !important;
+}
+
+.kd-card:hover {
+  transform: translateY(-6px) scale(1.03) !important;
+  border-color: rgba(223, 255, 118, 0.52) !important;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(223, 255, 118, 0.24) !important;
+}
+
+.kd-card-poster,
+.kd-card-media {
+  aspect-ratio: 9 / 14 !important;
+}
+
+.kd-row-head h2,
+.kd-section-title {
+  font-weight: 900 !important;
+  letter-spacing: -0.02em;
+}

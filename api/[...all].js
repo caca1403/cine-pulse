@@ -44,7 +44,7 @@ function fastplayXSpUret(spSeed) {
   return `${n}.${r}.${t.toString(16)}`;
 }
 
-export default async function handler(req, res) {
+export default async function handler(req, res, env) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
 
@@ -65,6 +65,103 @@ export default async function handler(req, res) {
 
   if (pathname === '/api/download_apk' || pathname === '/cinepulse.apk') {
     return downloadApk(req, res);
+  }
+
+  // ---- Paylasimli Evrensel Dublaj Sayfa Onbellegi (6 saat / tv-root 24 saat TTL) ----------
+  if (pathname === '/api/evrensel-cache') {
+    const gStore = (globalThis.__cpEvrenselCache ||= new Map());
+    const cfEnv = env || req?.env;
+    const kv = (cfEnv && typeof cfEnv.EVRENSEL_CACHE?.get === 'function' && typeof cfEnv.EVRENSEL_CACHE?.put === 'function')
+      ? cfEnv.EVRENSEL_CACHE
+      : null;
+    const KEY_RE = /^(movie|tv|tv-root):[a-zA-Z0-9_-]+(?::\d+:\d+)?$/;
+    const ttlMsForKey = (k) => (k.startsWith('tv-root:') ? 24 * 3600_000 : 6 * 3600_000);
+    const now = Date.now();
+    const key = String(urlObj.searchParams.get('key') || '').trim().slice(0, 80);
+
+    if (req.method === 'GET') {
+      if (!key || !KEY_RE.test(key)) {
+        return res.status(400).json({ ok: false, error: 'bad-key', pages: [] });
+      }
+      let rec = gStore.get(key);
+      if (rec && rec.expiresAt <= now) {
+        gStore.delete(key);
+        rec = null;
+      }
+      if (!rec && kv) {
+        try {
+          const raw = await kv.get(key, 'json');
+          const kvRec = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (kvRec && Array.isArray(kvRec.pages) && kvRec.pages.length > 0 && (!kvRec.expiresAt || kvRec.expiresAt > now)) {
+            rec = {
+              pages: kvRec.pages,
+              expiresAt: Number(kvRec.expiresAt) || (now + ttlMsForKey(key)),
+            };
+            if (gStore.size >= 2000) {
+              const oldestKey = gStore.keys().next().value;
+              if (oldestKey) gStore.delete(oldestKey);
+            }
+            gStore.set(key, rec);
+          }
+        } catch (_) {}
+      }
+      if (!rec || rec.expiresAt <= now) {
+        if (rec) gStore.delete(key);
+        res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300');
+        return res.status(200).json({ ok: true, hit: false, pages: [] });
+      }
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800');
+      return res.status(200).json({ ok: true, hit: true, pages: rec.pages });
+    }
+
+    if (req.method === 'POST') {
+      try {
+        let body = req.body;
+        if (typeof body === 'string') body = JSON.parse(body);
+        if (!body || typeof body !== 'object') {
+          const chunks = [];
+          for await (const c of req) chunks.push(c);
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        }
+        const pKey = String(body.key || key || '').trim().slice(0, 80);
+        if (!pKey || !KEY_RE.test(pKey)) {
+          return res.status(400).json({ ok: false, error: 'bad-key' });
+        }
+        const incoming = Array.isArray(body.pages) ? body.pages : [];
+        const clean = [];
+        const seen = new Set();
+        for (const item of incoming) {
+          const u = String(item?.url || item || '').trim();
+          if (!u || u.length > 500 || !isSafePublicUrl(u)) continue;
+          let host = '';
+          try { host = new URL(u).hostname.toLowerCase().replace(/^www\./, ''); } catch (_) { continue; }
+          if (!host || seen.has(host)) continue;
+          seen.add(host);
+          clean.push({ url: u, host, ts: now });
+          if (clean.length >= 8) break;
+        }
+        if (clean.length > 0) {
+          const ttlMs = ttlMsForKey(pKey);
+          const rec = { pages: clean, expiresAt: now + ttlMs };
+          if (gStore.size >= 2000) {
+            const oldestKey = gStore.keys().next().value;
+            if (oldestKey) gStore.delete(oldestKey);
+          }
+          gStore.set(pKey, rec);
+          if (kv) {
+            try {
+              await kv.put(pKey, JSON.stringify(rec), {
+                expirationTtl: Math.round(ttlMs / 1000),
+              });
+            } catch (_) {}
+          }
+        }
+        return res.status(200).json({ ok: true, stored: clean.length });
+      } catch (_) {
+        return res.status(400).json({ ok: false, error: 'invalid-body' });
+      }
+    }
+    return res.status(405).json({ ok: false, error: 'method-not-allowed' });
   }
 
   let targetUrl = '';

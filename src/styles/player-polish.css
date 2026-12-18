@@ -426,12 +426,32 @@
    9. POST-PLAY CARD — subtle entrance
    ========================================================================== */
 
+.post-play-card,
+.binge-card,
+#custom-binge-card,
+.skip-intro-btn,
+#btn-skip-intro,
+.cp-skip-intro-btn {
+  z-index: 9999 !important;
+  pointer-events: auto !important;
+}
 .post-play-card {
-  animation: cp-scale-in 0.4s var(--ease-spring) forwards !important;
+  position: absolute !important;
+  bottom: 94px !important;
+  right: 24px !important;
+  animation: cp-scale-in 0.35s var(--ease-spring) forwards !important;
   backdrop-filter: var(--glass-blur-strong);
   -webkit-backdrop-filter: var(--glass-blur-strong);
-  background: rgba(8, 12, 20, 0.92) !important;
-  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  background: rgba(8, 12, 20, 0.96) !important;
+  border: 1px solid rgba(223, 255, 118, 0.32) !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85) !important;
+}
+.post-play-card button,
+.binge-card button,
+.skip-intro-btn,
+#btn-skip-intro {
+  pointer-events: auto !important;
+  cursor: pointer !important;
 }
 
 /* ==========================================================================

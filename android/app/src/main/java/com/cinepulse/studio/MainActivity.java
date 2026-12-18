@@ -482,6 +482,30 @@ public class MainActivity extends BridgeActivity {
                     }
                 });
         }
+
+        @JavascriptInterface
+        public void searchPages(String requestId, String query, int maxHosts, int timeoutMs) {
+            final NativePageResolver resolver = pageResolver;
+            if (resolver == null || query == null || query.trim().isEmpty()) return;
+            resolver.searchPages(requestId, query.trim(), maxHosts, timeoutMs,
+                new NativePageResolver.Callback() {
+                    @Override
+                    public void onResult(final String id, final String json) {
+                        try {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (bridge == null || bridge.getWebView() == null) return;
+                                    String literal = JSONObject.quote(json == null ? "" : json);
+                                    bridge.getWebView().evaluateJavascript(
+                                        "window.__cinepulseSearchPages && window.__cinepulseSearchPages("
+                                            + JSONObject.quote(id) + "," + literal + ");", null);
+                                }
+                            });
+                        } catch (Exception ignored) {}
+                    }
+                });
+        }
     }
 
     private boolean kilitIstekli = false;

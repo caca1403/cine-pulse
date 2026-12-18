@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-07T19:49:13.892Z",
+  "generatedAt": "2026-12-15T11:09:43.215Z",
   "providerBaseUrl": "https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/nuvio-builtin",
-  "domainsSha256": "e957ae42054ed610a189fb5890b666a156ab804fc6c8eb66d2c691f9e30eb6e5",
+  "domainsSha256": "427cf4091f213fa3480b666774e03cc92937602879b02bd33778da6363ca3ed4",
   "domains": {
     "Lithium": {
       "primary": "https://sezonlukdizi.cc",
@@ -226,6 +226,10 @@
     },
     "Promethium": {
       "primary": "https://dizilab.cc",
+      "mirrors": []
+    },
+    "Flash": {
+      "primary": "https://roketdizi.life",
       "mirrors": []
     }
   },

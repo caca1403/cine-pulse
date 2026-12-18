@@ -1,0 +1,360 @@
+/* ==========================================================================
+   CinePulse V4 — Signature Cinema Ana Sayfa UI
+   Netflix kalitesinde vitrin derinligi + CinePulse'a ozgu obsidian & lime
+   sinema kimligi (home-netflix.css uzerine yuklenir).
+   ========================================================================== */
+
+.home-view {
+  background: radial-gradient(120% 55% at 50% 0%, rgba(223, 255, 118, 0.045) 0%, rgba(7, 9, 13, 0) 58%),
+              #050608;
+  padding-bottom: 4.5rem;
+}
+
+/* ── 1. THEATRICAL FULL-BLEED HERO ──────────────────────────────────────── */
+.home-view .hero-slider {
+  position: relative;
+  min-height: clamp(460px, 74vh, 740px);
+  border-radius: 0 0 28px 28px;
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+.home-view .hero-slider::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background:
+    linear-gradient(90deg, rgba(5, 6, 8, 0.94) 0%, rgba(5, 6, 8, 0.68) 42%, rgba(5, 6, 8, 0.14) 78%, rgba(5, 6, 8, 0.04) 100%),
+    linear-gradient(0deg, #050608 0%, rgba(5, 6, 8, 0.65) 26%, rgba(5, 6, 8, 0) 62%),
+    radial-gradient(60% 45% at 14% 76%, rgba(223, 255, 118, 0.09) 0%, transparent 70%);
+  pointer-events: none;
+}
+
+.home-view .hero-content {
+  position: relative;
+  z-index: 4;
+  padding-left: clamp(1.25rem, 4.5vw, 4.25rem);
+  padding-bottom: clamp(2rem, 5vh, 3.75rem);
+}
+
+.home-view .hero-title {
+  font-size: clamp(2.4rem, 5.2vw, 4.5rem);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.02;
+  color: #ffffff;
+  text-shadow: 0 6px 32px rgba(0, 0, 0, 0.9);
+}
+
+.home-view .hero-overview {
+  font-size: clamp(0.92rem, 1.15vw, 1.06rem);
+  line-height: 1.58;
+  color: rgba(232, 238, 245, 0.88);
+  max-width: 56ch;
+}
+
+.home-view .hero-badge-row .badge,
+.home-view .hero-badge-row .badge-rating,
+.home-view .hero-badge-row .badge-type {
+  background: rgba(12, 15, 22, 0.66);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 0.34rem 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.home-view .hero-actions {
+  gap: 0.85rem;
+}
+
+.home-view .hero-actions .btn-primary {
+  background: linear-gradient(135deg, #e8ff8a 0%, #c8f542 100%);
+  color: #080a0d;
+  border: 0;
+  border-radius: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  padding: 0.92rem 2.25rem;
+  box-shadow: 0 10px 30px rgba(217, 249, 75, 0.28), 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.home-view .hero-actions .btn-primary:hover {
+  transform: translateY(-2px) scale(1.015);
+  box-shadow: 0 14px 38px rgba(217, 249, 75, 0.42), 0 10px 28px rgba(0, 0, 0, 0.6);
+}
+
+.home-view .hero-actions .btn-secondary,
+.home-view .hero-actions .btn-outline,
+.home-view .hero-actions .btn-glass {
+  background: rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 14px;
+  color: #f6f8fb;
+  font-weight: 700;
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1), background-color 220ms ease, border-color 220ms ease;
+}
+
+.home-view .hero-actions .btn-secondary:hover,
+.home-view .hero-actions .btn-outline:hover,
+.home-view .hero-actions .btn-glass:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.36);
+  transform: translateY(-2px);
+}
+
+/* ── 2. SIGNATURE RAILS & EDGE FADES ────────────────────────────────────── */
+.home-view .media-rail-section,
+.home-view .content-row,
+.home-view .rail-section {
+  position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: 340px;
+}
+
+.home-view .rail-title {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: clamp(1.18rem, 1.7vw, 1.48rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.home-view .rail-title::before {
+  content: '';
+  display: inline-block;
+  width: 4px;
+  height: 1.1em;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #e8ff8a 0%, #86efac 100%);
+  box-shadow: 0 0 12px rgba(223, 255, 118, 0.55);
+  flex-shrink: 0;
+}
+
+.home-view .rail-eyebrow {
+  color: rgba(223, 255, 118, 0.72);
+  font-size: 0.65rem;
+  letter-spacing: 0.22em;
+}
+
+.home-view .rail-nav-btn {
+  background: rgba(14, 17, 24, 0.78);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.home-view .rail-nav-btn:hover {
+  background: rgba(223, 255, 118, 0.16);
+  border-color: rgba(223, 255, 118, 0.55);
+  color: #e8ff8a;
+  transform: scale(1.06);
+}
+
+/* ── 3. NETFLIX VERTICAL -> HORIZONTAL EXPANDING CINEMA CARDS ───────────── */
+.card-backdrop-img,
+.card-expand-overlay {
+  display: none;
+}
+
+@media (hover: hover) and (min-width: 768px) {
+  .home-view .card-rail {
+    align-items: stretch;
+    gap: 12px;
+    padding-top: 12px;
+    padding-bottom: 20px;
+  }
+
+  .home-view .card-rail .media-card {
+    position: relative;
+    width: 184px;
+    min-width: 184px;
+    flex: 0 0 184px;
+    height: 276px;
+    border-radius: 14px;
+    overflow: hidden;
+    background: #0b0e14;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.52);
+    transition: width 340ms cubic-bezier(.22, 1, .36, 1),
+                min-width 340ms cubic-bezier(.22, 1, .36, 1),
+                flex-basis 340ms cubic-bezier(.22, 1, .36, 1),
+                border-color 260ms ease,
+                box-shadow 260ms ease;
+  }
+
+  .home-view .card-rail .media-card .card-poster-wrapper {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+    border-radius: 14px;
+    overflow: hidden;
+  }
+
+  /* Temiz Netflix afis gorunumu: alttaki metin seridi gizlenir, her sey afis/backdrop ustunde */
+  .home-view .card-rail .media-card .card-info {
+    display: none;
+  }
+
+  .home-view .card-rail .media-card .card-poster-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 1;
+    transition: opacity 280ms ease, transform 380ms cubic-bezier(.22, 1, .36, 1);
+  }
+
+  .home-view .card-rail .media-card .card-backdrop-img {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    opacity: 0;
+    transform: scale(1.06);
+    transition: opacity 300ms ease, transform 420ms cubic-bezier(.22, 1, .36, 1);
+    pointer-events: none;
+  }
+
+  /* Normal dikey kartin altinda ince logo/baslik katmani */
+  .home-view .card-rail .media-card .card-expand-overlay {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 46px 14px 14px;
+    background: linear-gradient(0deg, rgba(4, 6, 10, 0.96) 0%, rgba(4, 6, 10, 0.72) 48%, rgba(4, 6, 10, 0) 100%);
+    z-index: 3;
+    pointer-events: none;
+  }
+
+  .home-view .card-rail .media-card .card-expand-logo {
+    max-width: 82%;
+    max-height: 44px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    object-position: left bottom;
+    filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.95));
+    margin-bottom: 4px;
+    transition: max-height 300ms ease, max-width 300ms ease;
+  }
+
+  .home-view .card-rail .media-card .card-expand-title {
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1.2;
+    color: #fff;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.95);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* Resmi logo yuklendiyse duz metin basligi gizle — tam Netflix logo karti */
+  .home-view .card-rail .media-card.has-title-logo .card-expand-title,
+  .home-view .card-rail .media-card .card-expand-logo:not([hidden]) + .card-expand-title {
+    display: none;
+  }
+
+  .home-view .card-rail .media-card .card-expand-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    color: rgba(235, 240, 248, 0.8);
+    margin-top: 4px;
+  }
+
+  .home-view .card-rail .media-card .card-expand-rating {
+    color: #e4ff82;
+    font-weight: 800;
+  }
+
+  .home-view .card-rail .media-card .card-expand-overview {
+    display: none;
+    margin: 6px 0 0;
+    font-size: 11.5px;
+    line-height: 1.42;
+    color: rgba(226, 232, 240, 0.86);
+    max-width: 72%;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  /* EXPANDED (HOVER / FOCUS) -> 16:9 YATAY NETFLIX KARTI */
+  .home-view .card-rail .media-card.is-expanded,
+  .home-view .card-rail .media-card:focus-visible {
+    width: 396px;
+    min-width: 396px;
+    flex: 0 0 396px;
+    border-color: rgba(255, 255, 255, 0.42);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(223, 255, 118, 0.35);
+    z-index: 6;
+    transform: none;
+  }
+
+  .home-view .card-rail .media-card.is-expanded .card-poster-img,
+  .home-view .card-rail .media-card:focus-visible .card-poster-img {
+    opacity: 0;
+  }
+
+  .home-view .card-rail .media-card.is-expanded .card-backdrop-img,
+  .home-view .card-rail .media-card:focus-visible .card-backdrop-img {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .home-view .card-rail .media-card.is-expanded .card-expand-logo,
+  .home-view .card-rail .media-card:focus-visible .card-expand-logo {
+    max-height: 58px;
+    max-width: 66%;
+  }
+
+  .home-view .card-rail .media-card.is-expanded .card-expand-overview,
+  .home-view .card-rail .media-card:focus-visible .card-expand-overview {
+    display: -webkit-box;
+  }
+
+  .home-view .card-rail .media-card .card-hover-overlay {
+    top: auto;
+    bottom: 14px;
+    left: auto;
+    right: 14px;
+    z-index: 5;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 220ms ease;
+  }
+
+  .home-view .card-rail .media-card.is-expanded .card-hover-overlay,
+  .home-view .card-rail .media-card:focus-visible .card-hover-overlay {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-view .media-card,
+  .home-view .hero-actions .btn-primary,
+  .home-view .rail-nav-btn {
+    transition: none;
+    transform: none;
+  }
+}

@@ -1,91 +1,145 @@
 /**
- * Starfire — Kısa dizi alternatif kaynak scraper (kahraman hat)
- * Kullanıcı 2026-10-31: "drama dizilerimden sonra alternatif olarak bunu ekle"
+ * Starfire — shortizle.com Kısa Dizi Kaynağı (Inertia v2 JSON + Oturum Çerezli HLS)
  *
- * CANLI ANALİZ (2026-10-31, node probe'ları ile doğrulanmış yapı):
- *   - Watch: /watch/{slug}/{sezon}/{bolum}  (/watch/{slug} = 1/1)
- *   - Sayfa, içine gömülü kaçışlı JSON taşır: externalSources{"dublaj":[...],"altyazi":[...]}
- *     her kaynak: { "type":"hls", "url":"https://...m3u8" (doğrudan) VEYA
- *     "resolve_url":"/media/...?expires&viewer&signature" (oturum çerezli çözümleme),
- *     "subtitle_url":"/hk/{id}/s?expires&signature", "primary":bool }
- *   - Doğrudan CDN URL'leri (b-cdn.net vb.) Referer: shortizle.com ile 200 verir.
- *   - resolve_url uçları XSRF-TOKEN çerezi ile {type:'hls',url} JSON'u döner; çerezsiz 403.
- *   - Bölüm bağlantıları: /watch/{slug}/{s}/{e} (tüm HTML'e dağılmış, <a> şart değil).
- *   - Poster: kaçışlı JSON "thumbnailUrl":["https://.../storage/posters/....jpg"]
- *   - Arama: /search?q= (kart bağlantıları /icerik/{slug})
+ * CANLI DOĞRULANMIŞ YAPI (shortizle.com):
+ * - Ana sayfa (/): <script data-page="app" type="application/json"> içinde
+ *   desktopNewest, desktopTrending, top10, newEpisodes listeleri
+ * - Arama (/search?q=...): props.titles.data[]
+ * - İzleme (/watch/{slug}/{season}/{episode}):
+ *   props.title, props.currentEpisode, props.externalSources.{dublaj, altyazi}
+ * - Çözümleme: resolve_url (/media/mbdp/...) + oturum çerezi + X-XSRF-TOKEN
+ *   → { type: "hls", url: "https://...m3u8" }
  *
- * KURAL (kullanıcı 2026-10-31): arayüzde gerçek site adı asla görünmez — kaynak
- * satırları 'Starfire' kahraman kod adıyla üretilir (sourceLabels: source
- * 'Shortizle' → alias 'Starfire').
+ * KURAL: Arayüzde gerçek site adı asla görünmez — kaynak adı 'Starfire'.
  */
-import { apiUrl } from '../altyapi/apiOrigin.js';
+import { motorFetch } from './canliEklentiMotoru.js';
 
-const BASE_URL = 'https://shortizle.net';
+const BASE_URL = 'https://shortizle.com';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
-const PLAYER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const cookieJar = new Map();
 
-function escapedField(name) {
-  return new RegExp(`${name}\\\\*":\\\\*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)\\\\*"`);
-}
-function unescapeJsonPiece(raw) {
-  try { return JSON.parse(`"${raw}"`); } catch (_) { return String(raw).replace(/\\\//g, '/'); }
-}
-
-let oturumCerezi = '';
-
-async function fetchSafe(pathOrUrl, opts = {}) {
-  const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${BASE_URL}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeout || 22000);
-  const headers = {
-    'User-Agent': PLAYER_UA,
-    'Accept': 'text/html,application/xhtml+xml,application/json,*/*',
-    'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
-    ...(opts.headers || {})
-  };
-  if (oturumCerezi && !headers.Cookie) headers.Cookie = oturumCerezi;
+function updateCookiesFromResponse(res) {
   try {
-    let requestUrl = url;
-    if (typeof window !== 'undefined') {
-      try {
-        const u = new URL(url);
-        if (u.origin === BASE_URL || u.hostname.includes('shortizle')) {
-          const proxied = `/api/sz${u.pathname}${u.search}`;
-          requestUrl = apiUrl(proxied);
-        } else {
-          requestUrl = apiUrl(`/api/proxy?url=${encodeURIComponent(url)}&ref=${encodeURIComponent(headers.Referer || `${BASE_URL}/`)}`);
-        }
-      } catch (_) {}
-    }
-    const res = await fetch(requestUrl, { signal: controller.signal, ...opts, headers });
-    // Set-Cookie'yi yakala (yalnız Node tarafında görünür; tarayıcıda şeffaf)
-    try {
-      const sc = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-      for (const c of sc) {
-        const pair = String(c).split(';')[0];
-        if (pair.includes('=')) {
-          const k = pair.split('=')[0];
-          oturumCerezi = oturumCerezi ? oturumCerezi.split('; ').filter(p => p.split('=')[0] !== k).concat(pair).join('; ') : pair;
-        }
+    const sc = typeof res?.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const raw of sc) {
+      const pair = String(raw || '').split(';')[0];
+      const eq = pair.indexOf('=');
+      if (eq > 0) {
+        cookieJar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
       }
-    } catch (_) {}
-    clearTimeout(timeout);
-    return res.ok ? res : null;
+    }
+  } catch (_) {}
+}
+
+function getCookieHeader() {
+  if (!cookieJar.size) return '';
+  return [...cookieJar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+function getXsrfToken() {
+  const raw = cookieJar.get('XSRF-TOKEN') || '';
+  if (!raw) return '';
+  try { return decodeURIComponent(raw); } catch (_) { return raw; }
+}
+
+async function szFetch(pathOrUrl, opts = {}) {
+  const url = /^https?:\/\//i.test(pathOrUrl)
+    ? pathOrUrl
+    : `${BASE_URL}${pathOrUrl.startsWith('/') ? '' : '/'}${pathOrUrl}`;
+  const cookie = getCookieHeader();
+  const xsrf = getXsrfToken();
+  const headers = {
+    'User-Agent': UA,
+    'Accept': opts.accept || 'text/html,application/xhtml+xml,application/json,*/*',
+    'Accept-Language': 'tr-TR,tr;q=0.9,en;q=0.8',
+    ...(cookie ? { Cookie: cookie } : {}),
+    ...(opts.xhr ? { 'X-Requested-With': 'XMLHttpRequest', ...(xsrf ? { 'X-XSRF-TOKEN': xsrf } : {}) } : {}),
+    ...(opts.headers || {}),
+  };
+  try {
+    const res = await motorFetch(url, {
+      method: opts.method || 'GET',
+      headers,
+      timeoutMs: opts.timeout || 15000,
+    });
+    updateCookiesFromResponse(res);
+    return res && res.ok ? res : null;
   } catch (_) {
-    clearTimeout(timeout);
     return null;
   }
 }
 
-function cleanText(raw) {
-  return String(raw || '')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&#039;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+function extractInertiaPage(html) {
+  if (!html) return null;
+  const m = html.match(/<script[^>]*data-page="app"[^>]*>([\s\S]*?)<\/script>/i);
+  if (m && m[1]) {
+    try { return JSON.parse(m[1]); } catch (_) {}
+  }
+  const m2 = html.match(/data-page="(\{[\s\S]*?\})"/);
+  if (m2 && m2[1]) {
+    try {
+      return JSON.parse(
+        m2[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#039;/g, "'")
+      );
+    } catch (_) {}
+  }
+  return null;
+}
+
+function extractPosterFromItem(item) {
+  if (!item || typeof item !== 'object') return '';
+  const direct = item.poster_url || item.poster || item.thumbnail || item.cover || '';
+  if (direct && /^https?:\/\//i.test(direct)) return direct;
+  const grad = String(item.poster_gradient || item.backdrop_gradient || '');
+  const u = grad.match(/url\(['"]?(https?:\/\/[^'")]+)['"]?\)/i);
+  if (u && u[1]) return u[1];
+  return '';
+}
+
+function normalizeText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/İ/g, 'i')
+    .toLowerCase()
+    .replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ş/g, 's')
+    .replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+const MATCH_NOISE = new Set(['turkce', 'dublaj', 'dublajli', 'altyazi', 'altyazili', 'izle', 'full', 'hd', 'bolum']);
+
+function tokenizeTitle(s) {
+  return normalizeText(cleanShortizleQuery(s))
+    .split(/\s+/)
+    .filter((w) => w && !MATCH_NOISE.has(w));
+}
+
+/** Başlık eşleştirme puanı (0: eşleşmez, 2: birebir, 1: aynı kelimeler farklı sıra, 0.5: >=0.85 Dice). */
+function scoreTitleMatch(candidateTitle, queryTitle) {
+  const cTokens = tokenizeTitle(candidateTitle);
+  const qTokens = tokenizeTitle(queryTitle);
+  if (!cTokens.length || !qTokens.length) return 0;
+  const cNorm = cTokens.join(' ');
+  const qNorm = qTokens.join(' ');
+  if (cNorm === qNorm) return 2;
+  if (cTokens.length >= 2 && cTokens.length === qTokens.length) {
+    const cSorted = [...cTokens].sort().join(' ');
+    const qSorted = [...qTokens].sort().join(' ');
+    if (cSorted === qSorted) return 1;
+  }
+  if (Math.min(cTokens.length, qTokens.length) >= 3) {
+    const qSet = new Set(qTokens);
+    let overlap = 0;
+    for (const tok of new Set(cTokens)) {
+      if (qSet.has(tok)) overlap += 1;
+    }
+    const dice = (2 * overlap) / (new Set(cTokens).size + qSet.size);
+    if (dice >= 0.85) return 0.5;
+  }
+  return 0;
 }
 
 export function cleanShortizleQuery(raw) {
@@ -98,280 +152,340 @@ export function cleanShortizleQuery(raw) {
     .trim();
 }
 
-function mutlaklastir(p) {
-  if (!p) return '';
-  if (/^https?:/i.test(p)) return p;
-  if (p.startsWith('//')) return 'https:' + p;
-  return `${BASE_URL}${p.startsWith('/') ? '' : '/'}${p}`;
-}
-
-/** Poster URL'ini temizle (Next.js /_next/image?url=... → orijinal) */
 export function cleanImageUrl(raw) {
-  if (!raw) return '';
-  let url = String(raw).trim();
-  if (url.includes('/_next/image?')) {
-    try {
-      const m = url.match(/[?&]url=([^&]+)/);
-      if (m && m[1]) {
-        const decoded = decodeURIComponent(m[1]);
-        if (/^https?:\/\//.test(decoded)) return decoded;
-      }
-    } catch (_) {}
-  }
-  return mutlaklastir(url);
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  if (s.startsWith('//')) return `https:${s}`;
+  return `${BASE_URL}${s.startsWith('/') ? '' : '/'}${s}`;
 }
 
-/* ── Arama ──────────────────────────────────────────────────────────────── */
-export async function searchShortizle(query, page = 1) {
-  const arinmis = cleanShortizleQuery(query);
-  const aramaMetni = arinmis.length >= 2 ? arinmis : String(query || '').trim();
-  if (!aramaMetni || aramaMetni.length < 2) return [];
-  const q = encodeURIComponent(aramaMetni);
-  const res = await fetchSafe(`/arama/?q=${q}${page > 1 ? `&page=${page}` : ''}`);
-  let html = res ? await res.text().catch(() => '') : '';
-  if (!html) {
-    const listRes = await fetchSafe('/tum-diziler/');
-    html = listRes ? await listRes.text().catch(() => '') : '';
-  }
-  if (!html) return [];
+function mapTitleCard(raw) {
+  if (!raw || !raw.slug) return null;
+  const slug = String(raw.slug).trim();
+  const title = String(raw.name || raw.title || slug).trim();
+  const poster = cleanImageUrl(extractPosterFromItem(raw));
+  return {
+    id: `sz_${slug}`,
+    slug,
+    title,
+    description: String(raw.description || '').trim(),
+    poster,
+    isDubbed: Boolean(raw.has_dublaj || raw.is_dubbed || /dublaj/i.test(title)),
+    episodeCount: Number(raw.episodes_count || raw.episode_count || 0) || 40,
+    source: 'Starfire',
+    url: `${BASE_URL}/watch/${slug}/1/1`,
+  };
+}
 
-  const results = [];
-  const ekle = (slug, title, poster = '') => {
-    const temizSlug = String(slug || '').replace(/^\/+|\/+$/g, '');
-    if (!temizSlug || /^(?:arama|tum-diziler|yeni-diziler|en-cok-izlenenler|trend-diziler|turler|kesfet|listem|destek|yasal|gizlilik|iletisim)$/i.test(temizSlug)) return;
-    if (results.some(r => r.slug === temizSlug)) return;
-    const temizBaslik = cleanText(title) || temizSlug;
-    results.push({
-      id: `sz_${temizSlug}`,
-      slug: temizSlug,
-      title: temizBaslik,
-      poster,
-      isDubbed: /dublaj/i.test(temizBaslik),
-      url: `${BASE_URL}/${temizSlug}/`
-    });
+let catalogCache = null;
+let catalogCacheAt = 0;
+
+/** shortizle.com ana sayfasından dikey kısa dizi kataloğunu çeker. */
+export async function fetchShortizleCatalog() {
+  if (catalogCache && Date.now() - catalogCacheAt < 5 * 60 * 1000) {
+    return catalogCache;
+  }
+  const res = await szFetch('/');
+  if (!res) return [];
+  const html = await res.text().catch(() => '');
+  const page = extractInertiaPage(html);
+  const props = page?.props || {};
+  const seen = new Set();
+  const items = [];
+  const pushItem = (raw) => {
+    const mapped = mapTitleCard(raw);
+    if (!mapped || seen.has(mapped.slug)) return;
+    seen.add(mapped.slug);
+    items.push(mapped);
   };
 
-  // 1) JSON-LD ItemList (shortizle.net Next.js listeleri)
-  for (const lm of html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-    try {
-      const ld = JSON.parse(lm[1]);
-      const items = ld?.mainEntity?.itemListElement || ld?.itemListElement || [];
-      for (const it of items) {
-        const itemUrl = it?.url || it?.item?.['@id'] || '';
-        const slugM = String(itemUrl).match(/shortizle\.(?:net|com)\/([a-z0-9-]+)\/?$/i);
-        if (slugM) ekle(slugM[1], it?.name || it?.item?.name || slugM[1]);
-      }
-    } catch (_) {}
+  for (const key of ['desktopTrending', 'top10', 'desktopNewest', 'newest', 'hero']) {
+    const list = props[key];
+    if (Array.isArray(list)) list.forEach(pushItem);
   }
-
-  // 2) Klasik /icerik/{slug} ve yeni /{slug}/ kartları
-  const cardRegex = /<a[^>]+href=["'](?:https?:\/\/shortizle\.(?:net|com))?\/(?:icerik\/)?([a-zA-Z0-9_-]{4,})\/?["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = cardRegex.exec(html)) !== null) {
-    const slug = m[1];
-    const inner = m[2];
-    const img = inner.match(/<img[^>]+(?:data-src|src)=["']([^"']+)["']/i);
-    if (!img && !/<h[2-6]/i.test(inner)) continue;
-    const titleM = inner.match(/<h[2-6][^>]*>([\s\S]*?)<\/h[2-6]>/i) || inner.match(/alt=["']([^"']+)["']/i);
-    const title = cleanText(titleM ? titleM[1] : '') || slug;
-    const poster = img ? cleanImageUrl(img[1].replace(/&amp;/g, '&')) : '';
-    ekle(slug, title, poster);
-  }
-  return results;
-}
-
-/* ── Watch sayfası + kaynak ayrıştırma ──────────────────────────────────── */
-async function watchSayfaGetir(slug, season = 1, episode = 1) {
-  const cleanSlug = String(slug || '').replace(/^sz_/, '').replace(/^\/+|\/+$/g, '');
-  const primaryRes = await fetchSafe(`/${encodeURIComponent(cleanSlug)}/${episode}/`);
-  if (primaryRes) {
-    const html = await primaryRes.text().catch(() => '');
-    if (html) return html;
-  }
-  const legacyRes = await fetchSafe(`/watch/${encodeURIComponent(cleanSlug)}/${season}/${episode}`);
-  if (!legacyRes) return null;
-  const html = await legacyRes.text().catch(() => '');
-  return html || null;
-}
-
-/** externalSources bloklarından {dublaj:[], altyazi:[]} kaynak setini çıkarır. */
-function kaynaklariAyikla(html) {
-  const out = { dublaj: [], altyazi: [] };
-  const blokRe = /\\?"(dublaj|altyazi|altyazili|subtitles?)\\?":\s*\[([\s\S]*?)\]\s*(?=,|})/g;
-  let b;
-  while ((b = blokRe.exec(html)) !== null) {
-    const key = /dublaj/i.test(b[1]) ? 'dublaj' : 'altyazi';
-    const items = b[2].split(/\},\s*\{/);
-    for (const raw of items) {
-      const it = /^\{/.test(raw) ? raw : `{${raw}}`;
-      if (!/hls|mp4/i.test(it)) continue;
-      const urlM = it.match(escapedField('url'));
-      const resM = it.match(escapedField('resolve_url'));
-      const subM = it.match(escapedField('subtitle_url'));
-      const direct = urlM ? unescapeJsonPiece(urlM[1]) : '';
-      const resolvePath = resM ? unescapeJsonPiece(resM[1]) : '';
-      if (!/^https?:/.test(direct) && !resolvePath.startsWith('/')) continue;
-      out[key].push({
-        directUrl: /^https?:/.test(direct) ? direct : '',
-        resolvePath: resolvePath.startsWith('/') ? resolvePath : '',
-        subtitlePath: subM ? unescapeJsonPiece(subM[1]) : '',
-        primary: /primary\\*":\s*\\*?true/.test(it)
-      });
+  if (Array.isArray(props.newEpisodes)) {
+    for (const row of props.newEpisodes) {
+      if (row?.title) pushItem(row.title);
     }
   }
-  return out;
+  if (items.length) {
+    catalogCache = items;
+    catalogCacheAt = Date.now();
+  }
+  return items;
 }
 
-/* ── Stream Çıkarma ─────────────────────────────────────────────────────── */
+/** shortizle.com üzerinde kısa dizi arar. */
+export async function searchShortizle(query, page = 1) {
+  const cleaned = cleanShortizleQuery(query);
+  const q = cleaned.length >= 2 ? cleaned : String(query || '').trim();
+  if (!q || q.length < 2) return [];
+  const res = await szFetch(`/search?q=${encodeURIComponent(q)}${page > 1 ? `&page=${page}` : ''}`);
+  if (!res) return [];
+  const html = await res.text().catch(() => '');
+  const inertia = extractInertiaPage(html);
+  const data = inertia?.props?.titles?.data || inertia?.props?.titles || [];
+  if (!Array.isArray(data)) return [];
+  return data.map(mapTitleCard).filter(Boolean);
+}
+
+/** shortizle.com kategori arşivini sayfalayarak çeker (sayfa başına 60 kısa dizi). */
+export async function fetchShortizleCategory(categorySlug, page = 1) {
+  const slug = String(categorySlug || 'dram').trim().toLowerCase();
+  const p = Math.max(1, Number(page) || 1);
+  const res = await szFetch(`/kategori/${encodeURIComponent(slug)}?page=${p}`);
+  if (!res) return { items: [], hasMore: false, lastPage: 0 };
+  const html = await res.text().catch(() => '');
+  const inertia = extractInertiaPage(html);
+  const titles = inertia?.props?.titles;
+  const data = Array.isArray(titles?.data) ? titles.data : (Array.isArray(titles) ? titles : []);
+  const lastPage = Number(titles?.last_page || 0);
+  return {
+    items: data.map(mapTitleCard).filter(Boolean),
+    hasMore: lastPage > 0 ? p < lastPage : data.length >= 20,
+    lastPage,
+  };
+}
+
+/** shortizle.com detay ve bölüm bilgisi. */
+export async function fetchShortizleDetails(slug) {
+  const cleanSlug = String(slug || '').replace(/^sz_/, '').replace(/^\/+|\/+$/g, '');
+  if (!cleanSlug) return null;
+  let resolvedSlug = cleanSlug;
+  let res = await szFetch(`/watch/${encodeURIComponent(resolvedSlug)}/1/1`);
+  if (!res) {
+    const qGuess = cleanSlug.replace(/-/g, ' ').trim();
+    if (qGuess.length >= 2) {
+      const hits = await searchShortizle(qGuess).catch(() => []);
+      const best = hits
+        .map((h) => ({ h, score: scoreTitleMatch(h.title, qGuess) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)[0]?.h;
+      if (best?.slug && best.slug !== resolvedSlug) {
+        resolvedSlug = best.slug;
+        res = await szFetch(`/watch/${encodeURIComponent(resolvedSlug)}/1/1`);
+      }
+    }
+  }
+  if (!res) return null;
+  const html = await res.text().catch(() => '');
+  const inertia = extractInertiaPage(html);
+  const props = inertia?.props || {};
+  const t = props.title || {};
+  const poster = cleanImageUrl(extractPosterFromItem(t));
+
+  // Bölüm listesi props.title.seasons / episodes içinde veya episodeCount
+  let epList = [];
+  if (Array.isArray(t.episodes) && t.episodes.length) {
+    epList = t.episodes.map((ep, i) => ({
+      season: Number(ep.season_number || 1),
+      episode: Number(ep.number || i + 1),
+      thumb: poster,
+    }));
+  } else if (Array.isArray(t.seasons) && t.seasons.length) {
+    for (const s of t.seasons) {
+      const sNum = Number(s.number || 1);
+      for (const ep of (s.episodes || [])) {
+        epList.push({ season: sNum, episode: Number(ep.number || 1), thumb: poster });
+      }
+    }
+  }
+  const count = epList.length || Number(t.episodes_count || t.episode_count || 60);
+  if (!epList.length) {
+    epList = Array.from({ length: Math.max(1, count) }, (_, i) => ({ season: 1, episode: i + 1, thumb: poster }));
+  }
+
+  const ext = props.externalSources || {};
+  return {
+    id: `sz_${resolvedSlug}`,
+    slug: resolvedSlug,
+    title: String(t.name || resolvedSlug).trim(),
+    description: String(t.description || '').trim(),
+    poster,
+    isDubbed: Array.isArray(ext.dublaj) && ext.dublaj.length > 0,
+    episodeCount: epList.length,
+    episodes: epList,
+    source: 'Starfire',
+  };
+}
+
+/** Tek bir kaynağı (direct url veya resolve_url) oynatılabilir HLS/MP4'e çözer. */
+async function resolveSingleSource(src, watchUrl) {
+  if (!src) return null;
+  let finalUrl = String(src.url || '').trim();
+  let isHls = String(src.type || '').toLowerCase() === 'hls' || /\.m3u8(\?|$)/i.test(finalUrl);
+
+  if (!finalUrl && src.resolve_url) {
+    const rr = await szFetch(src.resolve_url, {
+      xhr: true,
+      accept: 'application/json, */*',
+      headers: { Referer: watchUrl },
+      timeout: 12000,
+    });
+    if (rr) {
+      try {
+        const j = await rr.json();
+        if (j?.url && /^https?:\/\//i.test(j.url)) {
+          finalUrl = j.url;
+          isHls = String(j.type || '').toLowerCase() === 'hls' || /\.m3u8(\?|$)/i.test(finalUrl);
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (!finalUrl || !/^https?:\/\//i.test(finalUrl)) return null;
+
+  const subtitles = [];
+  if (src.subtitle_url) {
+    subtitles.push({
+      label: 'Türkçe (Starfire)',
+      src: cleanImageUrl(src.subtitle_url),
+    });
+  }
+
+  const quality = src.quality ? String(src.quality).trim() : '1080p';
+  return {
+    streamUrl: finalUrl,
+    isHls,
+    quality,
+    headers: {
+      Referer: `${BASE_URL}/`,
+      Origin: BASE_URL,
+      'User-Agent': UA,
+    },
+    subtitles,
+  };
+}
+
 /**
- * Starfire watch sayfasından oynatılabilir HLS bulur.
- * 1) Doğrudan CDN URL'i → Referer: shortizle.com ile oynatılır.
- * 2) resolve_url → oturum çerezli GET → {type:'hls', url}.
- * Her aday #EXTM3U olarak CANLI doğrulanır — ölü adres oynatıcıya gitmez.
- * @returns {{streamUrl:string,isHls:boolean,headers:object,subtitles:Array}|null}
+ * Belirli bir shortizle.com bölümündeki tüm uygun kaynakları paralel olarak çözer
+ * ve `streamUrl` bazında tekilleştirir.
+ * Katı dil ayrımı: opts.isDub === true → yalnız dublaj; opts.isDub === false → yalnız altyazi.
+ */
+export async function fetchShortizleStreams(slug, season = 1, episode = 1, opts = {}) {
+  const cleanSlug = String(slug || '').replace(/^sz_/, '').replace(/^\/+|\/+$/g, '');
+  if (!cleanSlug) return [];
+  const watchPath = `/watch/${encodeURIComponent(cleanSlug)}/${Number(season) || 1}/${Number(episode) || 1}`;
+  const watchUrl = `${BASE_URL}${watchPath}`;
+  const res = await szFetch(watchPath);
+  if (!res) return [];
+  const html = await res.text().catch(() => '');
+  const inertia = extractInertiaPage(html);
+  const ext = inertia?.props?.externalSources || {};
+
+  const wantDub = opts.isDub !== false;
+  const bucket = wantDub
+    ? (Array.isArray(ext.dublaj) ? ext.dublaj : [])
+    : (Array.isArray(ext.altyazi) ? ext.altyazi : []);
+
+  if (!bucket.length) return [];
+
+  // primary olanları öne al, tüm adayları paralel çöz
+  const sorted = [...bucket].sort((a, b) => (b?.primary ? 1 : 0) - (a?.primary ? 1 : 0));
+  const resolvedList = await Promise.all(
+    sorted.map((cand) => resolveSingleSource(cand, watchUrl).catch(() => null))
+  );
+
+  const unique = [];
+  const seen = new Set();
+  for (let i = 0; i < resolvedList.length; i++) {
+    const resolved = resolvedList[i];
+    if (!resolved?.streamUrl || seen.has(resolved.streamUrl)) continue;
+    seen.add(resolved.streamUrl);
+    unique.push({
+      ...resolved,
+      primary: Boolean(sorted[i]?.primary),
+    });
+  }
+  return unique;
+}
+
+/**
+ * Belirli bir shortizle.com bölümü için canlı HLS/MP4 akışı çıkarır (ilk geçerli kaynak).
+ * Katı dil ayrımı: opts.isDub === true → yalnız dublaj; opts.isDub === false → yalnız altyazi.
  */
 export async function fetchShortizleStream(slug, season = 1, episode = 1, opts = {}) {
-  const wantDub = opts.isDub !== false;   // varsayılan: dublaj hattı
-  const html = await watchSayfaGetir(slug, season, episode);
-  if (!html) return null;
-
-  // 1) Yeni shortizle.net doğrudan MP4/M3U8 medyasını kontrol et (/media/...mp4)
-  const cleanSlug = String(slug || '').replace(/^sz_/, '').replace(/^\/+|\/+$/g, '');
-  const watchRef = `${BASE_URL}/${cleanSlug}/${episode}/`;
-  const directMp4Matches = [...html.matchAll(/https?:\/\/[^"'\s\\<>]+(?:\.mp4|\.m3u8)[^"'\s\\<>]*/gi)]
-    .map(m => m[0])
-    .filter(u => !/trailer|fragman/i.test(u));
-  for (const mediaUrl of directMp4Matches) {
-    const isHls = /\.m3u8(?:\?|$)/i.test(mediaUrl);
-    const hdr = { Referer: watchRef, Origin: BASE_URL, 'User-Agent': PLAYER_UA };
-    if (isHls) {
-      const check = await fetchSafe(mediaUrl, { headers: hdr });
-      const body = check ? await check.text().catch(() => '') : '';
-      if (/#EXTM3U/.test(body.slice(0, 64))) {
-        return { streamUrl: mediaUrl, isHls: true, headers: hdr, subtitles: [] };
-      }
-    } else {
-      const check = await fetchSafe(mediaUrl, { headers: { ...hdr, Range: 'bytes=0-1023' } });
-      if (check && (check.status === 200 || check.status === 206)) {
-        const ct = String(check.headers.get('content-type') || '').toLowerCase();
-        if (!ct.includes('text/html') && !ct.includes('application/json')) {
-          return { streamUrl: mediaUrl, isHls: false, headers: hdr, subtitles: [] };
-        }
-      }
-    }
-  }
-
-  const set = kaynaklariAyikla(html);
-  const havuz = [...(wantDub ? set.dublaj : set.altyazi), ...(wantDub ? set.altyazi : set.dublaj)];
-  // primary önce, sonra doğrudan URL'liler önce
-  havuz.sort((a, b) => (b.directUrl ? 1 : 0) - (a.directUrl ? 1 : 0) || (b.primary ? 1 : 0) - (a.primary ? 1 : 0));
-
-  for (const src of havuz) {
-    let streamUrl = '';
-    if (src.directUrl) {
-      streamUrl = src.directUrl;
-    } else if (src.resolvePath) {
-      const res = await fetchSafe(mutlaklastir(src.resolvePath), { headers: { Referer: `${BASE_URL}/` } });
-      if (!res) continue;
-      const data = await res.json().catch(() => null);
-      const u = data?.url || '';
-      if (!/^https?:/.test(u)) continue;   // gateway_bootstrap akışı bilinçli olarak denemez
-      streamUrl = u;
-    }
-    if (!streamUrl) continue;
-    if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(streamUrl) || /\/api\/(?:hls_)?proxy/i.test(streamUrl)) continue;
-
-    // Kanıt ilkesi: HLS (#EXTM3U) veya MP4 (200/206 + HTML değil) — ölü adres oynatıcıya gitmez
-    const isMp4 = /\.mp4(?:\?|$)/i.test(streamUrl);
-    const hdr = { Referer: `${BASE_URL}/`, Origin: BASE_URL, 'User-Agent': PLAYER_UA };
-    if (isMp4) {
-      const check = await fetchSafe(streamUrl, { headers: { ...hdr, Range: 'bytes=0-1023' } });
-      if (!check || (check.status !== 200 && check.status !== 206)) continue;
-      const ct = String(check.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('text/html') || ct.includes('application/json')) continue;
-    } else {
-      const check = await fetchSafe(streamUrl, { headers: hdr });
-      if (!check) continue;
-      const body = await check.text().catch(() => '');
-      if (!/#EXTM3U/.test(body.slice(0, 64))) continue;
-    }
-
-    // Altyazı ucu yalnız GERÇEK WebVTT dönerse listelenir (ölü altyazı yok)
-    const subtitles = [];
-    if (src.subtitlePath) {
-      const subRes = await fetchSafe(mutlaklastir(src.subtitlePath), { headers: { Referer: `${BASE_URL}/` } });
-      if (subRes) {
-        const subBody = await subRes.text().catch(() => '');
-        const ct = subRes.headers.get('content-type') || '';
-        if (/WEBVTT/i.test(subBody.slice(0, 32)) || /text\/vtt/i.test(ct)) {
-          const u = mutlaklastir(src.subtitlePath);
-          subtitles.push({ url: u, src: u, label: 'Türkçe', language: 'tr', headers: { Referer: `${BASE_URL}/`, 'User-Agent': PLAYER_UA } });
-        }
-      }
-    }
-
-    return {
-      streamUrl,
-      isHls: !isMp4,
-      headers: hdr,
-      subtitles
-    };
-  }
-  return null;
+  const list = await fetchShortizleStreams(slug, season, episode, opts);
+  return list[0] || null;
 }
 
-/* ── Detay + Bölüm Listesi ──────────────────────────────────────────────── */
-export async function fetchShortizleDetails(slug) {
-  if (!slug) return null;
-  const cleanSlug = String(slug).replace(/^sz_/, '').replace(/^\/+|\/+$/g, '');
-  const detRes = await fetchSafe(`/${encodeURIComponent(cleanSlug)}/`);
-  const html = (detRes ? await detRes.text().catch(() => '') : '') || await watchSayfaGetir(cleanSlug, 1, 1);
-  if (!html) return null;
+/**
+ * Aggregator uyumlu kısa dizi kaynak toplayıcısı (Starfire).
+ * Doğrudan sz_ slug varsa onu kullanır (404 dönerse başlık aramasına düşer),
+ * yoksa başlıkla shortizle.com'da arayıp tüm benzersiz akışları döner.
+ */
+export async function fetchShortizleEpisodeSources({
+  tmdbId = '',
+  slug = '',
+  titles = [],
+  seriesTitle = '',
+  season = 1,
+  episode = 1,
+  isDub = true,
+} = {}) {
+  const rawId = String(slug || tmdbId || '');
+  let targetSlug = /^sz_/.test(rawId) ? rawId.replace(/^sz_/, '') : '';
+  let streams = targetSlug ? await fetchShortizleStreams(targetSlug, season, episode, { isDub }) : [];
 
-  const titleMatch = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  let title = cleanText(titleMatch ? titleMatch[1] : '') || cleanSlug;
-  title = title.replace(/\s*\d+\s*\.?\s*(?:bölüm|sezon)\b[\s\S]*$/i, '').trim() || title;
-
-  // Poster: kaçışlı JSON thumbnailUrl ya da og:image
-  let poster = '';
-  const posterM = html.match(escapedField('thumbnailUrl')) ||
-                  html.match(/<meta\s+(?:property="og:image"|name="twitter:image")\s+content="([^"]+)"/i);
-  if (posterM) poster = cleanImageUrl(unescapeJsonPiece(posterM[1]).split(',')[0].trim());
-
-  // Açıklama: meta og:description (sitede gerçek özet meta'da taşıyor)
-  let description = '';
-  const metaDesc = html.match(/<meta\s+(?:property=["']og:description["']|name=["']description["'])\s+content=["']([^"']+)["']/i);
-  if (metaDesc) description = cleanText(metaDesc[1]);
-
-  // Bölümler: /{slug}/{e}/ veya /watch/{slug}/{s}/{e} desenleri
-  const episodes = [];
-  const epRe = new RegExp(`(?:href=["'])?(?:https?:\\/\\/shortizle\\.(?:net|com))?\\/${cleanSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\/(\\d+)\\/?`, 'gi');
-  let em;
-  while ((em = epRe.exec(html)) !== null) {
-    const e = parseInt(em[1], 10) || 1;
-    if (!episodes.some(ep => ep.season === 1 && ep.episode === e)) {
-      episodes.push({ season: 1, episode: e, title: `Bölüm ${e}`, thumb: '' });
+  if (!streams.length) {
+    const rawCandidates = [
+      seriesTitle,
+      ...(Array.isArray(titles) ? titles : []),
+      ...(targetSlug ? [targetSlug.replace(/-/g, ' ')] : []),
+    ]
+      .filter((t) => typeof t === 'string' && !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(t.trim()))
+      .map(cleanShortizleQuery)
+      .filter((t) => t.length >= 2);
+    const queryList = [...new Set(rawCandidates)];
+    for (const q of queryList.slice(0, 3)) {
+      const hits = await searchShortizle(q);
+      if (!hits.length) continue;
+      const scored = hits
+        .map((h) => ({
+          h,
+          score: scoreTitleMatch(h.title, q),
+          langMatch: Boolean(h.isDubbed) === Boolean(isDub) ? 1 : 0,
+        }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => (b.score - a.score) || (b.langMatch - a.langMatch));
+      const best = scored[0]?.h;
+      if (best && best.slug !== targetSlug) {
+        targetSlug = best.slug;
+        streams = await fetchShortizleStreams(targetSlug, season, episode, { isDub });
+        if (streams.length) break;
+      }
     }
   }
-  const legacyRe = /\/watch\/[a-zA-Z0-9_-]+\/(\d+)\/(\d+)/g;
-  while ((em = legacyRe.exec(html)) !== null) {
-    const s = parseInt(em[1], 10) || 1;
-    const e = parseInt(em[2], 10) || 1;
-    if (!episodes.some(ep => ep.season === s && ep.episode === e)) {
-      episodes.push({ season: s, episode: e, title: `Bölüm ${e}`, thumb: '' });
-    }
-  }
-  if (episodes.length === 0) episodes.push({ season: 1, episode: 1, title: 'Bölüm 1', thumb: '' });
-  episodes.sort((a, b) => (a.season - b.season) || (a.episode - b.episode));
+  if (!targetSlug || !streams.length) return [];
 
-  return {
-    id: `sz_${cleanSlug}`,
-    slug: `sz_${cleanSlug}`,
-    title,
-    poster,
-    description,
-    isDubbed: /dublaj/i.test(title),
-    totalEpisodes: episodes.length,
-    episodes
-  };
+  const dilLabel = isDub ? 'Türkçe Dublaj' : 'Türkçe Altyazı';
+  return streams.map((stream, idx) => {
+    const qLabel = stream.quality || '1080p';
+    const name = idx === 0 ? `Starfire · ${qLabel}` : `Starfire · ${qLabel} #${idx + 1}`;
+    return {
+      id: `sz_${targetSlug}_s${season}e${episode}_${isDub ? 'dub' : 'sub'}${idx > 0 ? `_${idx + 1}` : ''}`,
+      name,
+      displayName: name,
+      title: `${name} · ${dilLabel}`,
+      source: 'Starfire',
+      provider: 'Starfire',
+      streamUrl: stream.streamUrl,
+      url: stream.streamUrl,
+      rawStreamUrl: stream.streamUrl,
+      format: stream.isHls ? 'm3u8' : 'mp4',
+      isHls: Boolean(stream.isHls),
+      isDirectVideo: true,
+      oncedenDogrulandi: true,
+      quality: qLabel,
+      isDub,
+      dublaj: isDub,
+      trSes: isDub,
+      trAltyazi: !isDub,
+      dilDurumu: isDub ? 'dublaj' : 'altyazi',
+      headers: stream.headers,
+      subtitles: stream.subtitles || [],
+      getUrl: () => stream.streamUrl,
+    };
+  });
 }

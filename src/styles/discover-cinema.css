@@ -1,0 +1,92 @@
+/* ==========================================================================
+   CinePulse V4 — Detayli Kesif Profesyonel Ust Filtre UI
+   ========================================================================== */
+
+.discover-view .discover-header-card {
+  margin-bottom: 1.5rem;
+}
+
+.discover-view .discover-controls-wrap {
+  background: linear-gradient(180deg, rgba(16, 20, 30, 0.88) 0%, rgba(10, 13, 20, 0.92) 100%);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 22px !important;
+  padding: 1.25rem 1.4rem !important;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.discover-view .discover-segmented-deck {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 16px;
+  background: rgba(5, 7, 11, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 1.15rem;
+}
+
+.discover-view .discover-type-tab {
+  border-radius: 12px;
+  padding: 0.72rem 1rem;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: rgba(226, 232, 240, 0.72);
+  border: 1px solid transparent;
+  background: transparent;
+  transition: all 180ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.discover-view .discover-type-tab:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.discover-view .discover-type-tab.active {
+  background: linear-gradient(135deg, rgba(223, 255, 118, 0.2) 0%, rgba(223, 255, 118, 0.08) 100%);
+  border-color: rgba(223, 255, 118, 0.52);
+  color: #ebff96;
+  box-shadow: 0 6px 20px rgba(223, 255, 118, 0.14);
+}
+
+.discover-view select,
+.discover-view .discover-select {
+  color-scheme: dark;
+  background-color: rgba(8, 11, 17, 0.9) !important;
+  border: 1px solid rgba(255, 255, 255, 0.13) !important;
+  border-radius: 13px !important;
+  color: #f1f5f9 !important;
+  font-weight: 600;
+  padding: 0.68rem 1rem !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.discover-view select:hover,
+.discover-view select:focus {
+  border-color: rgba(223, 255, 118, 0.55) !important;
+  box-shadow: 0 0 0 3px rgba(223, 255, 118, 0.12) !important;
+  outline: none;
+}
+
+.discover-view select option {
+  background: #0b0e16;
+  color: #f1f5f9;
+}
+
+.discover-view .genre-pill,
+.discover-view .discover-genre-chip {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+  transition: all 160ms ease;
+}
+
+.discover-view .genre-pill.active,
+.discover-view .discover-genre-chip.active {
+  background: #dfff76;
+  color: #080a0d;
+  border-color: #dfff76;
+  font-weight: 800;
+}

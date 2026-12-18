@@ -69,13 +69,12 @@ function cizgi(tekrar = 3, gecikme = 0) {
 
 /* ── kayıt bütünlüğü (45 kayıt, hepsi taramaya açık) ── */
 
-test('kayıt: 58 sağlayıcı, kod adları tekil', () => {
+test('kayıt: eski kazıyıcılar temizlendi, KAYIT boş ve çakışmasız', () => {
   kayitKancasi(null);
   const durum = kayitDurumu();
   assert.equal(durum.toplam, KAYIT.size, 'aktif çekirdekler kayıtla birebir');
-  assert.ok(durum.toplam >= 24, 'en az 24 canlı element');
+  assert.equal(durum.toplam, 0, 'eski site kazıyıcı kayıtları kaldırılmış olmalı');
   assert.deepEqual(durum.cakisma, [], 'kod adı çakışmamalı');
-  assert.ok(durum.film > 0 && durum.dizi > 0);
 });
 
 test('kayıt: her kayıt kendi çekirdeğine sahip (indirgeme yok)', () => {
@@ -100,13 +99,10 @@ test('kayıt: anahtar = kahraman kodu, dosya adı kahraman adından türetilir',
 
 test('kayıt: tür süzgeci movie/tv/series doğru çalışır', () => {
   kayitKancasi(null);
-  assert.ok(kayitlar('movie').length > 0);
+  assert.deepEqual(kayitlar('movie'), []);
   assert.equal(kayitlar('tv').length, kayitlar('series').length, 'series tv ile aynı havuz');
-  const yalnizFilm = [...KAYIT.values()].find(k => k.turler.length === 1 && k.turler[0] === 'movie');
-  if (yalnizFilm) assert.equal(turDestekler(yalnizFilm, 'tv'), false);
-  // deterministik sıra
-  const adlar = kayitlar('movie').map(([ad]) => ad);
-  assert.deepEqual(adlar, [...adlar].sort((a, b) => a.localeCompare(b, 'tr')));
+  assert.equal(turDestekler({ turler: ['movie'] }, 'tv'), false);
+  assert.equal(turDestekler({ turler: ['tv'] }, 'series'), true);
 });
 
 /* ── sözleşme: normalize ──────────────────────────────────────────────── */
@@ -293,11 +289,10 @@ test('kaynakTara: tüm sağlayıcılar asılı kalsa da bütçe aşılmaz', asyn
 
 /* ── etiket katmanı ───────────────────────────────────────────────────── */
 
-test('etiket: kahraman kaynakları kahraman koduyla etiketlenir', () => {
-  const [ad, kayit] = kayitlar('movie')[0];
-  const aile = getSourceFamily({ id: `${kayit.onek}abc123` });
-  assert.equal(aile.alias, ad);
-  assert.equal(getAliasForId(`${kayit.onek}abc123`), ad);
+test('etiket: evrensel kaynakları Evrensel koduyla etiketlenir', () => {
+  const aile = getSourceFamily({ id: 'sp_evrensel_abc123' });
+  assert.equal(aile.alias, 'Evrensel');
+  assert.equal(getAliasForId('sp_evrensel_abc123'), 'Evrensel');
 });
 
 test('etiket: kısa dizi hatları korunur', () => {
@@ -324,7 +319,7 @@ test('etiket: hiçbir aile gerçek site adı taşımaz', () => {
 });
 
 test('etiket: kahraman ailelerinin sayısı kayıt sayısına eşit', () => {
-  const izl = SOURCE_FAMILIES.filter(a => a.prefixes.some(p => p.startsWith('sp_')));
+  const izl = SOURCE_FAMILIES.filter(a => a.alias !== 'Evrensel' && a.prefixes.some(p => p.startsWith('sp_')));
   assert.equal(izl.length, KAYIT.size);
 });
 
@@ -376,74 +371,42 @@ test('vendor: her çekirdek kayıtlı, obfuscation artığı yok', () => {
   }
 });
 
-test('vendor: çekirdekler kahraman koduyla etiketlenebilir (getStreams var)', () => {
-  const bir = fs.readFileSync(new URL('silicon.js', CEKIRDEK), 'utf8');
-  assert.match(bir, /globalThis\.getStreams|getStreams/);
-  assert.match(bir, /#EXTM3U/, 'HLS doğrulaması yerinde olmalı');
+test('vendor: diskte eski kazıyıcı kalmadı, KAYIT ile birebir (0)', () => {
+  kayitKancasi(null);
+  const dosyalar = fs.existsSync(CEKIRDEK) ? fs.readdirSync(CEKIRDEK).filter(f => f.endsWith('.js')) : [];
+  assert.equal(dosyalar.length, 0, `diskte eski çekirdek kalmamalı: ${dosyalar.join(', ')}`);
+  assert.equal(dosyalar.length, kayitDurumu().toplam);
 });
 /* ── canlı ölçüm kapısı (durum / KAPALI) ──────────────────────────────── */
 
-test('durum: her kayıt ölçüm alanı taşır, temiz 37+1 canlı / 8 kapalı mimari', () => {
+test('durum: boş KAYIT ile durumOzeti ve kaynakTara güvenle boş döner', async () => {
   kayitKancasi(null);
   const ozet = durumOzeti();
-  assert.equal(ozet.toplam, KAYIT.size);
-  assert.equal(ozet.toplam, 46);
-  assert.equal(ozet.canli, TEK_KAYNAK_MODU ? 1 : 38, TEK_KAYNAK_MODU
-    ? `tek kaynak modu (${TEK_KAYNAK_MODU}): başka canlı kalmamalı`
-    : '37 canlı çekirdek + Fluorine canlı kalmalı');
-  assert.equal(ozet.bilinmiyor, 0, 'ölçülmemiş kayıt kalmadı');
-  assert.equal(ozet.kapali, TEK_KAYNAK_MODU ? ozet.toplam - 1 : 8);
-  if (!TEK_KAYNAK_MODU) {
-    const canliAdlar = [...KAYIT.entries()].filter(([, k]) => k.durum === 'canli').map(([ad]) => ad).sort();
-    assert.deepEqual(
-      canliAdlar,
-      [
-        'Aluminum', 'Argon', 'Arsenic', 'Cadmium', 'Cerium', 'Cesium',
-        'Chromium', 'Cobalt', 'Copper', 'Fluorine', 'Gallium', 'Germanium',
-        'Iodine', 'Iron', 'Lanthanum', 'Lithium', 'Magnesium', 'Molybdenum',
-        'Neodymium', 'Nitrogen', 'Palladium', 'Potassium',
-        'Praseodymium', 'Promethium', 'Rhodium', 'Rhodium2',
-        'Ruthenium', 'Silicon', 'Silver', 'Sodium', 'Strontium', 'Sulfur',
-        'Tellurium', 'Titanium', 'Vanadium', 'Yttrium', 'Zinc', 'Zirconium',
-      ]
-    );
-  }
-  if (TEK_KAYNAK_MODU) {
-    const canliAdlar = [...KAYIT.entries()].filter(([, k]) => k.durum === 'canli').map(([ad]) => ad);
-    assert.deepEqual(canliAdlar, [TEK_KAYNAK_MODU], 'canlı liste yalnız tek kaynağı içermeli');
-    assert.ok(!kayitlar('movie').some(([ad]) => ad !== TEK_KAYNAK_MODU), 'film taramasına başka kaynak girmemeli');
-    assert.ok(!kayitlar('tv').some(([ad]) => ad !== TEK_KAYNAK_MODU), 'dizi taramasına başka kaynak girmemeli');
-  }
+  assert.equal(ozet.toplam, 0);
+  assert.equal(ozet.canli, 0);
+  assert.equal(ozet.bilinmiyor, 0);
+  assert.equal(ozet.kapali, 0);
+  const tara = await kaynakTara({ tur: 'movie', tmdbId: '550' });
+  assert.equal(tara.sonuc.size, 0);
+  assert.equal(tara.toplam, 0);
 });
 
-test('durum: kapalı kayıt taramaya girmez', () => {
-  const hepsi = kayitlar('movie').length;
-  const hedef = kayitlar('movie')[0][0];
-  const onceki = KAYIT.get(hedef)?.durum || 'bilinmiyor';
-  durumAyarla(hedef, 'kapali');
+test('durum: kapalı kayıt taramaya girmez ve canlı işaretlenen kayıt listede kalır', () => {
+  const hedef = 'TestGecici';
+  KAYIT.set(hedef, { onek: 'sp_testgecici_', dosya: 'testgecici.js', yukle: async () => {}, turler: ['movie', 'tv'], durum: 'canli' });
   try {
+    assert.ok(kayitlar('movie').some(([ad]) => ad === hedef));
+    durumAyarla(hedef, 'kapali');
     assert.ok(KAPALI.has(hedef));
     assert.ok(!kayitlar('movie').some(([ad]) => ad === hedef), 'kapalı kayıt listeden çıkmalı');
-    assert.equal(kayitlar('movie').length, hepsi - 1);
-  } finally {
-    durumAyarla(hedef, onceki);
-  }
-  assert.equal(kayitlar('movie').length, hepsi, 'yeniden açınca listeye dönmeli');
-});
-
-test('durum: canlı işaretlenen kayıt listede kalır', () => {
-  // Havuzda artik yalniz olculmus canli / olculmus kapali kayit var:
-  // canli isareti idempotent olmalı ve kapaliya donusmemeli.
-  const hedef = kayitlar('tv').find(([ad]) => KAYIT.get(ad)?.durum === 'canli')[0];
-  const taban = durumOzeti().canli;
-  durumAyarla(hedef, 'canli');
-  try {
-    assert.equal(durumOzeti().canli, taban, 'canlı işareti sayıyı şişirmemeli');
-    assert.ok(kayitlar('tv').some(([ad]) => ad === hedef));
+    durumAyarla(hedef, 'canli');
+    assert.ok(!KAPALI.has(hedef));
+    assert.ok(kayitlar('tv').some(([ad]) => ad === hedef), 'yeniden açınca listeye dönmeli');
     durumAyarla(hedef, 'bilinmiyor');
     assert.ok(kayitlar('tv').some(([ad]) => ad === hedef), 'bilinmeyen de taramaya girer');
   } finally {
-    durumAyarla(hedef, 'canli');
+    KAPALI.delete(hedef);
+    KAYIT.delete(hedef);
   }
 });
 

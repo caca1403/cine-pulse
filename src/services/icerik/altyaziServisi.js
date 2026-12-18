@@ -549,6 +549,10 @@ export async function altyaziAdaylari({ imdbId, tmdbId, title, type = 'movie', s
 
   const adaylar = await v3Adaylari({ imdb, type, season, episode, timeoutMs });
   const trVar = adaylar.some(a => a.dil === 'tr');
+  if (trVar) {
+    kaynakOnbellek.set(anahtar, adaylar);
+    return adaylar;
+  }
 
   // Sunucu/istemci yedeği: imdb hiç yoksa ya da v3 Türkçe/İngilizce'yi
   // bulamadıysa. Sıra: (a) worker ara modu (yeni dağıtım varsa TMDB çözümlemesi
@@ -647,7 +651,9 @@ export async function nativeAltyazilariHazirla(icerik, { enFazla = 3, timeoutMs 
     if (!hepsi.length) return [];
     const trList = hepsi.filter(a => (a.dil || 'tr') === 'tr');
     const enList = hepsi.filter(a => a.dil === 'en');
-    const deadline = t0 + Math.max(2600, timeoutMs);
+    // Indirme butcesini aday arama bittikten SONRA baslat (yoksa yavas yan servisler
+    // t0+timeoutMs penceresini tuketip hazir OpenSubtitles TR indirmesini oldurur).
+    const deadline = Date.now() + Math.max(3500, timeoutMs);
     const dene = async (liste, bitis) => {
       for (const a of liste.slice(0, 2)) {
         for (let deneme = 0; deneme < 2; deneme++) {

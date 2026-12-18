@@ -10,6 +10,19 @@ import {
   GENRE_MAP_MOVIE
 } from '../services/icerik/tmdbApi.js';
 import { renderMediaCard, attachMediaCardEvents } from '../components/ui/MediaCard.js';
+import '../styles/discover-cinema.css';
+
+function findScrollRoot(el) {
+  let cur = el?.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const overflowY = getComputedStyle(cur).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
 
 const discoverCache = {
   currentType: 'tv',
@@ -209,6 +222,9 @@ export async function renderDiscoverView(initialType = 'tv') {
       const sentinel = container.querySelector('#discover-sentinel');
       const spinner = sentinel ? sentinel.querySelector('.spin-loader') : null;
 
+      window.__discoverCleanup?.();
+      window.__discoverCleanup = null;
+
       if (platformSelect) {
         platformSelect.addEventListener('change', () => {
           currentPlatform = platformSelect.value || null;
@@ -245,12 +261,17 @@ export async function renderDiscoverView(initialType = 'tv') {
         });
       };
 
+      let isDestroyed = false;
+      let hasFetchError = false;
+      let rafId = 0;
+      let observer = null;
       let currentFetchId = 0;
 
       const fetchContent = async (reqFetchId) => {
-        const myFetchId = reqFetchId || currentFetchId;
-        if (isLoading || discoverCache.isExhausted) return;
+        const myFetchId = reqFetchId ?? currentFetchId;
+        if (isDestroyed || isLoading || discoverCache.isExhausted || myFetchId !== currentFetchId) return;
         isLoading = true;
+        let hadError = false;
 
         if (spinner) spinner.style.display = 'block';
 
@@ -287,8 +308,8 @@ export async function renderDiscoverView(initialType = 'tv') {
             withNetworks: currentPlatform
           });
 
-          // Discard stale responses if filter changed while fetching
-          if (myFetchId !== currentFetchId) return;
+          // Discard stale responses if filter changed or view unmounted while fetching
+          if (isDestroyed || myFetchId !== currentFetchId) return;
 
           if (spinner) spinner.style.display = 'none';
 
@@ -317,7 +338,9 @@ export async function renderDiscoverView(initialType = 'tv') {
 
           discoverCache.currentPage = pageToFetch + 1;
         } catch (err) {
-          if (myFetchId !== currentFetchId) return;
+          if (isDestroyed || myFetchId !== currentFetchId) return;
+          hadError = true;
+          if (pageToFetch === 1) hasFetchError = true;
           console.error('Discover fetch error:', err);
           if (spinner) spinner.style.display = 'none';
           if (pageToFetch === 1 && (!discoverCache.allItems || discoverCache.allItems.length === 0)) {
@@ -339,13 +362,29 @@ export async function renderDiscoverView(initialType = 'tv') {
           if (myFetchId === currentFetchId) {
             isLoading = false;
             if (spinner) spinner.style.display = 'none';
+            if (!isDestroyed && !hadError) {
+              if (rafId) cancelAnimationFrame(rafId);
+              rafId = requestAnimationFrame(checkNearSentinel);
+            }
           }
         }
       };
 
+      const checkNearSentinel = () => {
+        if (isDestroyed || !sentinel || !sentinel.isConnected || isLoading || discoverCache.isExhausted || hasFetchError) return;
+        if (sentinel.getBoundingClientRect().top <= window.innerHeight + 1000) {
+          fetchContent(currentFetchId);
+        }
+      };
+
       const resetAndFetch = () => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         currentFetchId++;
         const myFetchId = currentFetchId;
+        hasFetchError = false;
         discoverCache.currentPage = 1;
         discoverCache.allItems = [];
         discoverCache.isExhausted = false;
@@ -363,36 +402,41 @@ export async function renderDiscoverView(initialType = 'tv') {
       // Initial Render
       renderGenreBar();
       if (!hasCachedItems) {
-        fetchContent();
+        fetchContent(currentFetchId);
+      } else {
+        attachMediaCardEvents(grid);
+        renderIcons();
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(checkNearSentinel);
       }
 
       // 1. Infinite scroll observer
-      let observer = null;
       if (sentinel && 'IntersectionObserver' in window) {
         observer = new IntersectionObserver((entries) => {
-          if (entries[0].isIntersecting) {
-            fetchContent();
+          if (isDestroyed || !sentinel.isConnected || isLoading || discoverCache.isExhausted || hasFetchError) return;
+          if (entries.some((entry) => entry.isIntersecting)) {
+            fetchContent(currentFetchId);
           }
-        }, { rootMargin: '0px 0px 600px 0px' });
+        }, {
+          root: findScrollRoot(sentinel),
+          rootMargin: '0px 0px 1200px 0px'
+        });
         observer.observe(sentinel);
       }
 
-      // 2. High-performance scroll listener fallback for all mobile & desktop browsers
-      const handleWindowScroll = () => {
-        if (isLoading || discoverCache.isExhausted) return;
-        const scrollY = window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0;
-        const windowHeight = window.innerHeight;
-        const docHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
-
-        if (scrollY + windowHeight >= docHeight - 700) {
-          fetchContent();
-        }
-      };
-
-      window.addEventListener('scroll', handleWindowScroll, { passive: true });
+      // 2. Viewport-relative scroll/resize fallback (capture: true catches inner container scroll)
+      window.addEventListener('scroll', checkNearSentinel, { passive: true, capture: true });
+      window.addEventListener('resize', checkNearSentinel, { passive: true });
       window.__discoverCleanup = () => {
+        isDestroyed = true;
+        currentFetchId++;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
         observer?.disconnect();
-        window.removeEventListener('scroll', handleWindowScroll);
+        window.removeEventListener('scroll', checkNearSentinel, { capture: true });
+        window.removeEventListener('resize', checkNearSentinel);
       };
 
       // Filter listeners

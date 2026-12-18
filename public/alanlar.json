@@ -40,8 +40,10 @@
       "mirrors": []
     },
     "Silicon": {
-      "primary": "https://www.hdfilmizle.best",
-      "mirrors": []
+      "primary": "https://www.hdfilmizle.live",
+      "mirrors": [
+        "https://www.hdfilmizle.best"
+      ]
     },
     "Sulfur": {
       "primary": "https://dizisol.com",
@@ -223,6 +225,10 @@
     },
     "Promethium": {
       "primary": "https://dizilab.cc",
+      "mirrors": []
+    },
+    "Flash": {
+      "primary": "https://roketdizi.life",
       "mirrors": []
     }
   }

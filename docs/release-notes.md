@@ -1,3 +1,23 @@
+## CinePulse v2.5.5 (versionCode 255)
+
+### Kaynak Motoru ve Yerleşik Sağlayıcılar
+- **Otomatik Alan Adı Keşfi (`hdfcDomain.js`, `electron/main.cjs`, `genelCozucu.js`):** HDFilmCehennemi birincil adresi `hdfilmcehennemi.ws` olarak güncellendi; uzantı değişimi veya BTK/ISP engeli durumunda topluluk listeleri ve öncelikli 31 uzantılık TLD matrisi üzerinden gerçek CMS imzası doğrulamalı otomatik keşif ve kalıcı kayıt (`userData/hdfc-live-domain.json`, `localStorage`) eklendi.
+- **Önbellekten İzole HDFilmCehennemi Hattı ve TMDB Kimlik Tamamlama (`evrenselDublaj.js`, `providerAggregator.js`, `tmdbApi.js`):** HDFC taraması paylaşımlı önbellekten bağımsızlaştırılarak 0. ms'de canlı başlatılacak şekilde ayrıldı. Ana Sayfa, Devam Et veya Kütüphane kartlarından eksik `imdbId`/`originalTitle` ile açılan içerikler için `tmdbKimlikGetir` üzerinden hızlı kimlik ve orijinal ad tamamlaması eklendi.
+- **Yerleşik 6 Yeni Sağlayıcı Motoru (`ozelKaynakMotoru.js`, `canliEklentiMotoru.js`):** `Pulse Ekran` (`ddizimom.biz`), `Pulse Süper` (`superfilmizle2.icu`, film + dizi), `Pulse Çift` (`dizibal.org`), `Pulse Best` (`hdfilmizle.best`), `Pulse Kore` (`dizikorea3.com`) ve `Pulse Mavi` (`japierdolevid.com`, WebCrypto AES-CBC) 3. parti eklenti bağımlılığı olmadan yerleşik hale getirildi; ortak `resolvePilavyerFromPage`, `probeMasterAudioAndQuality` ve `getIzlelanDomain` yardımcıları eklendi.
+- **Kısa Dizi Dikey Oynatıcı ve Hatlar (`VerticalDramaPlayer.js`, `providerAggregator.js`):** Dora, Rhea, Nova, Vega ve Starfire kısa dizi hatları masaüstü ve Android ortak akışında korundu.
+
+### Medya Sunucusu, HLS ve Oynatıcı Düzeltmeleri
+- **HLS Zaman Damgası ve Segment Zaman Aşımı (`server/mediaServer.js`):** `blueflix.top` master playlist sıralaması 720p öncelikli ve baştaki `#EXT-X-DISCONTINUITY` etiketi temizlenecek şekilde düzenlenerek 1080p PTS kayması kaynaklı ilk kare donması giderildi; sayısal `.txt` segmentler için doğrudan segment zaman aşımı 25 sn'ye çıkarıldı.
+- **OpenSubtitles Zamanlama ve Öncelik (`altyaziServisi.js`, `PlayerModal.js`):** Android ve masaüstünde `nativeAltyazilariHazirla` zaman aşımı aday listesi alındıktan sonra başlayacak şekilde düzeltildi; Türkçe eşleşme bulunduğunda v3 adayları bekletilmeden döndürülüyor.
+
+### Android Yerel Katman (`android/app/src/main/java/com/cinepulse/studio/`)
+- **Yerel DoH + SNI Geçidi ve Sayfa Çözücü (`NativeMediaGateway.java`, `NativePageResolver.java`):** `dns.google` ve `cloudflare-dns.com` destekli DoH + SNI çözümlemesi eklendi; `hdfcRecoverJs` ana sayfada da koşulsuz tetiklenecek şekilde güncellendi.
+- **Oynatıcı Arayüzü ve Ses Etiketi (`NativePlayerView.java`):** Etiketsiz tek kanallı akışlarda hatalı "Türkçe (Dublaj) · Mono" etiketi "Orijinal dil" olarak düzeltildi; açılış ekranında harf kırpılmasına yol açan `WRAP_CONTENT` yerleşimi `MATCH_PARENT` yapıldı.
+
+### Paketler
+- `version`: `2.5.5`, `versionCode`: `255` (mevcut kalıcı Android imza anahtarıyla önceki sürümlerin üzerine doğrudan kurulur).
+- Dağıtımlar: Android APK, Windows NSIS EXE, Linux DEB ve Linux Flatpak.
+
 ## CinePulse v2.5.3 — 38 Canlı Çekirdek, OTA Nöbetçi, Dublaj & Oynatıcı Güncellemesi
 
 ### 🚀 2.5.3 Değişiklikleri

@@ -28,6 +28,10 @@ import { createRoomSyncController } from './playerRoomSync.js';
    ========================================================================== */
 
 import { getStreamingServers, getStreamingServersProgressive, sesTipiBul, sesTipiEtiketi } from '../../services/kaynak/providerAggregator.js';
+import { icerikOnIsit } from '../../services/kaynak/canliEklentiMotoru.js';
+if (typeof window !== 'undefined') {
+  import('../../styles/player-cinema.css').catch(() => {});
+}
 import { kaynakCoz } from '../../providers/vekil.js';
 
 /* ── Eklenti/sağlayıcı katmanı söküldü ──────────────────────────────────────
@@ -125,7 +129,6 @@ import { getFlowPilotTercih, setFlowPilotTercih, getCodecTercih, setCodecTercih,
 import { akışOtopilotu, aileKodu, nedenMetni } from '../../services/altyapi/flowPilot.js';
 import { showToast } from '../ui/Toast.js';
 import { returnToDecisionRoomModal } from '../modals/DecisionRoomModal.js';
-import * as traktService from '../../services/icerik/traktService.js';
 import * as anilistService from '../../services/icerik/anilistService.js';
 import { hariciOynaticiModuAcik, hariciOynaticidaAc } from '../../services/oynatici/hariciOynatici.js';
 import { jenerikDurumKur } from '../../services/oynatici/jenerikAtla.js';
@@ -239,6 +242,7 @@ export async function openPlayerModal({
   isAnime = false,
   isSeries: initialIsSeries = null,
   tmdbId,
+  imdbId = '',
   title = '',
   seriesTitle = '',
   originalTitle = '',
@@ -1108,7 +1112,7 @@ export async function openPlayerModal({
       ...(kaynakTarifi ? { preferredSource: kaynakTarifi } : {})
     });
 
-    // Trakt.tv Real-Time Scrobble
+    // Anime izlemeleri AniList'e işlenir; genel cihazlar arası senkron P2P deviceSyncService tarafından otomatik yapılır.
     try {
       const mediaPayload = {
         tmdbId,
@@ -1120,14 +1124,6 @@ export async function openPlayerModal({
         season: isSeries ? currentSeason : undefined,
         episode: isSeries ? currentEpisode : undefined
       };
-      if (completedStatus) {
-        traktService.scrobbleStop(mediaPayload, progressPercent);
-      } else if (isPaused) {
-        traktService.scrobblePause(mediaPayload, progressPercent);
-      } else {
-        traktService.scrobbleStart(mediaPayload, progressPercent);
-      }
-      // Anime izlemeleri AniList'e de işlenir (idMal TMDB harici kimlikten çözülür).
       anilistService.anilistScroble(mediaPayload, completedStatus, isPaused);
     } catch (_) { }
   };
@@ -1209,7 +1205,7 @@ export async function openPlayerModal({
   };
   let isSearching = true;
   let hasPlayerStartedPlaying = false;
-  let currentImdbId = null; // Resolved asynchronously when available
+  let currentImdbId = String(imdbId || '').trim() || null; // Resolved asynchronously when available
   const roomCtrl = createRoomSyncController({
     roomSync,
     modalContainer,
@@ -5456,58 +5452,92 @@ export async function openPlayerModal({
     let bingeDismissed = false;
     let bingeCountdown = 5;
 
+    const resolveNextEpisodeTarget = () => {
+      const epCount = getSeasonEpisodeCount(currentSeason);
+      if (epCount > 0 && currentEpisode >= epCount) {
+        if (currentSeasonsList.some(s => Number(s.season_number) === Number(currentSeason) + 1)) {
+          return { season: Number(currentSeason) + 1, episode: 1 };
+        }
+        return null;
+      }
+      return { season: Number(currentSeason), episode: Number(currentEpisode) + 1 };
+    };
+
     const triggerNextEpisode = () => {
       if (bingeTimer) {
         clearInterval(bingeTimer);
         bingeTimer = null;
       }
       if (bingeCard) bingeCard.classList.add('hidden');
-      const nextBtn = document.getElementById('btn-next-episode');
-      if (nextBtn) {
-        showToast('Sonraki bölüme geçiliyor...', 'info');
-        nextBtn.click();
+      const target = resolveNextEpisodeTarget();
+      if (target) {
+        showToast(`S${target.season} · B${target.episode} açılıyor...`, 'info');
+        switchEpisodeInPlayer(target.season, target.episode);
       }
     };
 
-    // Post-play kartı (Netflix Öneri #2): 'beklet' kararında gösterilir.
-    // finalBolumMu parametre olarak gelir — ended kapsamındaki const'a erişim yoktu (ReferenceError düzeltmesi).
+    // Bölüm bittiğinde detaya atmadan doğrudan oynatıcı içinde 5 sn geri sayım
+    // ("Şimdi Geç" = anında geç, "İptal" = oynatıcıyı kapatıp detay sayfasına dön).
     const showPostPlayCard = (finalBolumMu) => {
       if (bingeCard) bingeCard.classList.add('hidden');
-      const baslik = finalBolumMu
+      const existingCard = wrapper.querySelector('#custom-post-play-card');
+      if (existingCard) existingCard.remove();
+      const target = finalBolumMu ? null : resolveNextEpisodeTarget();
+      const isFinal = !target;
+      let kalan = 5;
+      const baslik = isFinal
         ? 'Sezon tamamlandı'
-        : `${currentSeason}. Sezon ${currentEpisode + 1}. Bölüm geliyor`;
-      const aciklama = finalBolumMu ? 'İzlediğin için teşekkürler.' : 'Hazır olduğunda devam et.';
+        : `Bölüm bitti · S${target.season} B${target.episode} başlıyor`;
+      const aciklama = isFinal
+        ? 'İzlediğin için teşekkürler.'
+        : `<span id="post-play-countdown">${kalan}</span> saniye içinde sonraki bölüme geçiliyor...`;
       const cardHtml = `
         <div id="custom-post-play-card" class="post-play-card" role="dialog" aria-labelledby="post-play-title">
           <div class="post-play-body">
-            <span class="post-play-tag">Sıradaki</span>
+            <span class="post-play-tag">${isFinal ? 'Final' : 'Sonraki Bölüm'}</span>
             <h3 class="post-play-title" id="post-play-title">${baslik}</h3>
             <p class="post-play-sub">${aciklama}</p>
           </div>
           <div class="post-play-actions">
-            <button id="post-play-resume" class="post-play-main-btn" type="button">${finalBolumMu ? 'Kapat' : 'Şimdi Oynat'}</button>
+            <button id="post-play-resume" class="post-play-main-btn" type="button">${isFinal ? 'Detaya Dön' : 'Şimdi Geç'}</button>
             <button id="post-play-cancel" class="post-play-cancel-btn" type="button">İptal</button>
           </div>
         </div>
       `;
-      // innerHTML += video elemanını ve içindeki tüm dinleyicileri yeniden yaratırdı — beforeend güvenli.
       wrapper.insertAdjacentHTML('beforeend', cardHtml);
       const card = wrapper.querySelector('#custom-post-play-card');
       if (!card) return;
       let kapandi = false;
+      let tickInterval = null;
       const removeCard = () => {
         if (kapandi) return;
         kapandi = true;
-        clearTimeout(postPlayTimer);
+        if (tickInterval) { clearInterval(tickInterval); tickInterval = null; }
         card.remove();
       };
-      const postPlayTimer = setTimeout(removeCard, 8000);
-      document.getElementById('post-play-resume')?.addEventListener('click', () => {
+      if (!isFinal) {
+        tickInterval = setInterval(() => {
+          kalan -= 1;
+          const el = card.querySelector('#post-play-countdown');
+          if (el) el.textContent = String(Math.max(0, kalan));
+          if (kalan <= 0) {
+            removeCard();
+            switchEpisodeInPlayer(target.season, target.episode);
+          }
+        }, 1000);
+      }
+      card.addEventListener('click', (e) => e.stopPropagation());
+      card.querySelector('#post-play-resume')?.addEventListener('click', (e) => {
+        e.stopPropagation();
         removeCard();
-        if (!finalBolumMu) triggerNextEpisode();
+        if (isFinal) closeModal();
+        else switchEpisodeInPlayer(target.season, target.episode);
       });
-      document.getElementById('post-play-cancel')?.addEventListener('click', removeCard);
-      card.addEventListener('click', (e) => { if (e.target === card) removeCard(); });
+      card.querySelector('#post-play-cancel')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeCard();
+        closeModal();
+      });
     };
 
     if (bingeJumpBtn) {
@@ -5748,31 +5778,13 @@ export async function openPlayerModal({
           detail: { roomCode: roomSync.roomCode, mediaId: roomSync.mediaId, type: roomSync.type, season: currentSeason, episode: currentEpisode }
         }));
       }
-      // Sıradaki Bölüm politikası (Netflix Öneri #2) — yalnızca dizilerde çalışır, film sessiz biter.
+      // Bölüm bittiğinde detaya atma: doğrudan 5 sn geri sayımla sonraki bölüme geç
+      // (kullanıcı İptal derse oynatıcı kapanıp detaya döner).
       if (isSeries) {
         const currentSeasonEpCount = getSeasonEpisodeCount(currentSeason);
-        const hasNextSeason = currentSeasonsList.some(s => s.season_number === currentSeason + 1);
-        const finalBolumMu = currentEpisode >= currentSeasonEpCount && !hasNextSeason;
-        const policy = evaluateNextEpisode({
-          autoplayNext: otoSonrakiAçık,
-          kalanSn: Math.max(0, Math.ceil((videoEl.duration || 0) - (videoEl.currentTime || 0))),
-          sezonMu: true,
-          finalBolumMu,
-          kullaniciEtkilestimi: hasSkippedIntro,
-        });
-        switch (policy.gec) {
-          case 'kapat':
-            // Ayar kapalı — ilerleme zaten kaydedildi, otomatik geçiş yok.
-            showToast('Otomatik geçiş kapalı — sonraki bölümü kendin seçebilirsin.', 'info');
-            break;
-          case 'beklet':
-            showPostPlayCard(finalBolumMu);
-            break;
-          case 'otomatik':
-          default:
-            triggerNextEpisode();
-            break;
-        }
+        const hasNextSeason = currentSeasonsList.some(s => Number(s.season_number) === Number(currentSeason) + 1);
+        const finalBolumMu = currentSeasonEpCount > 0 && currentEpisode >= currentSeasonEpCount && !hasNextSeason;
+        showPostPlayCard(finalBolumMu);
       }
       startRoomFinishDecision();
     });
@@ -7542,7 +7554,7 @@ export async function openPlayerModal({
               ]),
             Promise.race([
               nativeAltyazilariHazirla(altyaziGirdisi, { enFazla: 3, srv }).catch(() => []),
-              new Promise((cozum) => setTimeout(() => cozum([]), 6000))
+              new Promise((cozum) => setTimeout(() => cozum([]), 9500))
             ])
           ]);
           if (closed || playbackRun !== playbackGeneration) return;
@@ -7649,7 +7661,7 @@ export async function openPlayerModal({
               ]),
             Promise.race([
               nativeAltyazilariHazirla(altyaziGirdisi, { enFazla: 3, srv }).catch(() => []),
-              new Promise((cozum) => setTimeout(() => cozum([]), 6000))
+              new Promise((cozum) => setTimeout(() => cozum([]), 9500))
             ])
           ]);
           if (closed || playbackRun !== playbackGeneration) return;
@@ -8505,9 +8517,41 @@ export async function openPlayerModal({
     /* 1.8 sn'lik erken deneme: karar noktası tek yerde (ilkOynatmaKarariVer).
        Tercih bekleniyorsa erken karar VERİLMEZ; son tarih zamanlayıcısı ve
        onUpdate kararı garanti eder. */
+    const preheatNextEpisode = () => {
+      if (!isSeries || !tmdbId || isOfflinePlayback || closed) return;
+      const epCnt = getSeasonEpisodeCount(currentSeason);
+      let nextS = Number(currentSeason);
+      let nextE = Number(currentEpisode) + 1;
+      if (epCnt > 0 && currentEpisode >= epCnt) {
+        if (currentSeasonsList.some(s => Number(s.season_number) === Number(currentSeason) + 1)) {
+          nextS = Number(currentSeason) + 1;
+          nextE = 1;
+        } else {
+          return;
+        }
+      }
+      const snapS = Number(currentSeason);
+      const snapE = Number(currentEpisode);
+      setTimeout(() => {
+        if (closed || Number(currentSeason) !== snapS || Number(currentEpisode) !== snapE) return;
+        icerikOnIsit({
+          type: 'tv',
+          tmdbId: String(tmdbId),
+          imdbId: String(currentImdbId || ''),
+          title: cleanSeriesName,
+          originalTitle: originalTitle || cleanSeriesName,
+          year: year || '',
+          season: nextS,
+          episode: nextE,
+        });
+      }, 2200);
+    };
+    preheatNextEpisode();
+
     const fastPlaybackTimer = setTimeout(() => {
       if (closed || generation !== discoveryGeneration || hasPlayerStartedPlaying) return;
-      ilkOynatmaKarariVer(true);
+      const toplam = (categorizedServers.dubbed || []).length + (categorizedServers.subtitled || []).length;
+      if (toplam > 0) ilkOynatmaKarariVer(true);
     }, 950);
 
     // Eklenti satırları — sağlayıcı havuzuna KARIŞMAZ; dropdown'da kendi
@@ -8552,6 +8596,7 @@ export async function openPlayerModal({
       title: cleanSeriesName,
       seriesTitle: cleanSeriesName,
       originalTitle,
+      year: year || '',
       season: currentSeason,
       episode: currentEpisode,
       signal: discoveryAbortController?.signal || null,
@@ -8828,6 +8873,12 @@ export async function openPlayerModal({
 
       const titleEl = document.getElementById('player-modal-title');
       if (titleEl) titleEl.textContent = getDisplayTitle();
+      try { document.title = `${cleanSeriesName} • S${currentSeason} B${currentEpisode}`; } catch (_) {}
+      const epLabelEl = document.getElementById('player-ep-nav-label');
+      if (epLabelEl) epLabelEl.textContent = `S${currentSeason} · B${currentEpisode}`;
+      modalContainer.querySelectorAll('[data-ep-badge], .player-ep-badge, .cp-player-ep-label').forEach((el) => {
+        el.textContent = `S${currentSeason} · B${currentEpisode}`;
+      });
       try { refreshHeaderEpNav(); } catch (_) { }
 
       const resumeBadge = document.getElementById('player-resume-time-badge');

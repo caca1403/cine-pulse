@@ -18,6 +18,7 @@ import { getBestBackdrop, baslikLogosu } from '../../services/icerik/fanartServi
 import { kur as hoverOnizlemeKur, temizle as hoverOnizlemeDurdur } from '../../services/kesif/hoverOnizleme.js';
 import { tmdbBilgiTohumla } from '../../providers/ortakCekirdek.js';
 import { kaynaklariIsit } from '../../services/kaynak/kaynakOnIsitma.js';
+import { icerikOnIsit } from '../../services/kaynak/canliEklentiMotoru.js';
 
 const KNOWN_ANIME_KEYWORDS = STORAGE_ANIME_KEYWORDS || [
   'anime', 'kimetsu', 'yaiba', 'iblis keser', 'demon slayer', 'naruto', 'boruto', 'shingeki', 'attack on titan'
@@ -293,6 +294,16 @@ export function renderMediaCard(item, options = {}) {
           onload="this.classList.remove('cp-skeleton');this.classList.add('cp-anim-in')"
           onerror="this.onerror=null;this.src='${SINEFLIX_POSTER_FALLBACK}'"
         />
+        ${backdropPath ? `
+          <img
+            src="${fallbackLandscapeUrl}"
+            alt=""
+            aria-hidden="true"
+            class="card-backdrop-img"
+            loading="lazy"
+            decoding="async"
+          />
+        ` : ''}
         
         <div class="card-glass-glow"></div>
 
@@ -314,9 +325,19 @@ export function renderMediaCard(item, options = {}) {
           </button>
         </div>
 
-        <!-- Alt gradyan: AFİŞ TEMİZ KALIR, üzerine hiçbir metin/logo basılmaz.
-             Başlık ve bilgi, afişin ALTINDAKİ şeritte yaşar (kart tasarımı v2). -->
         <div class="card-bottom-cinematic-overlay" aria-hidden="true"></div>
+
+        <!-- Netflix tarzi genisleyen yatay onizleme icindeki resmi logo + ozet katmani -->
+        <div class="card-expand-overlay">
+          <img class="card-title-logo card-expand-logo" alt="" aria-hidden="true" hidden />
+          <div class="card-expand-title">${title}</div>
+          <div class="card-expand-meta">
+            ${year ? `<span>${year}</span><span>·</span>` : ''}
+            <span>${detailedTypeLabel}</span>
+            ${rating ? `<span>·</span><span class="card-expand-rating">★ ${rating}</span>` : ''}
+          </div>
+          ${item.overview ? `<p class="card-expand-overview">${String(item.overview).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])}</p>` : ''}
+        </div>
 
         <!-- Progress Bar at bottom if watch in progress -->
         ${progressPercent > 0 && !isCompleted ? `
@@ -328,7 +349,6 @@ export function renderMediaCard(item, options = {}) {
 
       <!-- Kart bilgi şeridi: tek satır temiz başlık + sade meta satırı -->
       <div class="card-info">
-        <img class="card-title-logo" alt="" aria-hidden="true" hidden />
         <h3 class="card-title" title="${title}">${title}</h3>
         <div class="card-meta">
           ${year ? `<span class="card-year-tag">${year}</span><span class="card-meta-dot" aria-hidden="true">·</span>` : ''}
@@ -351,6 +371,120 @@ export function attachMediaCardEvents(container) {
   if (container._hasMediaEventsDelegated) return;
   container._hasMediaEventsDelegated = true;
   let suppressCardNavigationUntil = 0;
+
+  // Netflix dikey -> yatay genisleme (160ms hover-intent, hizli kaydirmada titreme yapmaz)
+  let hoverExpandTimer = null;
+  let activeExpandedCard = null;
+  const collapseExpanded = () => {
+    if (hoverExpandTimer) { clearTimeout(hoverExpandTimer); hoverExpandTimer = null; }
+    if (activeExpandedCard) {
+      activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+      activeExpandedCard = null;
+    }
+  };
+  container.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') return;
+    const wrap = e.target.closest('.continue-card-wrapper, .library-card-wrapper');
+    const card = e.target.closest('.media-card') || (wrap && wrap.querySelector('.media-card'));
+    if (!card || card === activeExpandedCard) return;
+    if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = setTimeout(() => {
+      if (activeExpandedCard && activeExpandedCard !== card) {
+        activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+      }
+      card.classList.remove('expand-align-left', 'expand-align-right');
+      try {
+        const rect = card.getBoundingClientRect();
+        if (rect.left < 130) card.classList.add('expand-align-left');
+        else if (window.innerWidth - rect.right < 130) card.classList.add('expand-align-right');
+      } catch (_) {}
+      card.classList.add('is-expanded');
+      activeExpandedCard = card;
+      // Hover'da 300ms acilis icin sessizce on-isit
+      const tid = card.dataset.tmdbid || card.dataset.id || '';
+      if (tid && !/^(ddz_|dml_)/.test(tid)) {
+        icerikOnIsit({
+          type: card.dataset.isseries === 'true' ? 'tv' : 'movie',
+          tmdbId: tid,
+          title: decodeURIComponent(card.dataset.title || ''),
+          originalTitle: decodeURIComponent(card.dataset.originaltitle || ''),
+          year: card.dataset.year || '',
+          season: Number(card.dataset.season) || 1,
+          episode: Number(card.dataset.episode) || 1,
+        });
+      }
+    }, 170);
+  });
+  container.addEventListener('pointerout', (e) => {
+    if (e.pointerType === 'touch') return;
+    const wrap = e.target.closest('.continue-card-wrapper, .library-card-wrapper');
+    const card = e.target.closest('.media-card') || (wrap && wrap.querySelector('.media-card'));
+    if (!card) return;
+    if (e.relatedTarget && (card.contains(e.relatedTarget) || (wrap && wrap.contains(e.relatedTarget)))) return;
+    if (hoverExpandTimer) { clearTimeout(hoverExpandTimer); hoverExpandTimer = null; }
+    if (card === activeExpandedCard) {
+      card.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+      activeExpandedCard = null;
+    }
+  });
+  container.addEventListener('scroll', collapseExpanded, true);
+
+  // Dokunmatik (APK / Tablet): Parmak imlecin yerini alir.
+  // Karta 220ms basili tutunca yana dogru genisler (kaydirma baslarsa iptal olur);
+  // disina dokununca veya kaydirinca kapanir.
+  let touchHoldTimer = null;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  const clearTouchHold = () => {
+    if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; }
+  };
+  container.addEventListener('touchstart', (e) => {
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    const card = e.target.closest('.media-card');
+    if (!card) {
+      collapseExpanded();
+      return;
+    }
+    if (activeExpandedCard && activeExpandedCard !== card) {
+      collapseExpanded();
+    }
+    if (card.classList.contains('is-expanded')) return;
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    clearTouchHold();
+    touchHoldTimer = setTimeout(() => {
+      touchHoldTimer = null;
+      if (activeExpandedCard && activeExpandedCard !== card) {
+        activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+      }
+      card.classList.add('is-expanded');
+      activeExpandedCard = card;
+      suppressCardNavigationUntil = Date.now() + 420;
+      const tid = card.dataset.tmdbid || card.dataset.id || '';
+      if (tid && !/^(ddz_|dml_)/.test(tid)) {
+        icerikOnIsit({
+          type: card.dataset.isseries === 'true' ? 'tv' : 'movie',
+          tmdbId: tid,
+          title: decodeURIComponent(card.dataset.title || ''),
+          originalTitle: decodeURIComponent(card.dataset.originaltitle || ''),
+          year: card.dataset.year || '',
+          season: Number(card.dataset.season) || 1,
+          episode: Number(card.dataset.episode) || 1,
+        });
+      }
+    }, 220);
+  }, { passive: true });
+  container.addEventListener('touchmove', (e) => {
+    if (!touchHoldTimer) return;
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    if (Math.abs(t.clientX - touchStartX) > 10 || Math.abs(t.clientY - touchStartY) > 10) {
+      clearTouchHold();
+    }
+  }, { passive: true });
+  container.addEventListener('touchend', clearTouchHold, { passive: true });
+  container.addEventListener('touchcancel', clearTouchHold, { passive: true });
 
   container.addEventListener('click', (e) => {
     if (Date.now() < suppressCardNavigationUntil) {
