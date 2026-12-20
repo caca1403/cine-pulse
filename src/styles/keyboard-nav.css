@@ -1,0 +1,80 @@
+/* ==========================================================================
+   CinePulse — Tam Klavye Navigasyonu Odak Halkası ve Kısayol Paneli
+   ========================================================================== */
+
+html.cp-kb-mode :focus-visible,
+html.cp-kb-mode .cp-kb-focus {
+  outline: 2.5px solid #dfff76 !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 5px rgba(223, 255, 118, 0.22), 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+  border-radius: 10px;
+  transition: outline-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+}
+
+html.cp-kb-mode .media-card.cp-kb-focus,
+html.cp-kb-mode .episode-card.cp-kb-focus,
+html.cp-kb-mode .ep-src-card.cp-kb-focus {
+  transform: translateY(-2px) scale(1.015);
+  z-index: 5;
+}
+
+.cp-kb-help-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99995;
+  background: rgba(4, 6, 12, 0.78);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.cp-kb-help-card {
+  width: min(520px, 94vw);
+  background: linear-gradient(180deg, #111623 0%, #0b0e17 100%);
+  border: 1px solid rgba(223, 255, 118, 0.24);
+  border-radius: 18px;
+  padding: 1.4rem 1.6rem;
+  color: #f8fafc;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+}
+
+.cp-kb-help-card h3 {
+  margin: 0 0 0.9rem;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #dfff76;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cp-kb-help-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem 1rem;
+  font-size: 0.84rem;
+}
+
+.cp-kb-help-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.cp-kb-help-row kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(223, 255, 118, 0.14);
+  border: 1px solid rgba(223, 255, 118, 0.35);
+  color: #dfff76;
+  white-space: nowrap;
+}

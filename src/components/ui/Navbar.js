@@ -29,7 +29,7 @@ function getOrderedNavItems(isKid, app) {
     anime: { id: 'anime', label: 'Anime', icon: 'swords', href: '#anime' },
     dramas: { id: 'dramas', label: 'Kısa Diziler', icon: 'zap', href: '#dramas' },
     discover: { id: 'discover', label: 'Keşfet', icon: 'compass', href: '#discover' },
-    library: { id: 'library', label: 'Listem', icon: 'bookmark', href: '#library' },
+    library: { id: 'library', label: 'Kitaplık', icon: 'bookmark', href: '#library' },
     downloads: { id: 'downloads', label: 'İndirilenler', icon: 'download', href: '#downloads' },
     kanalim: { id: 'kanalim', label: 'Öneri Merkezi', icon: 'wand-2', href: '#kanalim' },
     cartoons: { id: 'cartoons', label: 'Çizgi Diziler', icon: 'palette', href: '#cartoons' },

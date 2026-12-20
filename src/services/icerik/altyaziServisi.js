@@ -179,9 +179,10 @@ export function altyaziTekille(liste) {
  * yedekten o dili temsil eden ilk satır gelir). Görünen sıra daima TR önce.
  */
 export function altyaziBirlestir(ana, yedek) {
-  const dilKodu = a => (a.dil === 'en' ? 'en' : 'tr');
+  const dilKodu = a => (a.dil === 'en' ? 'en' : (a.dil === 'tr' ? 'tr' : 'other'));
+  const dilSira = (d) => (d === 'tr' ? 0 : d === 'en' ? 1 : 2);
   const gorulen = new Set();
-  const dilSay = { tr: 0, en: 0 };
+  const dilSay = { tr: 0, en: 0, other: 0 };
   const out = [];
   const ekle = (a) => {
     if (!a?.url || gorulen.has(a.url)) return;
@@ -193,7 +194,7 @@ export function altyaziBirlestir(ana, yedek) {
   for (const a of yedek || []) {
     if (dilSay[dilKodu(a)] === 0) ekle(a);
   }
-  return out.sort((x, y) => (dilKodu(x) === dilKodu(y) ? 0 : dilKodu(x) === 'tr' ? -1 : 1));
+  return out.sort((x, y) => dilSira(dilKodu(x)) - dilSira(dilKodu(y)));
 }
 
 /* ── Katman 2b: rest.opensubtitles.org DOĞRUDAN (deploy beklenmez) ────────
@@ -502,11 +503,50 @@ async function sunucuAdaylari(params, timeoutMs = 4200) {
  */
 function altyaziDiliBelirle(hamDil, etiket = '') {
   const d = String(hamDil || '').trim().toLowerCase();
-  if (d === 'en' || d === 'eng' || d === 'english' || d === 'ingilizce') return 'en';
-  if (d === 'tr' || d === 'tur' || d === 'turkish' || d === 'türkçe' || d === 'turkce') return 'tr';
+  if (/^(en|eng|english|ingilizce)([-_]|$)/i.test(d)) return 'en';
+  if (/^(tr|tur|turkish|türkçe|turkce)([-_]|$)/i.test(d)) return 'tr';
   const low = String(etiket || '').toLowerCase();
   if (/\b(en|eng|english)\b|ingiliz/.test(low)) return 'en';
-  return 'tr';
+  if (/\b(tr|tur|turkish)\b|türkçe|turkce/.test(low)) return 'tr';
+  // Bilinmeyen veya TR/EN dışı diller (Arapça, Fransızca, İspanyolca vb.)
+  // ASLA 'tr' olarak etiketlenmez — aksi halde OpenSubtitles TR yedeği atlanır.
+  return 'other';
+}
+
+const YAYGIN_TR_KELIMELER = new Set([
+  've', 'bir', 'bu', 'da', 'de', 'ne', 'var', 'yok', 'mi', 'mı', 'mu', 'mü',
+  'ben', 'sen', 'biz', 'siz', 'için', 'ile', 'gibi', 'ama', 'çok', 'daha',
+  'değil', 'benim', 'senin', 'onun', 'olan', 'oldu', 'olacak', 'evet', 'hayır',
+  'tamam', 'nasıl', 'neden', 'nerede', 'şimdi', 'burada', 'sonra', 'önce',
+  'sadece', 'bunu', 'şunu', 'beni', 'seni', 'bizi', 'sizi', 'mısın', 'misin',
+  'gidelim', 'merhaba', 'teşekkür', 'özür', 'dostum', 'efendim', 'tanrı'
+]);
+
+/**
+ * İndirilen VTT metninin gerçekten Türkçe olup olmadığını hızlıca doğrular.
+ * Sağlayıcının yanlış etiketlediği (ör. Arabic/English ama lang:'tr') kaynak
+ * altyazıların OpenSubtitles TR aramasını susturmasını engeller.
+ */
+export function turkceAltyaziMi(vtt) {
+  const metin = String(vtt || '')
+    .replace(/^WEBVTT.*$/gim, '')
+    .replace(/^\d{2}:\d{2}:\d{2}\.\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}\.\d{3}.*$/gm, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/^\s*\d+\s*$/gm, ' ');
+  const ornek = metin.slice(0, 4000).trim();
+  if (ornek.length < 24) return false;
+  // Arapça, Kiril, İbranice, Yunanca, CJK yoğunluğu varsa Türkçe değildir.
+  const yabanciAlfabe = (ornek.match(/[\u0400-\u04FF\u0590-\u06FF\u0750-\u077F\u08A0-\u08FF\u0370-\u03FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g) || []).length;
+  const harfler = (ornek.match(/\p{L}/gu) || []).length;
+  if (harfler > 0 && yabanciAlfabe / harfler > 0.15) return false;
+  const kelimeler = (ornek.toLocaleLowerCase('tr').match(/[\p{L}]+/gu) || []);
+  if (kelimeler.length < 5) return false;
+  const ozelTrHarf = (ornek.match(/[ğĞıİşŞçÇöÖüÜ]/g) || []).length;
+  let trEslesme = 0;
+  for (const k of kelimeler) {
+    if (YAYGIN_TR_KELIMELER.has(k)) trEslesme++;
+  }
+  return ozelTrHarf >= 2 || trEslesme >= 2;
 }
 
 export function kaynakAltyaziAdaylari(srv) {
@@ -644,37 +684,72 @@ export async function altyaziVttMetni(kaynak, timeoutMs = 5000) {
  */
 export async function nativeAltyazilariHazirla(icerik, { enFazla = 3, timeoutMs = 4500, srv = null } = {}) {
   try {
-    const t0 = Date.now();
-    const adaylar = await altyaziAdaylari(icerik, timeoutMs);
     const kaynak = srv ? kaynakAltyaziAdaylari(srv) : [];
+    const adaylar = await altyaziAdaylari(icerik, timeoutMs);
     const hepsi = altyaziTekille([...kaynak, ...adaylar]);
     if (!hepsi.length) return [];
-    const trList = hepsi.filter(a => (a.dil || 'tr') === 'tr');
+
+    // Kaynak TR adaylarını ve OpenSubtitles/dış TR adaylarını ayır.
+    // Sağlayıcı 2+ bozuk veya yanlış etiketli (ör. Arapça/İngilizce) altyazı
+    // döndürdüğünde bile OpenSubtitles TR adayları ASLA liste dışına itilmez.
+    const kaynakTrList = hepsi.filter(a => a.kaynak && a.dil === 'tr');
+    const osTrList = hepsi.filter(a => !a.kaynak && a.dil === 'tr');
     const enList = hepsi.filter(a => a.dil === 'en');
-    // Indirme butcesini aday arama bittikten SONRA baslat (yoksa yavas yan servisler
-    // t0+timeoutMs penceresini tuketip hazir OpenSubtitles TR indirmesini oldurur).
-    const deadline = Date.now() + Math.max(3500, timeoutMs);
-    const dene = async (liste, bitis) => {
-      for (const a of liste.slice(0, 2)) {
-        for (let deneme = 0; deneme < 2; deneme++) {
+    const digerList = hepsi.filter(a => a.dil === 'other');
+
+    // İndirme bütçesini aday arama bittikten SONRA başlat (yoksa yavaş yan servisler
+    // t0+timeoutMs penceresini tüketip hazır OpenSubtitles TR indirmesini öldürür).
+    const now = Date.now();
+    const totalBudget = Math.max(3500, timeoutMs);
+    const deadline = now + totalBudget;
+    // OpenSubtitles TR için ayrılmış taban süre: kaynak URL'ler yavaş/ölü olsa bile
+    // OpenSubtitles TR denemesi garanti edilir.
+    const kaynakBitis = osTrList.length > 0
+      ? now + Math.min(2400, Math.floor(totalBudget * 0.45))
+      : deadline;
+
+    const dene = async (liste, bitis, { maxAday = 2, maxDeneme = 2, turkceDogrula = false } = {}) => {
+      for (const a of liste.slice(0, maxAday)) {
+        for (let deneme = 0; deneme < maxDeneme; deneme++) {
           const kalan = bitis - Date.now();
           if (kalan < 700) return null;
           const vtt = await altyaziVttMetni(a, Math.min(deneme === 0 ? 3000 : 2200, kalan)).catch(() => null);
-          if (vtt) return { etiket: a.etiket, dil: a.dil || 'tr', vtt };
+          if (!vtt) continue;
+          if (turkceDogrula && !turkceAltyaziMi(vtt)) break; // yanlış dil etiketi — diğer adaya geç
+          return { etiket: a.etiket, dil: a.dil === 'en' ? 'en' : (a.dil === 'tr' ? 'tr' : 'other'), vtt };
         }
       }
       return null;
     };
+
     const sonuc = [];
-    const tr = await dene(trList, deadline);
+    // 1) Önce kaynağın kendi TR altyazısını dene — gerçekten Türkçe olduğu doğrulanırsa kabul et.
+    let tr = await dene(kaynakTrList, kaynakBitis, { maxAday: 2, maxDeneme: 1, turkceDogrula: true });
+    // 2) Kaynakta doğrulanmış TR yoksa OpenSubtitles/dış TR yedeğini HER ZAMAN çalıştır.
+    if (!tr && osTrList.length > 0) {
+      const osBitis = Math.max(deadline, Date.now() + 2500);
+      tr = await dene(osTrList, osBitis, { maxAday: 3, maxDeneme: 2, turkceDogrula: false });
+    }
     if (tr) sonuc.push(tr);
-    const en = await dene(enList, tr ? Date.now() + 900 : deadline + 800);
+
+    // 3) İngilizce yedeği (TR varsa hızlı kontrol, yoksa tam bütçe).
+    const en = await dene(enList, tr ? Date.now() + 900 : deadline + 800, { maxAday: 2, maxDeneme: 2 });
     if (en) sonuc.push(en);
-    // Ek TR varyantları yalnız İNDİRİLMİŞSE eklenir (extra bekleme yok).
-    for (const a of trList.slice(1)) {
+
+    // 4) Ek TR varyantları yalnız İNDİRİLMİŞSE eklenir (ekstra bekleme yok).
+    const ekTrHavuz = [...osTrList, ...kaynakTrList];
+    for (const a of ekTrHavuz) {
       if (sonuc.length >= Math.max(1, enFazla)) break;
       const cached = metinOnbellek.get(a.url);
-      if (cached && !sonuc.some(s => s.vtt === cached)) sonuc.push({ etiket: a.etiket, dil: 'tr', vtt: cached });
+      if (cached && (!a.kaynak || turkceAltyaziMi(cached)) && !sonuc.some(s => s.vtt === cached)) {
+        sonuc.push({ etiket: a.etiket, dil: 'tr', vtt: cached });
+      }
+    }
+
+    // 5) Ne TR ne EN bulunabildiyse sağlayıcının kendi diğer-dil altyazılarını dene (son çare).
+    if (!sonuc.length && digerList.length > 0) {
+      const diger = await dene(digerList, Math.max(deadline, Date.now() + 1200), { maxAday: 1, maxDeneme: 1 });
+      if (diger) sonuc.push(diger);
     }
     return sonuc;
   } catch (_) {

@@ -411,3 +411,94 @@
   .lw3d-winner { flex-direction: column; text-align: center; }
   .lw3d-winner-actions { justify-content: center; }
 }
+
+/* ---- Apple HIG "Ne İzlesem?" Üst Filtre Hiyerarşisi (EXE + APK) ---- */
+.lw3d-filters {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 12px !important;
+  padding: 14px 16px !important;
+  border-radius: 16px !important;
+  background: rgba(255, 255, 255, 0.032) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+.lw3d-filter-top-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 600px) {
+  .lw3d-filter-top-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+}
+
+.lw3d-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lw3d-filter-label {
+  font-size: 0.68rem !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: rgba(148, 163, 184, 0.82) !important;
+  margin: 0 !important;
+}
+
+.lw3d-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.lw3d-segmented .lw3d-pill {
+  margin: 0 !important;
+  padding: 6px 8px !important;
+  border-radius: 8px !important;
+  border: none !important;
+  background: transparent !important;
+  color: rgba(226, 232, 240, 0.78) !important;
+  font-size: 0.78rem !important;
+  font-weight: 600 !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+  transition: background 0.16s ease, color 0.16s ease !important;
+}
+
+.lw3d-segmented .lw3d-pill.is-active {
+  background: #dfff76 !important;
+  color: #0b0e14 !important;
+  font-weight: 700 !important;
+  box-shadow: 0 2px 8px rgba(223, 255, 118, 0.25) !important;
+}
+
+.lw3d-pills-scroll {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  gap: 6px !important;
+  padding-bottom: 2px !important;
+  scrollbar-width: none !important;
+  -webkit-overflow-scrolling: touch;
+}
+.lw3d-pills-scroll::-webkit-scrollbar { display: none; }
+
+.lw3d-pills-scroll .lw3d-pill {
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  padding: 6px 12px !important;
+  border-radius: 999px !important;
+  font-size: 0.77rem !important;
+}

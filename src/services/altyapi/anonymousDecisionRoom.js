@@ -144,12 +144,81 @@ export class AnonymousDecisionRoom {
     this.syncMode = 'smooth';
     this.silentVoting = false;
     this.sharedPlayback = null;
+    this.stagingCard = null;
     this.lastPlayerSync = null;
     this.roomFinish = null;
     this.chatMessages = [];
     this.roomSummary = null;
     this.playbackStartedAt = 0;
     this.roomActivity = { reactions: [], chats: [] };
+    this.roomSourcesByPeer = new Map();
+    this.roomSelectedSource = null;
+    this.roomReadyByPeer = new Map();
+    this.roomHandshakeSeq = 0;
+    this.onRoomSourcesReport = event => {
+      const detail = event.detail;
+      if (!detail || safeRoomCode(detail.roomCode) !== this.roomCode) return;
+      const compact = (Array.isArray(detail.sources) ? detail.sources.slice(0, 45) : []).map(s => ({
+        id: String(s?.id || '').slice(0, 64),
+        name: String(s?.name || s?.provider || 'Pulse').slice(0, 48),
+        provider: String(s?.provider || s?.name || '').slice(0, 40),
+        quality: String(s?.quality || 'HD').slice(0, 12),
+        category: s?.category === 'subtitled' ? 'subtitled' : 'dubbed',
+        matchKey: String(s?.matchKey || '').slice(0, 48),
+        streamUrl: s?.streamUrl ? String(s.streamUrl).split('?')[0].slice(0, 120) : ''
+      }));
+      this.roomSourcesByPeer.set(this.selfId, compact);
+      this.broadcast({
+        type: 'room-sources',
+        senderId: this.selfId,
+        mediaId: String(detail.mediaId || this.sharedPlayback?.id || this.stagingCard?.id || ''),
+        mediaType: (detail.mediaType || this.stagingCard?.type || this.sharedPlayback?.type) === 'tv' ? 'tv' : 'movie',
+        season: Number(detail.season || this.stagingCard?.season || this.sharedPlayback?.season) || 1,
+        episode: Number(detail.episode || this.stagingCard?.episode || this.sharedPlayback?.episode) || 1,
+        sources: compact
+      });
+      this.emitSourceHandshake();
+    };
+    this.onRoomSourceSelect = event => {
+      const detail = event.detail;
+      if (!this.isHost || !detail || safeRoomCode(detail.roomCode) !== this.roomCode || !detail.source) return;
+      this.roomSelectedSource = detail.source;
+      this.roomHandshakeSeq += 1;
+      const autoStart = Boolean(detail.autoStart);
+      this.roomReadyByPeer.clear();
+      if (detail.hostReady !== false) {
+        this.roomReadyByPeer.set(this.selfId, {
+          sourceKey: this.roomSourceKey(detail.source),
+          ready: true
+        });
+      }
+      this.broadcast({
+        type: 'room-source-select',
+        senderId: this.selfId,
+        seq: this.roomHandshakeSeq,
+        source: detail.source,
+        autoStart,
+        hostReady: detail.hostReady !== false
+      });
+      this.emitSourceHandshake({ autoStart, selectedChanged: true });
+    };
+    this.onRoomSourceReady = event => {
+      const detail = event.detail;
+      if (!detail || safeRoomCode(detail.roomCode) !== this.roomCode) return;
+      const sourceKey = String(detail.sourceKey || (this.roomSelectedSource ? this.roomSourceKey(this.roomSelectedSource) : ''));
+      const ready = detail.ready !== false;
+      this.roomReadyByPeer.set(this.selfId, { sourceKey, ready });
+      this.broadcast({
+        type: 'room-source-ready',
+        senderId: this.selfId,
+        sourceKey,
+        ready
+      });
+      this.emitSourceHandshake();
+    };
+    window.addEventListener('cinepulse:room-sources-report', this.onRoomSourcesReport);
+    window.addEventListener('cinepulse:room-source-select', this.onRoomSourceSelect);
+    window.addEventListener('cinepulse:room-source-ready', this.onRoomSourceReady);
     this.onPlayerSync = event => {
       const sync = event.detail;
       if (!this.isHost || !sync || safeRoomCode(sync.roomCode) !== this.roomCode || !this.sharedPlayback) return;
@@ -298,6 +367,9 @@ export class AnonymousDecisionRoom {
       this.playbackStartedAt = Date.now();
       this.roomSummary = null;
       this.roomActivity = { reactions: [], chats: [] };
+      this.roomSourcesByPeer.clear();
+      this.roomSelectedSource = null;
+      this.roomReadyByPeer.clear();
       this.emit();
       openSharedContent(choice.card, this.roomCode);
       return;
@@ -305,6 +377,9 @@ export class AnonymousDecisionRoom {
     if (choice.action === 'close') {
       this.sharedPlayback = null;
       this.lastPlayerSync = null;
+      this.roomSourcesByPeer.clear();
+      this.roomSelectedSource = null;
+      this.roomReadyByPeer.clear();
       window.dispatchEvent(new CustomEvent('cinepulse:decision-room-close-player', { detail: { roomCode: this.roomCode } }));
     }
     this.emit();
@@ -326,7 +401,9 @@ export class AnonymousDecisionRoom {
       syncMode: this.syncMode,
       silentVoting: this.silentVoting,
       chatMessages: this.chatMessages,
-      roomSummary: this.roomSummary
+      roomSummary: this.roomSummary,
+      stagingCard: this.stagingCard,
+      ...this.buildSourceHandshake()
     };
   }
 
@@ -340,6 +417,7 @@ export class AnonymousDecisionRoom {
     const state = this.snapshot();
     this.listeners.forEach(listener => listener(state));
     if (this.sharedPlayback) {
+      const handshake = this.buildSourceHandshake();
       const presence = {
         roomCode: this.roomCode,
         isHost: this.isHost,
@@ -349,11 +427,109 @@ export class AnonymousDecisionRoom {
         chatMessages: state.chatMessages,
         syncMode: state.syncMode,
         silentVoting: state.silentVoting,
-        roomSummary: state.roomSummary
+        roomSummary: state.roomSummary,
+        ...handshake
       };
       window.__cinepulseDecisionRoomPresence = presence;
       window.dispatchEvent(new CustomEvent('cinepulse:decision-room-presence', { detail: presence }));
     }
+  }
+
+  roomSourceKey(src) {
+    if (!src) return '';
+    const norm = v => String(v || '').toLowerCase().trim().replace(/\s+/g, ' ');
+    const cat = src.category === 'subtitled' ? 'subtitled' : 'dubbed';
+    const base = norm(src.matchKey || src.provider || src.name || '').replace(/\s+[a-z0-9#]+$/i, '').trim();
+    const qual = norm(src.quality || 'hd').replace(/\s+/g, '');
+    return `${cat}|${src.id || base}|${qual}`;
+  }
+
+  roomCommonKey(src) {
+    if (!src) return '';
+    const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const cat = src.category === 'subtitled' ? 'subtitled' : 'dubbed';
+    const prov = norm(String(src.provider || src.name || '').replace(/\s*[·•].*$/, '').replace(/\s+(?:[A-Z]|#\d+)$/, ''));
+    const qm = String(src.quality || '').match(/(4k|2160p|1440p|1080p|720p|480p|360p)/i);
+    const qual = qm ? qm[1].toLowerCase() : 'hd';
+    return `${cat}|${prov}|${qual}`;
+  }
+
+  buildSourceHandshake() {
+    const activePeerIds = Array.from(this.participants.keys());
+    const reportedPeerIds = activePeerIds.filter(pid => this.roomSourcesByPeer.has(pid));
+    const mySources = this.roomSourcesByPeer.get(this.selfId) || [];
+    const commonSources = [];
+    const seenCommon = new Set();
+
+    // Ortak kaynakları bul: tüm raporlayan cihazlarda (en az 2 cihaz varken) mevcut olanlar
+    if (reportedPeerIds.length >= 2) {
+      const peerKeySets = reportedPeerIds.map(pid => {
+        const set = new Set();
+        for (const s of (this.roomSourcesByPeer.get(pid) || [])) {
+          if (s.streamUrl) set.add(`url:${s.streamUrl.split('?')[0]}`);
+          const ck = this.roomCommonKey(s);
+          if (ck) set.add(`ck:${ck}`);
+        }
+        return set;
+      });
+      for (const s of mySources) {
+        const uk = s.streamUrl ? `url:${s.streamUrl.split('?')[0]}` : '';
+        const ck = this.roomCommonKey(s);
+        const presentEverywhere = peerKeySets.every(ks => (uk && ks.has(uk)) || (ck && ks.has(`ck:${ck}`)));
+        const dedup = ck || uk || s.id;
+        if (presentEverywhere && dedup && !seenCommon.has(dedup)) {
+          seenCommon.add(dedup);
+          commonSources.push({ ...s, isCommon: true, commonKey: ck });
+        }
+      }
+    }
+
+    const hostParticipant = Array.from(this.participants.values()).find(p => p.role === 'moderator');
+    const hostSources = hostParticipant ? (this.roomSourcesByPeer.get(hostParticipant.id) || []) : (this.isHost ? mySources : []);
+    const selectedKey = this.roomSelectedSource ? this.roomSourceKey(this.roomSelectedSource) : '';
+    const readyPeers = {};
+    for (const pid of activePeerIds) {
+      const r = this.roomReadyByPeer.get(pid);
+      readyPeers[pid] = Boolean(r && r.ready && (!selectedKey || r.sourceKey === selectedKey));
+    }
+    const allReady = Boolean(
+      this.roomSelectedSource
+      && activePeerIds.length >= 1
+      && activePeerIds.every(pid => readyPeers[pid] === true)
+    );
+
+    return {
+      reportedPeerCount: reportedPeerIds.length,
+      commonSources,
+      hostSources: hostSources.slice(0, 30),
+      selectedRoomSource: this.roomSelectedSource,
+      selectedRoomSourceKey: selectedKey,
+      readyPeers,
+      roomAllReady: allReady
+    };
+  }
+
+  emitSourceHandshake(extra = {}) {
+    if (!this.sharedPlayback && !this.stagingCard) return;
+    const handshake = this.buildSourceHandshake();
+    const detail = {
+      roomCode: this.roomCode,
+      isHost: this.isHost,
+      selfId: this.selfId,
+      participants: Array.from(this.participants.values()),
+      ...handshake,
+      ...extra
+    };
+    if (window.__cinepulseDecisionRoomPresence && window.__cinepulseDecisionRoomPresence.roomCode === this.roomCode) {
+      window.__cinepulseDecisionRoomPresence = {
+        ...window.__cinepulseDecisionRoomPresence,
+        ...handshake
+      };
+    }
+    if (this.stagingCard) {
+      this.listeners.forEach(listener => listener(this.snapshot()));
+    }
+    window.dispatchEvent(new CustomEvent('cinepulse:room-source-handshake', { detail }));
   }
 
   async connect() {
@@ -490,6 +666,7 @@ export class AnonymousDecisionRoom {
             silentVoting: this.silentVoting,
             participants: Array.from(this.participants.values()),
             sharedPlayback: this.sharedPlayback,
+            stagingCard: this.stagingCard,
             lastPlayerSync: this.lastPlayerSync,
             roomFinish: this.roomFinish,
             chatMessages: this.chatMessages
@@ -511,7 +688,11 @@ export class AnonymousDecisionRoom {
           if (person?.id && person?.nickname) this.participants.set(person.id, person);
         });
       }
+      if (message.stagingCard?.id && !message.sharedPlayback?.id) {
+        this.stagingCard = message.stagingCard;
+      }
       if (message.sharedPlayback?.id) {
+        this.stagingCard = null;
         const playback = {
           id: message.sharedPlayback.id,
           type: message.sharedPlayback.type === 'tv' ? 'tv' : 'movie',
@@ -610,15 +791,33 @@ export class AnonymousDecisionRoom {
       this.emit();
     }
 
+    if (message.type === 'stage-card' && message.card?.id && !this.isHost) {
+      this.stagingCard = message.card;
+      this.roomSourcesByPeer.clear();
+      this.roomSelectedSource = null;
+      this.roomReadyByPeer.clear();
+      this.emit();
+    }
+
+    if (message.type === 'stage-cancel' && !this.isHost) {
+      this.stagingCard = null;
+      this.roomSourcesByPeer.clear();
+      this.roomSelectedSource = null;
+      this.roomReadyByPeer.clear();
+      this.emit();
+    }
+
     if (message.type === 'open' && message.card?.id) {
+      this.stagingCard = null;
       this.sharedPlayback = {
         id: message.card.id,
         type: message.card.type === 'tv' ? 'tv' : 'movie',
         season: Math.max(1, Number(message.card.season) || 1),
         episode: Math.max(1, Number(message.card.episode) || 1)
       };
+      this.lastPlayerSync = message.initialSync || null;
       this.emit();
-      openSharedContent(message.card, this.roomCode);
+      openSharedContent(message.card, this.roomCode, message.initialSync || null);
     }
 
     if (message.type === 'player-sync' && message.sync && !this.isHost) {
@@ -626,6 +825,48 @@ export class AnonymousDecisionRoom {
       if (!this.sharedPlayback || String(sync.mediaId) !== String(this.sharedPlayback.id) || sync.type !== this.sharedPlayback.type) return;
       this.lastPlayerSync = sync;
       window.dispatchEvent(new CustomEvent('cinepulse:player-sync-remote', { detail: sync }));
+    }
+
+    if (message.type === 'room-sources' && Array.isArray(message.sources) && message.senderId) {
+      const prevLen = (this.roomSourcesByPeer.get(message.senderId) || []).length;
+      const nextList = message.sources.slice(0, 45);
+      this.roomSourcesByPeer.set(message.senderId, nextList);
+      // Karşı cihaz yeni liste yolladığında bizim güncel listemizi de geri yolla ki iki taraf aynı anda eşitlensin.
+      const myList = this.roomSourcesByPeer.get(this.selfId) || [];
+      if (myList.length && (nextList.length !== prevLen || message.echo !== true)) {
+        const activeCard = this.stagingCard || this.sharedPlayback;
+        this.sendTo(sourcePeer, {
+          type: 'room-sources',
+          echo: true,
+          mediaId: String(activeCard?.id || ''),
+          mediaType: activeCard?.type === 'tv' ? 'tv' : 'movie',
+          season: Number(activeCard?.season) || 1,
+          episode: Number(activeCard?.episode) || 1,
+          sources: myList
+        });
+      }
+      this.emitSourceHandshake();
+    }
+
+    if (message.type === 'room-source-select' && message.source && !this.isHost) {
+      this.roomSelectedSource = message.source;
+      this.roomHandshakeSeq = Math.max(this.roomHandshakeSeq, Number(message.seq) || 0);
+      this.roomReadyByPeer.clear();
+      if (message.hostReady !== false && message.senderId) {
+        this.roomReadyByPeer.set(message.senderId, {
+          sourceKey: this.roomSourceKey(message.source),
+          ready: true
+        });
+      }
+      this.emitSourceHandshake({ autoStart: Boolean(message.autoStart), selectedChanged: true });
+    }
+
+    if (message.type === 'room-source-ready' && message.senderId) {
+      this.roomReadyByPeer.set(message.senderId, {
+        sourceKey: String(message.sourceKey || ''),
+        ready: message.ready !== false
+      });
+      this.emitSourceHandshake();
     }
 
     if (message.type === 'room-finish' && message.finish && !this.isHost) {
@@ -761,19 +1002,40 @@ export class AnonymousDecisionRoom {
     this.emit();
   }
 
-  openForEveryone(card) {
+  stageForEveryone(card) {
     if (!card?.id) return;
+    this.stagingCard = card;
+    this.roomSourcesByPeer.clear();
+    this.roomSelectedSource = null;
+    this.roomReadyByPeer.clear();
+    this.broadcast({ type: 'stage-card', card });
+    this.emit();
+  }
+
+  cancelStaging() {
+    this.stagingCard = null;
+    this.roomSourcesByPeer.clear();
+    this.roomSelectedSource = null;
+    this.roomReadyByPeer.clear();
+    if (this.isHost) this.broadcast({ type: 'stage-cancel' });
+    this.emit();
+  }
+
+  openForEveryone(card, initialSync = null) {
+    if (!card?.id) return;
+    this.stagingCard = null;
     this.sharedPlayback = {
       id: card.id,
       type: card.type === 'tv' ? 'tv' : 'movie',
       season: Math.max(1, Number(card.season) || 1),
       episode: Math.max(1, Number(card.episode) || 1)
     };
+    this.lastPlayerSync = initialSync || null;
     this.playbackStartedAt = Date.now();
     this.roomSummary = null;
     this.roomActivity = { reactions: [], chats: [] };
     this.emit();
-    this.broadcast({ type: 'open', card });
+    this.broadcast({ type: 'open', card, initialSync: this.lastPlayerSync });
     // WebRTC data channels can briefly be connected while a peer's first
     // packet is still being negotiated. Repeat the authoritative state so a
     // participant never remains on the room screen if that one `open` packet
@@ -790,6 +1052,7 @@ export class AnonymousDecisionRoom {
         silentVoting: this.silentVoting,
         participants: Array.from(this.participants.values()),
         sharedPlayback: this.sharedPlayback,
+        stagingCard: null,
         lastPlayerSync: this.lastPlayerSync,
         roomFinish: this.roomFinish,
         chatMessages: this.chatMessages
@@ -797,7 +1060,7 @@ export class AnonymousDecisionRoom {
     };
     window.setTimeout(publishPlaybackState, 350);
     window.setTimeout(publishPlaybackState, 1400);
-    openSharedContent(card, this.roomCode);
+    openSharedContent(card, this.roomCode, this.lastPlayerSync);
   }
 
   recordRoomReaction(reaction) {
@@ -831,6 +1094,9 @@ export class AnonymousDecisionRoom {
     window.removeEventListener('cinepulse:room-playback-finished', this.onRoomPlaybackFinished);
     window.removeEventListener('cinepulse:room-summary', this.onRoomSummary);
     window.removeEventListener('cinepulse:room-rhythm', this.onRoomRhythm);
+    window.removeEventListener('cinepulse:room-sources-report', this.onRoomSourcesReport);
+    window.removeEventListener('cinepulse:room-source-select', this.onRoomSourceSelect);
+    window.removeEventListener('cinepulse:room-source-ready', this.onRoomSourceReady);
     if (this.announceTimer) window.clearInterval(this.announceTimer);
     this.announceTimer = null;
     this.peers.forEach(peer => {

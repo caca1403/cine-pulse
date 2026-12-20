@@ -12,6 +12,7 @@ import { createNativeStageController } from './playerNativeStage.js';
 import { createPlayerInfoRenderer } from './playerInfoSections.js';
 import { createOfflineDownloadController } from './playerOfflineDownload.js';
 import { createRoomSyncController } from './playerRoomSync.js';
+import { baslikLogosu, isimleBaslikLogosu } from '../../services/icerik/fanartService.js';
 /* ==========================================================================
    CinePulse Studio - Ultra-Luxury Cinematic Video Player Modal Component
    Exceeds Netflix, Amazon Prime & Apple TV+ Standards.
@@ -424,6 +425,310 @@ export async function openPlayerModal({
   const subtitleObjectUrls = new Set();
   const modalScope = createPlayerScope();
   const { setTimeout, clearTimeout, setInterval, clearInterval } = modalScope;
+  /* ── Vizyona-tarzı Logo İlerlemeli Yükleme Perdesi (Masaüstü/Web) ──────────
+     Saf siyah zemin, sol üst başlık + Sx By / Film, ortada aşağıdan yukarıya
+     dolan saydam TMDB logosu (clip-path: inset), altında canlı 1..15 sn sayaç
+     + kaynak rumuzu + ESC / tıkla kaynak atlama. Android native modda aynı
+     sözleşme NativePlayerView.java'da çizilir. */
+  let resolvedLogoUrl = '';
+  let vSplashActive = false;
+  let vSplashStartedAt = 0;
+  let vSplashTimerId = null;
+  let vSplashRafId = null;
+  let vSplashFadeTimerId = null;
+  let vSplashTimedOutRun = -1;
+  let vSplashSourceRef = null;
+  const VSPLASH_TIMEOUT_MS = 15000;
+  const escapeSplashHtml = (v) => String(v ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const stopVizyonaSplashTimers = () => {
+    if (vSplashTimerId) { globalThis.clearInterval(vSplashTimerId); vSplashTimerId = null; }
+    if (vSplashRafId) { try { cancelAnimationFrame(vSplashRafId); } catch (_) { } vSplashRafId = null; }
+    if (vSplashFadeTimerId) { globalThis.clearTimeout(vSplashFadeTimerId); vSplashFadeTimerId = null; }
+  };
+  const countUntriedAlternativeSources = (currentSrv = activeServers[currentServerIndex]) => {
+    try {
+      const seen = new Set();
+      const lists = [
+        Array.isArray(activeServers) ? activeServers : [],
+        Array.isArray(categorizedServers?.dubbed) ? categorizedServers.dubbed : [],
+        Array.isArray(categorizedServers?.subtitled) ? categorizedServers.subtitled : []
+      ];
+      for (const list of lists) {
+        for (const s of list) {
+          if (!s || s === currentSrv || s.failed || s.autoPlayable === false) continue;
+          seen.add(s);
+        }
+      }
+      return seen.size;
+    } catch (_) {
+      return 0;
+    }
+  };
+  const hasAlternativeUntriedSource = (currentSrv = activeServers[currentServerIndex]) => (
+    !isOfflinePlayback && countUntriedAlternativeSources(currentSrv) > 0
+  );
+  const buildVizyonaSplashStatusText = (srv, elapsedSec) => {
+    const sec = Math.max(1, Math.min(15, elapsedSec));
+    if (!srv) {
+      const dubN = Array.isArray(categorizedServers?.dubbed) ? categorizedServers.dubbed.length : 0;
+      const subN = Array.isArray(categorizedServers?.subtitled) ? categorizedServers.subtitled.length : 0;
+      const found = dubN + subN;
+      return found > 0 ? `Kaynaklar taranıyor · ${found} kaynak bulundu` : 'Kaynaklar taranıyor…';
+    }
+    const alias = getSourceLabel(srv) || 'Yayın';
+    const canSkip = hasAlternativeUntriedSource(srv);
+    const skipHint = nativeOynaticiVar() ? 'Geri tuşu' : 'ESC';
+    return canSkip
+      ? `"${alias}" açılıyor · ${sec}/15 sn · ${skipHint} başka kaynağa geçer`
+      : `"${alias}" açılıyor · ${sec}/15 sn`;
+  };
+  const applyVizyonaSplashFill = (el, progress01) => {
+    if (!el) return;
+    const clamped = Math.max(0, Math.min(1, progress01));
+    const topInset = ((1 - clamped) * 100).toFixed(2);
+    el.style.clipPath = `inset(${topInset}% 0 0 0)`;
+    el.style.webkitClipPath = `inset(${topInset}% 0 0 0)`;
+  };
+  const getCurrentVizyonaProgress = () => {
+    if (!vSplashStartedAt) return 0;
+    return Math.max(0, Math.min(1, (Date.now() - vSplashStartedAt) / VSPLASH_TIMEOUT_MS));
+  };
+  const renderVizyonaSplashLogoInner = (logoUrl) => {
+    const safeTitle = escapeSplashHtml(cleanSeriesName);
+    // CSS animasyonu JS zamanlayıcısından bağımsız çalışır (APK WebView'da rAF kısılsa bile dolar);
+    // negatif gecikme logo sonradan değişse de dolguyu kaldığı yerden sürdürür.
+    const delayMs = Math.round(getCurrentVizyonaProgress() * VSPLASH_TIMEOUT_MS);
+    const animStyle = `clip-path: inset(100% 0 0 0); animation-delay: -${delayMs}ms;`;
+    if (logoUrl && /^https?:\/\//i.test(logoUrl)) {
+      const safeUrl = escapeSplashHtml(logoUrl);
+      return `
+        <img class="cp-vsplash-logo-img cp-vsplash-logo-dim" src="${safeUrl}" alt="" draggable="false" />
+        <img class="cp-vsplash-logo-img cp-vsplash-logo-fill" id="cp-vsplash-logo-fill" src="${safeUrl}" alt="${safeTitle}" draggable="false" style="${animStyle}" />`;
+    }
+    return `
+      <span class="cp-vsplash-title-fallback cp-vsplash-logo-dim" aria-hidden="true">${safeTitle}</span>
+      <span class="cp-vsplash-title-fallback cp-vsplash-logo-fill" id="cp-vsplash-logo-fill" style="${animStyle}">${safeTitle}</span>`;
+  };
+  const bindVizyonaLogoFallback = (wrap) => {
+    if (!wrap) return;
+    const imgs = wrap.querySelectorAll('img.cp-vsplash-logo-img');
+    imgs.forEach((img) => {
+      img.addEventListener('error', () => {
+        if (!wrap.isConnected) return;
+        const pct = getCurrentVizyonaProgress();
+        wrap.classList.remove('has-logo');
+        wrap.classList.add('is-text-fallback');
+        wrap.innerHTML = renderVizyonaSplashLogoInner('');
+        applyVizyonaSplashFill(wrap.querySelector('#cp-vsplash-logo-fill'), pct);
+      }, { once: true });
+    });
+  };
+  const updateVizyonaSplashLogo = (logoUrl) => {
+    if (!logoUrl || !/^https?:\/\//i.test(logoUrl)) return;
+    const wrap = modalContainer.querySelector('#cp-vsplash-logo-wrap');
+    if (!wrap || !wrap.isConnected) return;
+    if (wrap.dataset.logoUrl === logoUrl) return;
+    const pct = getCurrentVizyonaProgress();
+    wrap.dataset.logoUrl = logoUrl;
+    wrap.classList.add('has-logo');
+    wrap.classList.remove('is-text-fallback');
+    wrap.innerHTML = renderVizyonaSplashLogoInner(logoUrl);
+    applyVizyonaSplashFill(wrap.querySelector('#cp-vsplash-logo-fill'), pct);
+    bindVizyonaLogoFallback(wrap);
+  };
+  const renderVizyonaSplashHTML = (srv = null) => {
+    const safeTitle = escapeSplashHtml(cleanSeriesName);
+    const epBadge = isSeries ? `S${currentSeason} B${currentEpisode}` : 'Film';
+    const hasLogo = Boolean(resolvedLogoUrl && /^https?:\/\//i.test(resolvedLogoUrl));
+    const canSkip = Boolean(srv && hasAlternativeUntriedSource(srv));
+    const statusText = buildVizyonaSplashStatusText(srv, 1);
+    return `
+      <div class="cp-vsplash" id="cp-vsplash" role="status" aria-live="polite">
+        <div class="cp-vsplash-top">
+          <div class="cp-vsplash-title">${safeTitle}</div>
+          <div class="cp-vsplash-ep">${escapeSplashHtml(epBadge)}</div>
+        </div>
+        <div class="cp-vsplash-center">
+          <div class="cp-vsplash-logo-wrap${hasLogo ? ' has-logo' : ' is-text-fallback'}" id="cp-vsplash-logo-wrap"${hasLogo ? ` data-logo-url="${escapeSplashHtml(resolvedLogoUrl)}"` : ''}>
+            ${renderVizyonaSplashLogoInner(hasLogo ? resolvedLogoUrl : '')}
+          </div>
+          <div class="cp-vsplash-status" id="cp-vsplash-status">${escapeSplashHtml(statusText)}</div>
+          <button type="button" class="cp-vsplash-skip-btn${canSkip ? '' : ' hidden'}" id="cp-vsplash-skip-btn">Başka kaynağa geç</button>
+        </div>
+      </div>
+    `;
+  };
+  const dismissVizyonaSplash = (immediate = false) => {
+    vSplashActive = false;
+    vSplashSourceRef = null;
+    stopVizyonaSplashTimers();
+    const el = modalContainer.querySelector('#cp-vsplash');
+    if (!el) return;
+    if (immediate) {
+      try { el.remove(); } catch (_) { }
+      return;
+    }
+    el.classList.add('is-hiding');
+    vSplashFadeTimerId = globalThis.setTimeout(() => {
+      try { el.remove(); } catch (_) { }
+      vSplashFadeTimerId = null;
+    }, 280);
+  };
+  const refreshVizyonaSplashStatus = () => {
+    if (!vSplashActive) return;
+    const el = modalContainer.querySelector('#cp-vsplash');
+    if (!el) return;
+    const elapsedMs = Math.max(0, Date.now() - vSplashStartedAt);
+    const elapsedSec = Math.max(1, Math.min(15, Math.floor(elapsedMs / 1000) + 1));
+    const srv = vSplashSourceRef || activeServers[currentServerIndex] || null;
+    const statusEl = el.querySelector('#cp-vsplash-status');
+    if (statusEl) statusEl.textContent = buildVizyonaSplashStatusText(srv, elapsedSec);
+    const skipBtn = el.querySelector('#cp-vsplash-skip-btn');
+    if (skipBtn) skipBtn.classList.toggle('hidden', !(srv && hasAlternativeUntriedSource(srv)));
+  };
+  const skipCurrentSource = (reason = 'atlandı') => {
+    if (closed || isOfflinePlayback) return false;
+    if (roomSync && !isRoomModerator()) {
+      showToast('Moderatör alternatif yayına geçiyor…', 'info');
+      return false;
+    }
+    const currentSrv = activeServers[currentServerIndex] || null;
+    if (!hasAlternativeUntriedSource(currentSrv)) return false;
+
+    const currentLabel = currentSrv ? getSourceLabel(currentSrv) : 'Kaynak';
+    try {
+      const konak = nativeOynatma.aktif ? oynatmaKonum() : Number(videoElemani()?.currentTime);
+      if (Number.isFinite(konak) && konak > 5) {
+        initialTime = konak;
+        simulatedCurrentTime = konak;
+      }
+    } catch (_) { }
+
+    if (currentSrv) {
+      currentSrv.failed = true;
+      currentSrv.failReason = reason;
+      rememberFailedSource({ contentKey: getSourceContentKey(), category: currentCategory, source: currentSrv });
+    }
+
+    if (nativeOynatma.aktif) {
+      nativeOynatma.aktif = false;
+      nativeBekcisiniDurdur();
+    }
+
+    // 1) Önce aktif listedeki denenmemiş sonraki kaynak (doğrudan oynarken torrent'i atla).
+    const isCurrentDirect = Boolean(currentSrv && !currentSrv.isTorrent && (currentSrv.isDirectVideo || currentSrv.isHls || currentSrv.isMkv));
+    let nextIndex = -1;
+    for (let offset = 1; offset < activeServers.length; offset++) {
+      const idx = (currentServerIndex + offset) % activeServers.length;
+      const s = activeServers[idx];
+      if (!s || s === currentSrv || s.failed || s.autoPlayable === false) continue;
+      if (isCurrentDirect) {
+        const isTor = s.isTorrent || s.id?.includes('torrent') || s.streamUrl?.startsWith('magnet:') || s.streamUrl?.includes('/torrent/');
+        if (isTor) continue;
+      }
+      nextIndex = idx;
+      break;
+    }
+    if (nextIndex === -1) {
+      for (let offset = 1; offset < activeServers.length; offset++) {
+        const idx = (currentServerIndex + offset) % activeServers.length;
+        const s = activeServers[idx];
+        if (!s || s === currentSrv || s.failed || s.autoPlayable === false) continue;
+        nextIndex = idx;
+        break;
+      }
+    }
+    if (nextIndex !== -1) {
+      currentServerIndex = nextIndex;
+      showToast(`"${currentLabel}" atlandı — başka kaynağa geçiliyor`, 'info');
+      updateActiveSourceLabel();
+      updatePlayerContainer();
+      return true;
+    }
+
+    // 2) Aktif dil havuzunda başka denenmemiş yoksa karşı dil havuzuna geç.
+    const dilKarsi = currentCategory === 'dubbed' ? 'subtitled' : 'dubbed';
+    const dilHavuz = categorizedServers?.[dilKarsi] || [];
+    const dilUygun = dilHavuz.find(s => s && s !== currentSrv && !s.failed && s.autoPlayable !== false);
+    if (dilUygun) {
+      currentCategory = dilKarsi;
+      activeServers = birlestirilmisKaynaklar();
+      currentServerIndex = Math.max(0, activeServers.indexOf(dilUygun));
+      hasPlayerStartedPlaying = true;
+      failoverCountInSession = 0;
+      showToast(`"${currentLabel}" atlandı — başka kaynağa geçiliyor`, 'info');
+      updateActiveSourceLabel();
+      updatePlayerContainer();
+      return true;
+    }
+    return false;
+  };
+  const mountVizyonaSplash = (srv = null, runToken = playbackGeneration) => {
+    const el = modalContainer.querySelector('#cp-vsplash');
+    if (!el) return;
+    stopVizyonaSplashTimers();
+    vSplashActive = true;
+    vSplashSourceRef = srv;
+    vSplashStartedAt = Date.now();
+    el.classList.remove('is-hiding');
+    const wrap = el.querySelector('#cp-vsplash-logo-wrap');
+    if (resolvedLogoUrl && wrap && wrap.dataset.logoUrl !== resolvedLogoUrl) {
+      updateVizyonaSplashLogo(resolvedLogoUrl);
+    } else if (wrap) {
+      bindVizyonaLogoFallback(wrap);
+    }
+    const skipBtn = el.querySelector('#cp-vsplash-skip-btn');
+    if (skipBtn && !skipBtn.dataset.bound) {
+      skipBtn.dataset.bound = '1';
+      skipBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        skipCurrentSource('atlandı');
+      });
+    }
+    refreshVizyonaSplashStatus();
+    const tickRaf = () => {
+      if (closed || !vSplashActive || runToken !== playbackGeneration) return;
+      const fillEl = modalContainer.querySelector('#cp-vsplash-logo-fill');
+      const pct = getCurrentVizyonaProgress();
+      applyVizyonaSplashFill(fillEl, pct);
+      if (pct < 1) {
+        vSplashRafId = requestAnimationFrame(tickRaf);
+      } else {
+        vSplashRafId = null;
+      }
+    };
+    vSplashRafId = requestAnimationFrame(tickRaf);
+    vSplashTimerId = globalThis.setInterval(() => {
+      if (closed || !vSplashActive || runToken !== playbackGeneration) {
+        stopVizyonaSplashTimers();
+        return;
+      }
+      refreshVizyonaSplashStatus();
+      const elapsedMs = Date.now() - vSplashStartedAt;
+      if (elapsedMs >= VSPLASH_TIMEOUT_MS) {
+        const activeSrv = vSplashSourceRef || activeServers[currentServerIndex] || null;
+        if (activeSrv && !isOfflinePlayback && vSplashTimedOutRun !== runToken && hasAlternativeUntriedSource(activeSrv)) {
+          vSplashTimedOutRun = runToken;
+          skipCurrentSource('15 sn içinde yanıt vermedi');
+        } else {
+          stopVizyonaSplashTimers();
+        }
+      }
+    }, 1000);
+  };
+  // Modal düzeyinde uyku zamanlayıcısı durumu: kaynak/bölüm değişiminde
+  // hayatta kalır, yalnızca modal kapanırken modalScope ile temizlenir.
+  const sleepState = {
+    mode: null, // null | 'duration' | 'end-of-episode'
+    label: 'Kapalı',
+    deadlineMs: 0,
+    timeoutId: null,
+    tickId: null,
+    curtainActive: false
+  };
   // Tek noktadan medya temizliği (Android WebView ses sızıntısı düzeltmesi).
   // hls.js 1.6.x yeni Chromium/WebView'da ManagedMediaSource'u media elementine
   // `srcObject` olarak bağlar. `removeAttribute('src')` bunu TEMİZLEMEZ; ardından
@@ -448,6 +753,9 @@ export async function openPlayerModal({
 
   function disposePlayback() {
     playbackGeneration++;
+    stopVizyonaSplashTimers();
+    vSplashActive = false;
+    vSplashSourceRef = null;
     for (const url of subtitleObjectUrls) {
       try { URL.revokeObjectURL(url); } catch (_) { }
     }
@@ -464,8 +772,10 @@ export async function openPlayerModal({
       const s = oynatmaSure();
       if (k > 0) persistCurrentProgress(k, s > 0 ? s : estimatedDuration, null, true, true);
     } else if (video && typeof video._persistProgress === 'function') {
-      video._persistProgress(true, isVidPaused);
-    } else {
+      if (video.currentTime > 0 || simulatedCurrentTime > 0) {
+        video._persistProgress(true, isVidPaused);
+      }
+    } else if (simulatedCurrentTime > 0) {
       persistCurrentProgress(simulatedCurrentTime, estimatedDuration, null, true, true);
     }
     playbackScope.dispose();
@@ -558,7 +868,7 @@ export async function openPlayerModal({
     if (tmdbId && !isOfflinePlayback && !/^(?:ddz_|dml_|sz_|dp_|diz_|mdz_)/.test(String(tmdbId))) {
       tmdbBilgiTohumla({
         tmdbId,
-        imdbId: '',
+        imdbId: String(imdbId || '').trim(),
         baslik: cleanSeriesName,
         orijinal: originalTitle || cleanSeriesName,
         yil: year || null,
@@ -566,6 +876,25 @@ export async function openPlayerModal({
       });
     }
   } catch (_) { }
+
+  // Resmi saydam TMDB logosu (fanartService önbellek + isimle arama yedeği).
+  if (!isOfflinePlayback) {
+    const cleanTmdbLogoId = String(tmdbId || '').replace(/^tmdb:/i, '').trim();
+    const logoMediaType = isSeries ? 'tv' : 'movie';
+    const logoCandidates = [cleanSeriesName, originalTitle].filter(Boolean);
+    const logoPromise = /^\d+$/.test(cleanTmdbLogoId)
+      ? baslikLogosu(cleanTmdbLogoId, logoMediaType, logoCandidates)
+      : isimleBaslikLogosu(logoCandidates, logoMediaType);
+    Promise.resolve(logoPromise).then((url) => {
+      if (closed || !url || !/^https?:\/\//i.test(String(url))) return;
+      resolvedLogoUrl = String(url);
+      updateVizyonaSplashLogo(resolvedLogoUrl);
+      if (nativeOynaticiVar()) {
+        try { window.CinePulsePlayer?.nativeLogo?.(resolvedLogoUrl); } catch (_) { }
+        syncNativeKaynakDurumu();
+      }
+    }).catch(() => { });
+  }
 
   let mediaOverview = seriesOverview || '';
   let currentEpisodeOverview = '';
@@ -618,6 +947,18 @@ export async function openPlayerModal({
             addonOnek = { anahtar: '', satirlar: [], aranıyor: false }; // imdb değişti → eski tarama geçersiz
             addonTara(); // imdb hazır → eklenti satırlarını doğru anahtarla iste
             renderSmartSourcesBar(); // imdb'ye bağlı bölümler canlı açılsın
+            // IMDb kimliği oynatma başladıktan sonra çözüldüyse ve masaüstünde
+            // henüz doğrulanmış Türkçe altyazı izi yoksa OpenSubtitles aramasını yenile.
+            if (window.CinePulseDesktop?.isDesktop === true) {
+              const activeVid = document.getElementById('hls-video-player');
+              const activeSrv = activeServers[currentServerIndex];
+              const hasTrTrack = activeVid
+                ? Array.from(activeVid.querySelectorAll('track')).some(t => t.srclang === 'tr')
+                : false;
+              if (activeVid && activeVid.isConnected && activeVid.dataset.cpSubtitleSearch !== 'pending' && !hasTrTrack) {
+                attachSubtitleControls(activeVid, activeSrv, playbackGeneration);
+              }
+            }
           }
           if (!posterPath && data.poster_path) posterPath = data.poster_path;
           if (!backdropPath && data.backdrop_path) backdropPath = data.backdrop_path;
@@ -767,6 +1108,37 @@ export async function openPlayerModal({
   const estimatedDuration = duration > 0 ? duration : (type === 'movie' ? 6600 : 3000);
   let simulatedCurrentTime = initialTime;
   let isSwitchingEpisode = false;
+
+  // Oynatıcı açılır açılmaz (Detay sayfası, kısa dizi veya başka giriş noktası)
+  // ilgili bölümü/filmi hemen "İzlemeye Devam Et" geçmişine kaydet.
+  // Böylece 15 sn dolmadan, iframe/native konum gelmeden veya hemen çıkıldığında bile
+  // seçilen yeni sezon/bölüm kaybolmaz ve eski bölümün kapanış kaydı önüne geçemez.
+  if (!isOfflinePlayback && tmdbId) {
+    saveWatchProgress({
+      id: tmdbId,
+      title: cleanSeriesName,
+      posterPath,
+      backdropPath,
+      type: effectiveIsAnime ? 'anime' : (isSeries ? 'tv' : 'movie'),
+      isAnime: effectiveIsAnime,
+      isSeries: isSeries,
+      season: isSeries ? currentSeason : 1,
+      episode: isSeries ? currentEpisode : 1,
+      currentTime: Math.max(0, Math.round(Number(initialTime) || 0)),
+      duration: estimatedDuration,
+      completed: Boolean(isWatched),
+      ...(isSeries ? { explicitEpisode: true } : {}),
+      ...(tercihliKaynak ? { preferredSource: tercihliKaynak } : {})
+    });
+    try {
+      window.dispatchEvent(new CustomEvent('cinepulse_data_changed', {
+        detail: { action: 'player_open', id: tmdbId, season: currentSeason, episode: currentEpisode }
+      }));
+      window.dispatchEvent(new CustomEvent('sineflix_data_changed', {
+        detail: { action: 'player_open', id: tmdbId, season: currentSeason, episode: currentEpisode }
+      }));
+    } catch (_) { }
+  }
 
   const updateWatchedUI = (watched) => {
     [document.getElementById('btn-toggle-watched-player'), document.getElementById('btn-toggle-watched-mobile')].forEach(btn => {
@@ -1011,7 +1383,7 @@ export async function openPlayerModal({
               type: roomSync.type,
               season: currentSeason,
               episode: currentEpisode,
-              action: atlandi && !oynuyorDegisti ? 'seek' : 'state',
+              action: oynuyorDegisti ? (oynuyor ? 'play' : 'pause') : (atlandi ? 'seek' : 'state'),
               source: getRoomSourceDescriptor(),
               audioTrack: null,
               settings: { brightness: 100, speed: 1, volume: 1, muted: false },
@@ -1372,33 +1744,74 @@ export async function openPlayerModal({
 
   function getRoomSourceDescriptor(srv = activeServers[currentServerIndex]) {
     if (!srv) return null;
+    // Moderatörün gerçek yayın adresi de odaya yayınlanır: katılımcının kendi taraması bu
+    // kaynağı bulamasa bile (APK ↔ EXE farklı tarama sonucu) doğrudan o adresten oynatır.
+    let rawStream = String(srv.rawUrl || srv.originalStreamUrl || srv.streamUrl || srv.url || '').trim();
+    let extractedHeaders = null;
+    if (/\/api\/(?:hls_proxy|proxy|stream_proxy)\?/i.test(rawStream)) {
+      try {
+        const parsed = new URL(rawStream, 'http://127.0.0.1');
+        const innerUrl = parsed.searchParams.get('url');
+        if (innerUrl && /^https?:\/\//i.test(innerUrl)) {
+          rawStream = innerUrl.trim();
+        }
+        const rawHdr = parsed.searchParams.get('headers');
+        if (rawHdr) {
+          try {
+            const parsedHdr = JSON.parse(rawHdr);
+            if (parsedHdr && typeof parsedHdr === 'object') extractedHeaders = parsedHdr;
+          } catch (_) {}
+        }
+        const refParam = parsed.searchParams.get('referer');
+        if (refParam) {
+          extractedHeaders = { ...(extractedHeaders || {}), Referer: refParam };
+        }
+      } catch (_) {}
+    }
+    const shareable = /^https?:\/\//i.test(rawStream)
+      && !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|10\.0\.2\.2)/i.test(rawStream)
+      && !/\/api\/(?:hls_proxy|proxy|stream_proxy)/i.test(rawStream);
+    const mergedHeaders = (srv.headers && typeof srv.headers === 'object')
+      ? { ...(extractedHeaders || {}), ...srv.headers }
+      : extractedHeaders;
     return {
       category: currentCategory,
       id: String(srv.id || ''),
       provider: String(srv.source || ''),
       name: String(srv.displayName || srv.name || ''),
-      quality: String(srv.quality || '')
+      quality: String(srv.quality || ''),
+      ...(shareable ? {
+        streamUrl: rawStream,
+        format: String(srv.format || (/\.mp4(\?|$)/i.test(rawStream) ? 'mp4' : 'm3u8')),
+        ...(mergedHeaders && Object.keys(mergedHeaders).length ? { headers: mergedHeaders } : {})
+      } : {})
     };
   }
 
   function sourceMatchesRoomDescriptor(srv, descriptor) {
     if (!srv || !descriptor) return false;
     const normalized = value => String(value || '').trim().toLocaleLowerCase('tr-TR');
+    // 1) Paylaşılan akış URL'si birebir eşleşiyorsa kesin doğru kaynaktır (Pulse Zirve A ≠ C)
+    if (descriptor.streamUrl) {
+      const targetBase = String(descriptor.streamUrl).split('?')[0];
+      const srvRaw = String(srv.rawUrl || srv.originalStreamUrl || srv.streamUrl || srv.url || '').split('?')[0];
+      if (targetBase && srvRaw && targetBase === srvRaw) return true;
+    }
     const srvId = normalized(srv.id);
     const targetId = normalized(descriptor.id);
-    // Bir sağlayıcının aynı isimli birden çok 1080p hattı olabilir. Kimlik
-    // varsa doğrudan onu, yoksa sağlayıcı + görünen ad ikilisini eşleştir.
     if (srvId && targetId && srvId === targetId) return true;
+    if (srv._fromRoom && descriptor.name && normalized(srv.name) === normalized(descriptor.name)) return true;
     if (sourceReliabilityMatchesDescriptor(srv, descriptor)) return true;
     const srvProvider = normalized(srv.source);
     const targetProvider = normalized(descriptor.provider);
     const srvName = normalized(srv.displayName || srv.name);
     const targetName = normalized(descriptor.name);
-    if (srvProvider || targetProvider) {
-      return Boolean(srvProvider && targetProvider && srvProvider === targetProvider
-        && (!targetName || srvName === targetName));
+    // Aynı sağlayıcının A / B / C gibi farklı akışlarını karıştırma:
+    // yalnız ad + sağlayıcı BİREBİR eşleşirse kabul et.
+    if (srvName && targetName && srvName === targetName && (!srvProvider || !targetProvider || srvProvider === targetProvider)) {
+      return true;
     }
-    return Boolean(srvName && targetName && srvName === targetName);
+    return false;
   }
 
   /* ── KAYNAK SÜREKLİLİĞİ YARDIMCILARI ─────────────────────────────────────
@@ -1503,10 +1916,45 @@ export async function openPlayerModal({
     return false;
   }
 
+  function reportRoomSourcesCatalog() {
+    if (!roomSync?.roomCode) return;
+    const allItems = [];
+    const pushList = (list, cat) => {
+      for (const s of (list || [])) {
+        if (!s || s.failed || s._failed || s._fromRoom) continue;
+        const d = getRoomSourceDescriptor(s);
+        if (!d) continue;
+        allItems.push({ ...d, category: cat });
+      }
+    };
+    pushList(categorizedServers?.dubbed, 'dubbed');
+    pushList(categorizedServers?.subtitled, 'subtitled');
+    window.dispatchEvent(new CustomEvent('cinepulse:room-sources-report', {
+      detail: {
+        roomCode: roomSync.roomCode,
+        mediaId: roomSync.mediaId,
+        mediaType: roomSync.type,
+        season: currentSeason,
+        episode: currentEpisode,
+        sources: allItems.slice(0, 60)
+      }
+    }));
+  }
+
   function broadcastRoomSource() {
     const source = getRoomSourceDescriptor();
     if (!roomSync?.roomCode || !source) return;
     const video = modalContainer.querySelector('#hls-video-player');
+    if (isRoomModerator()) {
+      window.dispatchEvent(new CustomEvent('cinepulse:room-source-select', {
+        detail: {
+          roomCode: roomSync.roomCode,
+          source,
+          hostReady: true,
+          autoStart: true
+        }
+      }));
+    }
     window.dispatchEvent(new CustomEvent('cinepulse:player-sync', {
       detail: {
         roomCode: roomSync.roomCode,
@@ -1540,17 +1988,53 @@ export async function openPlayerModal({
 
   function applyRequiredRoomSource() {
     if (!roomSync || !requiredRoomSource) return false;
+    // Yerel taramada eşleşme yoksa moderatörün paylaştığı doğrudan adresten sentetik kaynak üret.
+    if (requiredRoomSource.streamUrl && !hasRequiredRoomSource()) {
+      const cat = requiredRoomSource.category === 'subtitled' ? 'subtitled' : 'dubbed';
+      const fmt = requiredRoomSource.format || 'm3u8';
+      const synth = {
+        id: requiredRoomSource.id || `room_${Date.now()}`,
+        name: requiredRoomSource.name || 'Moderatör Kaynağı',
+        displayName: requiredRoomSource.name || 'Moderatör Kaynağı',
+        source: requiredRoomSource.provider || 'Pulse',
+        quality: requiredRoomSource.quality || 'HD',
+        url: requiredRoomSource.streamUrl,
+        streamUrl: requiredRoomSource.streamUrl,
+        rawUrl: requiredRoomSource.streamUrl,
+        format: fmt,
+        isHls: fmt !== 'mp4',
+        isDirectVideo: true,
+        direct: true,
+        oncedenDogrulandi: true,
+        autoPlayable: true,
+        headers: requiredRoomSource.headers || {},
+        requestHeaders: requiredRoomSource.headers || {},
+        dublaj: cat === 'dubbed',
+        isDub: cat === 'dubbed',
+        _fromRoom: true
+      };
+      categorizedServers = {
+        dubbed: (categorizedServers.dubbed || []).filter(s => !(s && s._fromRoom)),
+        subtitled: (categorizedServers.subtitled || []).filter(s => !(s && s._fromRoom)),
+      };
+      categorizedServers[cat] = [synth, ...(categorizedServers[cat] || [])];
+    }
     const categories = [requiredRoomSource.category, 'dubbed', 'subtitled']
       .filter((category, index, all) => (category === 'dubbed' || category === 'subtitled') && all.indexOf(category) === index);
     for (const category of categories) {
       const servers = categorizedServers[category] || [];
-      const index = servers.findIndex(server => sourceMatchesRoomDescriptor(server, requiredRoomSource));
+      const index = servers.findIndex(server => server && !server.failed && !server._failed && sourceMatchesRoomDescriptor(server, requiredRoomSource));
       if (index < 0) continue;
+      const matchedServer = servers[index];
+      const curSrv = activeServers[currentServerIndex];
       const hasChanged = currentCategory !== category
-        || !sourceMatchesRoomDescriptor(activeServers[currentServerIndex], requiredRoomSource);
+        || !curSrv
+        || Boolean(curSrv.failed || curSrv._failed)
+        || !sourceMatchesRoomDescriptor(curSrv, requiredRoomSource)
+        || (Boolean(matchedServer._fromRoom) && curSrv !== matchedServer);
       currentCategory = category;
-      activeServers = servers;
-      currentServerIndex = index;
+      activeServers = birlestirilmisKaynaklar();
+      currentServerIndex = Math.max(0, activeServers.indexOf(matchedServer));
       hasPlayerStartedPlaying = true;
       document.getElementById('tab-dubbed')?.classList.toggle('active', category === 'dubbed');
       document.getElementById('tab-subtitled')?.classList.toggle('active', category === 'subtitled');
@@ -1566,7 +2050,7 @@ export async function openPlayerModal({
   function hasRequiredRoomSource() {
     if (!requiredRoomSource) return false;
     return ['dubbed', 'subtitled'].some(category =>
-      (categorizedServers[category] || []).some(server => sourceMatchesRoomDescriptor(server, requiredRoomSource))
+      (categorizedServers[category] || []).some(server => server && !server.failed && sourceMatchesRoomDescriptor(server, requiredRoomSource))
     );
   }
 
@@ -1774,7 +2258,10 @@ export async function openPlayerModal({
         bolumDetay,
         oncekiVar: !bastaMi,
         sonrakiVar: !sondaMi,
-        kaynaklar
+        kaynaklar,
+        baslik: cleanSeriesName,
+        logoUrl: resolvedLogoUrl || '',
+        kalanKaynakAdet: countUntriedAlternativeSources(aktifSrv)
       };
       const sig = JSON.stringify(payload);
       if (sig === lastNativeSyncSig) return;
@@ -1801,6 +2288,7 @@ export async function openPlayerModal({
     if (roomSync) renderRoomPlayerHud();
     refreshOfflineDownloadButton();
     updateSourceEmptyGuide();
+    refreshVizyonaSplashStatus();
     syncNativeKaynakDurumu();
   }
 
@@ -3042,6 +3530,7 @@ export async function openPlayerModal({
   let failoverCountInSession = 0;
 
   function showInPlayerError(reason = 'Yayın yanıt vermedi') {
+    dismissVizyonaSplash(true);
     const wrapper = document.getElementById('player-iframe-wrapper');
     if (!wrapper) return;
 
@@ -3054,8 +3543,22 @@ export async function openPlayerModal({
       activeAudioHlsInstance = null;
     }
     const currentSrv = activeServers[currentServerIndex];
-    const nextIndex = activeServers.findIndex((s, idx) => idx > currentServerIndex && !s.failed);
+    if (currentSrv) currentSrv.failed = true;
+    let nextIndex = activeServers.findIndex((s, idx) => idx > currentServerIndex && !s.failed);
+    if (nextIndex === -1) nextIndex = activeServers.findIndex((s, idx) => idx !== currentServerIndex && !s.failed);
     const hasNext = nextIndex !== -1;
+    // Birlikte İzle: moderatör ölü kaynakta asla takılı kalmaz; sıradaki hatta kendiliğinden geçer
+    // (yeni kaynak odaya yayınlanır, katılımcılar da otomatik ona geçer).
+    if (roomSync && isRoomModerator() && hasNext) {
+      window.setTimeout(() => {
+        if (closed || activeServers[currentServerIndex] !== currentSrv) return;
+        failoverCountInSession = 0;
+        currentServerIndex = nextIndex;
+        updateActiveSourceLabel();
+        updatePlayerContainer();
+        showToast('Kaynak yanıt vermedi — sıradaki yayına geçildi.', 'info');
+      }, 900);
+    }
     const hasSubtitled = currentCategory === 'dubbed' && (categorizedServers.subtitled?.length > 0);
 
     wrapper.innerHTML = `
@@ -3242,20 +3745,8 @@ export async function openPlayerModal({
       if (currentSrv) showToast('⚠️ Seçili hat yanıt vermedi, alternatif hatlar taranıyor...', 'info');
       const wrapper = document.getElementById('player-iframe-wrapper');
       if (wrapper) {
-        wrapper.innerHTML = `
-          <div class="player-loading-overlay">
-            <div class="player-loader-core">
-              <div class="player-loader-spinner"></div>
-              <i data-lucide="play" class="player-loader-icon"></i>
-            </div>
-            <div class="player-loader-text">
-              <h3>${cleanSeriesName}</h3>
-              <p class="player-loader-sub">Alternatif Yayın Hatları Taranıyor...</p>
-              <p class="player-loader-hint">Bir önceki hat yanıt vermedi, yeni kaynak bağlanıyor...</p>
-            </div>
-          </div>
-        `;
-        renderPlayerIcons(wrapper);
+        wrapper.innerHTML = renderVizyonaSplashHTML(null);
+        mountVizyonaSplash(null, playbackGeneration);
       }
       // 25 sn içinde yeni hat bağlanmazsa sonsuz spinner yerine hatalı ekran
       // gösterilir (kullanıcı 2026-11-16: dizi bölümlerinde takılı kalıyordu).
@@ -3382,18 +3873,30 @@ export async function openPlayerModal({
       }
     }
 
-    // Always provide OpenSubtitles Turkish WebVTT support for dubbed and direct streams
+    // Always provide OpenSubtitles Turkish WebVTT support for dubbed and direct streams.
+    // DİKKAT: Sağlayıcının kendi altyazısı da `/api/subtitles?url=...` proxy'sinden
+    // geçer; bu yüzden `url=` taşıyan proxy satırları OpenSubtitles sanılmamalı!
     const cleanMediaTitle = seriesTitle || title || originalTitle || '';
     const subUrl = (type === 'movie')
       ? `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&type=movie`
       : `/api/subtitles?tmdbId=${tmdbId || ''}&imdbId=${currentImdbId || ''}&title=${encodeURIComponent(cleanMediaTitle)}&season=${currentSeason}&episode=${currentEpisode}&type=tv`;
 
-    const hasOpenSub = list.some(s => (s.label || '').toLowerCase().includes('opensubtitles') || s.src?.includes('/api/subtitles'));
-    if (!hasOpenSub) {
+    const isOpenSubQueryUrl = (src) => {
+      const s = String(src || '');
+      return s.includes('/api/subtitles') && !/[?&]url=/i.test(s);
+    };
+    const hasOpenSubTr = list.some(s =>
+      ((s.label || '').toLowerCase().includes('opensubtitles') || isOpenSubQueryUrl(s.src)) &&
+      !/(?:[?&]dil=en\b|ingiliz|\benglish\b)/i.test(`${s.src || ''} ${s.label || ''}`)
+    );
+    if (!hasOpenSubTr) {
       list.push({ label: 'OpenSubtitles (Türkçe)', src: subUrl, lang: 'tr' });
     }
-    // EN yedeği yalnız gerçek bir sunucu altyazı ucu üzerinden eklenir.
-    const hasOsEn = list.some(s => /ingiliz/i.test((s.label || '').toLocaleLowerCase('tr')) || (s.src || '').includes('dil=en'));
+    // EN yedeği yalnız gerçek bir OpenSubtitles EN sorgu ucu yoksa eklenir.
+    const hasOsEn = list.some(s =>
+      ((s.label || '').toLowerCase().includes('opensubtitles') || isOpenSubQueryUrl(s.src)) &&
+      /(?:[?&]dil=en\b|ingiliz|\benglish\b)/i.test(`${s.src || ''} ${s.label || ''}`)
+    );
     if (!hasOsEn) {
       list.push({ label: 'OpenSubtitles (İngilizce)', src: `${subUrl}&dil=en`, lang: 'en' });
     }
@@ -3465,7 +3968,7 @@ export async function openPlayerModal({
         const track = document.createElement('track');
         track.kind = 'subtitles';
         track.label = altyazi.etiket || `OpenSubtitles ${altyazi.dil}`;
-        track.srclang = altyazi.dil === 'en' ? 'en' : 'tr';
+        track.srclang = altyazi.dil === 'en' ? 'en' : (altyazi.dil === 'tr' ? 'tr' : 'und');
         track.src = url;
         const shouldShow = Boolean(
           varsayilanAday &&
@@ -3521,19 +4024,7 @@ export async function openPlayerModal({
 
   function renderPlayerContent() {
     if ((isSearching || isDiscoveryActive) && (!activeServers || activeServers.length === 0)) {
-      return `
-        <div class="player-loading-overlay">
-          <div class="player-loader-core">
-            <div class="player-loader-spinner"></div>
-            <i data-lucide="play" class="player-loader-icon"></i>
-          </div>
-          <div class="player-loader-text">
-            <h3>${cleanSeriesName}</h3>
-            <p class="player-loader-sub">${currentCategory === 'subtitled' ? '💬 Türkçe Altyazılı' : '🎙️ Türkçe Dublaj'} Yayınlar Aranıyor...</p>
-            <p class="player-loader-hint">Türkiye ve küresel CDN hatları taranıyor...</p>
-          </div>
-        </div>
-      `;
+      return renderVizyonaSplashHTML(null);
     }
 
     if (currentCategory === 'dubbed' && (!activeServers || activeServers.length === 0)) {
@@ -3694,6 +4185,8 @@ export async function openPlayerModal({
           <div class="player-ambient-glow" id="player-ambient-glow">
             <canvas id="player-ambient-canvas" class="player-ambient-canvas"></canvas>
           </div>
+
+          ${!nativeOynaticiVar() ? renderVizyonaSplashHTML(srv) : ''}
 
           ${dualAudioBarHTML}
           <video 
@@ -4267,22 +4760,6 @@ export async function openPlayerModal({
     <!-- Ambient Backdrop Aura Glow -->
     <div class="player-ambient-backdrop" ${backdropPath ? `style="background-image: url('${backdropPath}');"` : ''}></div>
 
-    <!-- AÇILIŞ PERDESİ: "CinePulse iyi seyirler diler" (kullanıcı 2026-11-24).
-         Kaynak taraması sürerken boş/bulanık alan yerine sinematik karşılama;
-         video hazır olunca kendiliğinden kalkar, hiçbir düğmeyi engellemez. -->
-    <div class="cp-player-splash" id="cp-player-splash" aria-hidden="true">
-      <div class="cp-splash-inner">
-        <span class="cp-splash-mark">
-          <i data-lucide="clapperboard"></i>
-          <span>Cine<b>Pulse</b></span>
-        </span>
-        <span class="cp-splash-line"></span>
-        <span class="cp-splash-text">İyi seyirler diler</span>
-        <span class="cp-splash-sub">${cleanSeriesName}${isSeries ? ` · S${currentSeason} B${currentEpisode}` : ''}</span>
-        <span class="cp-splash-loader" aria-hidden="true"><span class="cp-splash-loader-bar"></span></span>
-      </div>
-    </div>
-
     <div class="modal-content player-modal-content${isNativeOfflinePlayback ? ' player-offline-mode' : ''}" id="cinema-modal-box">
       ${roomSync ? `<aside id="room-player-hud" class="room-player-hud room-player-cloud-hud" aria-live="polite">
         <!-- Açılır Bulut Butonu (Cloud Floating Trigger) -->
@@ -4467,7 +4944,7 @@ export async function openPlayerModal({
             <div class="player-meta-pills">
               ${playerVariant === 'short-drama'
       ? `<span class="dizisol-ep-badge">${currentEpisode}. Bölüm${maxEpisodes ? ` · ${maxEpisodes} bölüm` : ''}</span>`
-      : `<span class="dizisol-ep-badge">${type === 'tv' ? `Sezon ${currentSeason} · Bölüm ${currentEpisode}` : 'Film'}</span>
+      : `<span class="dizisol-ep-badge">${isSeries ? `Sezon ${currentSeason} · Bölüm ${currentEpisode}` : 'Film'}</span>
                    <span class="player-meta-dot">HD akış</span>
                    <span class="player-meta-dot">Kaldığın yer kaydedilir</span>`}
             </div>
@@ -4683,29 +5160,8 @@ export async function openPlayerModal({
   modalContainer.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   renderPlayerIcons(modalContainer);
-  /* AÇILIŞ PERDESİ TEMİZLİĞİ (kullanıcı 2026-11-24): CSS 1.85 sn sonra
-     soluklaştırır; DOM'dan 2.6 sn sonra kaldırılır ki hiçbir katman üstte
-     kalmasın. Oynatma başlarsa daha erken kalkar (aşağıdaki olaylar). */
-  {
-    const perde = modalContainer.querySelector('#cp-player-splash');
-    if (perde) {
-      const perdeKaldir = () => {
-        try {
-          if (!perde.isConnected) return;
-          perde.classList.add('is-gone');
-          perde.remove();
-        } catch (_) { }
-      };
-      setTimeout(perdeKaldir, 2600);
-      try {
-        const v = modalContainer.querySelector('#hls-video-player');
-        if (v) {
-          v.addEventListener('playing', perdeKaldir, { once: true });
-          v.addEventListener('loadeddata', perdeKaldir, { once: true });
-        }
-      } catch (_) { }
-      try { window.addEventListener('cp:native-hazir', perdeKaldir, { once: true }); } catch (_) { }
-    }
+  if (modalContainer.querySelector('#cp-vsplash')) {
+    mountVizyonaSplash(activeServers[currentServerIndex] || null, playbackGeneration);
   }
   /* Gömülü hat ekranı çizildiyse 1.2 sn sonra otomatik atla (iframe yasak). */
   if (modalContainer.querySelector('#cp-embed-blocked')) {
@@ -5778,6 +6234,11 @@ export async function openPlayerModal({
           detail: { roomCode: roomSync.roomCode, mediaId: roomSync.mediaId, type: roomSync.type, season: currentSeason, episode: currentEpisode }
         }));
       }
+      // Uyku zamanlayıcısı "Bölüm Bitince" seçiliyse otomatik sonraki bölüme geçme.
+      if (sleepState.mode === 'end-of-episode') {
+        if (typeof videoEl._triggerSleepMode === 'function') videoEl._triggerSleepMode();
+        return;
+      }
       // Bölüm bittiğinde detaya atma: doğrudan 5 sn geri sayımla sonraki bölüme geç
       // (kullanıcı İptal derse oynatıcı kapanıp detaya döner).
       if (isSeries) {
@@ -5869,7 +6330,8 @@ export async function openPlayerModal({
       }
 
       // Binge Watch Next Episode countdown trigger
-      if (bingeCard && isSeries && dur > 70) {
+      // "Bölüm Bitince" uyku zamanlayıcısı aktifken erken sonraki bölüme atlama yapma.
+      if (bingeCard && isSeries && dur > 70 && sleepState.mode !== 'end-of-episode') {
         const remaining = dur - cur;
         if (remaining <= 40 && remaining > 3 && !bingeDismissed && !bingeTimer) {
           bingeCard.classList.remove('hidden');
@@ -6985,81 +7447,187 @@ export async function openPlayerModal({
       };
     }
 
-    // ITEM 6: UYKU ZAMANLAYICISI (SLEEP TIMER)
-    let sleepTimerTimeout = null;
-    let sleepEndedHandler = null;
-    let activeSleepLabel = 'Kapalı';
-
-    const triggerSleepMode = () => {
-      videoEl.pause();
-      if (sleepCurtain) {
-        sleepCurtain.classList.remove('hidden');
-        renderPlayerIcons(sleepCurtain);
-      }
-      showToast('🌙 Uyku Modu: Süre doldu, yayın duraklatıldı.', 'info');
-      clearSleepTimer();
+    // ITEM 6: UYKU ZAMANLAYICISI (SLEEP TIMER) — Android NativePlayerView ile birebir
+    const formatSleepRemaining = (ms) => {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      return `${mins}:${String(secs).padStart(2, '0')}`;
     };
 
-    const clearSleepTimer = () => {
-      if (sleepEndedHandler) {
-        videoEl.removeEventListener('ended', sleepEndedHandler);
-        sleepEndedHandler = null;
+    const emitSleepState = (active, remainingMs = 0) => {
+      try {
+        window.dispatchEvent(new CustomEvent('cp-sleep-timer-change', {
+          detail: { active: Boolean(active), mode: sleepState.mode, label: sleepState.label, remainingMs }
+        }));
+      } catch (_) { }
+    };
+
+    const updateSleepUI = () => {
+      const badgeEl = wrapper.querySelector('#custom-menu-active-sleep');
+      const btnEl = wrapper.querySelector('#custom-btn-sleep');
+      if (!sleepState.mode) {
+        if (badgeEl) badgeEl.textContent = 'Kapalı';
+        if (btnEl) {
+          btnEl.style.color = '#c084fc';
+          btnEl.title = 'Uyku Zamanlayıcısı';
+        }
+        return;
       }
-      if (sleepTimerTimeout) {
-        clearTimeout(sleepTimerTimeout);
-        sleepTimerTimeout = null;
+      if (sleepState.mode === 'end-of-episode') {
+        if (badgeEl) badgeEl.textContent = 'Bölüm sonu';
+        if (btnEl) {
+          btnEl.style.color = '#a855f7';
+          btnEl.title = 'Uyku Zamanlayıcısı: Bölüm sonu';
+        }
+        return;
       }
-      activeSleepLabel = 'Kapalı';
-      if (activeSleepBadge) activeSleepBadge.textContent = activeSleepLabel;
-      if (sleepBtn) sleepBtn.style.color = '#c084fc';
+      const rem = Math.max(0, sleepState.deadlineMs - Date.now());
+      const remText = formatSleepRemaining(rem);
+      if (badgeEl) badgeEl.textContent = remText;
+      if (btnEl) {
+        btnEl.style.color = '#a855f7';
+        btnEl.title = `Uyku Zamanlayıcısı: ${remText}`;
+      }
+    };
+
+    const clearSleepTimer = (silent = false) => {
+      if (sleepState.timeoutId) {
+        modalScope.clearTimeout(sleepState.timeoutId);
+        sleepState.timeoutId = null;
+      }
+      if (sleepState.tickId) {
+        modalScope.clearInterval(sleepState.tickId);
+        sleepState.tickId = null;
+      }
+      sleepState.mode = null;
+      sleepState.label = 'Kapalı';
+      sleepState.deadlineMs = 0;
+      updateSleepUI();
+      if (!silent) emitSleepState(false, 0);
+    };
+
+    const triggerSleepMode = () => {
+      clearSleepTimer(true);
+      sleepState.curtainActive = true;
+      try { videoEl.pause(); } catch (_) { }
+      if (nativeOynatma.aktif) {
+        try { nativeDuraklat(); } catch (_) { }
+      }
+      try {
+        if (Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0) {
+          persistCurrentProgress(videoEl.currentTime, videoEl.duration, null, true, true);
+        }
+      } catch (_) { }
+      const curtainEl = wrapper.querySelector('#custom-sleep-curtain');
+      if (curtainEl) {
+        curtainEl.classList.remove('hidden');
+        renderPlayerIcons(curtainEl);
+      }
+      showToast('🌙 Uyku Modu: Süre doldu, yayın duraklatıldı.', 'info');
+      emitSleepState(false, 0);
+    };
+    videoEl._triggerSleepMode = triggerSleepMode;
+
+    const startSleepTickLoop = () => {
+      if (sleepState.tickId) {
+        modalScope.clearInterval(sleepState.tickId);
+        sleepState.tickId = null;
+      }
+      sleepState.tickId = modalScope.setInterval(() => {
+        if (closed || sleepState.mode !== 'duration') {
+          if (sleepState.tickId) { modalScope.clearInterval(sleepState.tickId); sleepState.tickId = null; }
+          return;
+        }
+        const rem = sleepState.deadlineMs - Date.now();
+        if (rem <= 0) {
+          triggerSleepMode();
+          return;
+        }
+        updateSleepUI();
+      }, 1000);
     };
 
     const setSleepTimer = (minutes, label) => {
-      clearSleepTimer();
-      activeSleepLabel = label;
-      if (activeSleepBadge) activeSleepBadge.textContent = activeSleepLabel;
-      if (sleepBtn) sleepBtn.style.color = '#a855f7';
+      clearSleepTimer(true);
+      sleepState.curtainActive = false;
 
       if (minutes === 'end-of-episode') {
+        sleepState.mode = 'end-of-episode';
+        sleepState.label = 'Bölüm sonu';
+        sleepState.deadlineMs = 0;
+        updateSleepUI();
         showToast('🌙 Uyku Zamanlayıcısı: Bölüm bitince yayın durdurulacak.', 'info');
-        const onEnded = () => {
-          videoEl.removeEventListener('ended', onEnded);
-          triggerSleepMode();
-        };
-        sleepEndedHandler = onEnded;
-        on(videoEl, 'ended', onEnded);
+        emitSleepState(true, 0);
         return;
       }
 
-      const totalSeconds = minutes * 60;
+      const totalMs = Math.max(1, Number(minutes) || 15) * 60 * 1000;
+      sleepState.mode = 'duration';
+      sleepState.label = label;
+      sleepState.deadlineMs = Date.now() + totalMs;
+      updateSleepUI();
       showToast(`🌙 Uyku Zamanlayıcısı: ${label} sonra kapatılacak.`, 'success');
+      emitSleepState(true, totalMs);
 
-      sleepTimerTimeout = setTimeout(() => {
+      sleepState.timeoutId = modalScope.setTimeout(() => {
         triggerSleepMode();
-      }, totalSeconds * 1000);
+      }, totalMs);
+      startSleepTickLoop();
     };
 
+    // Kaynak veya bölüm değişiminde aktif uyku zamanlayıcısını UI'da senkron tut.
+    if (sleepState.mode === 'duration') {
+      if (sleepState.deadlineMs <= Date.now()) {
+        triggerSleepMode();
+      } else {
+        updateSleepUI();
+        startSleepTickLoop();
+      }
+    } else if (sleepState.mode === 'end-of-episode') {
+      updateSleepUI();
+    } else {
+      updateSleepUI();
+    }
+
     if (sleepCurtain) {
+      if (sleepState.curtainActive) {
+        sleepCurtain.classList.remove('hidden');
+        renderPlayerIcons(sleepCurtain);
+      }
       sleepCurtain.onclick = (e) => {
         e.stopPropagation();
+        sleepState.curtainActive = false;
         sleepCurtain.classList.add('hidden');
-        videoEl.play().catch(() => { });
+        if (nativeOynatma.aktif) {
+          try { nativeDevam(); } catch (_) { }
+        } else {
+          videoEl.play().catch(() => { });
+        }
       };
     }
 
     const renderSleepSubmenu = () => {
       const presets = [
         { label: 'Kapalı (İptal Et)', val: 0 },
-        { label: '15 Dakika', val: 15 },
-        { label: '30 Dakika', val: 30 },
-        { label: '45 Dakika', val: 45 },
-        { label: '60 Dakika (1 Saat)', val: 60 },
-        { label: 'Bölüm Bitince', val: 'end-of-episode' }
+        { label: '15 dk', val: 15 },
+        { label: '30 dk', val: 30 },
+        { label: '45 dk', val: 45 },
+        { label: '60 dk', val: 60 },
+        { label: 'Bölüm sonu', val: 'end-of-episode' }
       ];
 
       let html = '';
+      if (sleepState.mode) {
+        const statusText = sleepState.mode === 'end-of-episode'
+          ? 'Etkin: Bölüm sonunda duraklat'
+          : `Kalan süre: ${formatSleepRemaining(sleepState.deadlineMs - Date.now())}`;
+        html += `<div class="custom-menu-opt-row" role="status" style="opacity:0.85;cursor:default;"><span>${statusText}</span></div>`;
+      }
       presets.forEach(p => {
-        const isAct = (p.val === 0 && activeSleepLabel === 'Kapalı') || activeSleepLabel === p.label;
+        const isAct = (p.val === 0 && !sleepState.mode)
+          || (p.val === 'end-of-episode' && sleepState.mode === 'end-of-episode')
+          || (sleepState.mode === 'duration' && sleepState.label === p.label);
         html += `
           <div class="custom-menu-opt-row ${isAct ? 'active' : ''}" data-sleep-val="${p.val}" data-sleep-label="${p.label}">
             <span>${p.label}</span>
@@ -7080,7 +7648,7 @@ export async function openPlayerModal({
               clearSleepTimer();
               showToast('Uyku zamanlayıcısı kapatıldı', 'info');
             } else if (val === 'end-of-episode') {
-              setSleepTimer('end-of-episode', 'Bölüm Bitince');
+              setSleepTimer('end-of-episode', 'Bölüm sonu');
             } else {
               setSleepTimer(parseInt(val, 10), lbl);
             }
@@ -7371,6 +7939,9 @@ export async function openPlayerModal({
 
     wrapper.innerHTML = renderPlayerContent();
     renderPlayerIcons(wrapper);
+    if (wrapper.querySelector('#cp-vsplash')) {
+      mountVizyonaSplash(srv || null, playbackRun);
+    }
     // Kaynak değişimi oynatıcı alanını yeniden oluşturur; oda tepkileri de
     // her yeni alana tekrar takılmalı.
     renderRoomReactionDock();
@@ -7573,6 +8144,7 @@ export async function openPlayerModal({
             const backdropUrl = backdropPath.startsWith('http') ? backdropPath : `https://image.tmdb.org/t/p/w780${backdropPath}`;
             nativeBackdrop(backdropUrl);
           }
+          try { window.CinePulsePlayer?.nativeLogo?.(resolvedLogoUrl || ''); } catch (_) { }
           let kaynakMetni = String(srv?.displayName || srv?.name || '');
           try { kaynakMetni = getSourceLabel(srv) + ' ' + kaynakMetni; } catch (_) { }
           let dilTahmini = dilAlgila({
@@ -7584,7 +8156,26 @@ export async function openPlayerModal({
           }
           try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'DIL', dilTahmini || '-', kaynakMetni.slice(0, 40)]); } catch (_) { }
           syncNativeKaynakDurumu();
-          if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini)) {
+          if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini, resolvedLogoUrl)) {
+            dismissVizyonaSplash(true);
+            // Sonraki bölümü 8 sn sonra arka planda sessizce ısıt (akıcı bölüm geçişi)
+            if (isSeries && tmdbId && !isOfflinePlayback) {
+              playbackScope.setTimeout(() => {
+                if (closed) return;
+                import('../../services/kaynak/kaynakOnIsitma.js').then(({ kaynaklariIsit }) => {
+                  kaynaklariIsit({
+                    type: 'tv',
+                    tmdbId,
+                    imdbId: currentImdbId || imdbId || '',
+                    title: cleanSeriesName,
+                    originalTitle: originalTitle || cleanSeriesName,
+                    year,
+                    season: currentSeason,
+                    episode: currentEpisode + 1,
+                  });
+                }).catch(() => {});
+              }, 8000);
+            }
             try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'NATIVE-OK', String(streamUrl).slice(0, 80)]); } catch (_) { }
             nativeOynatma.aktif = true;
             nativeOynatma.bitisBildirildi = false;
@@ -7686,7 +8277,26 @@ export async function openPlayerModal({
           }
           try { (window.__cpLog = window.__cpLog || []).push([Date.now() % 100000, 'DIL', dilTahmini || '-', kaynakMetni.slice(0, 40)]); } catch (_) { }
           syncNativeKaynakDurumu();
-          if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini)) {
+          if (nativeOynat(streamUrl, srv?.headers || null, altyazilar, initialTime, dilTahmini, resolvedLogoUrl)) {
+            dismissVizyonaSplash(true);
+            // Sonraki bölümü 8 sn sonra arka planda sessizce ısıt (akıcı bölüm geçişi)
+            if (isSeries && tmdbId && !isOfflinePlayback) {
+              playbackScope.setTimeout(() => {
+                if (closed) return;
+                import('../../services/kaynak/kaynakOnIsitma.js').then(({ kaynaklariIsit }) => {
+                  kaynaklariIsit({
+                    type: 'tv',
+                    tmdbId,
+                    imdbId: currentImdbId || imdbId || '',
+                    title: cleanSeriesName,
+                    originalTitle: originalTitle || cleanSeriesName,
+                    year,
+                    season: currentSeason,
+                    episode: currentEpisode + 1,
+                  });
+                }).catch(() => {});
+              }, 8000);
+            }
             nativeOynatma.aktif = true;
             nativeOynatma.bitisBildirildi = false;
             // Native oynatıcı kaynağı çözemezse bekçi durmalı; yoksa ölü
@@ -7757,10 +8367,12 @@ export async function openPlayerModal({
             (() => { try { return localStorage.getItem('cp_buffer_size_mb'); } catch (_) { return null; } })()
           );
           const hls = new Hls({
-            enableWorker: true,
+            // Electron'da AES-128 sifreli .txt/.ts akislarinda (orn. pilavyer / Pulse Cift)
+            // progressive + worker bilesimi kismi paket/sifre cozme takilmasina yol acabiliyor.
+            enableWorker: !isDesktopApp(),
             lowLatencyMode: false,
             startFragPrefetch: true,
-            progressive: true,
+            progressive: false,
             backBufferLength: 30,
             maxBufferLength: 30,
             maxMaxBufferLength: 600,
@@ -8153,7 +8765,7 @@ export async function openPlayerModal({
 
             if (isAudioHls && Hls.isSupported()) {
               const audioHls = new Hls({
-                enableWorker: true,
+                enableWorker: !isDesktopApp(),
                 lowLatencyMode: false,
                 backBufferLength: 30,
                 maxBufferLength: 30,
@@ -8318,11 +8930,15 @@ export async function openPlayerModal({
         // probing every URL (which would consume mobile data and trigger CORS).
         let hasRecordedWorkingSource = false;
         const markSourceWorking = () => {
-          try { document.getElementById('cp-player-splash')?.remove(); } catch (_) { }
+          dismissVizyonaSplash();
           if (isOfflinePlayback || hasRecordedWorkingSource || closed || playbackRun !== playbackGeneration) return;
           hasRecordedWorkingSource = true;
           rememberWorkingSource({ contentKey: getSourceContentKey(), category: currentCategory, source: srv });
         };
+        playbackScope.on(videoEl, 'loadeddata', () => {
+          if (closed || playbackRun !== playbackGeneration) return;
+          if (videoEl.readyState >= 2) dismissVizyonaSplash();
+        }, { once: true });
         playbackScope.on(videoEl, 'playing', markSourceWorking);
         playbackScope.on(videoEl, 'timeupdate', markSourceWorking);
         playbackScope.on(videoEl, 'error', () => {
@@ -8602,9 +9218,11 @@ export async function openPlayerModal({
       signal: discoveryAbortController?.signal || null,
       onUpdate: ({ dubbed = [], subtitled = [], isComplete = false, newStream = null, isDubbedStream = false, fromCache = false, cachedAt = 0 }) => {
         if (closed || generation !== discoveryGeneration) return;
+        const prevRoomDub = (categorizedServers?.dubbed || []).filter(s => s && s._fromRoom && !s.failed);
+        const prevRoomSub = (categorizedServers?.subtitled || []).filter(s => s && s._fromRoom && !s.failed);
         categorizedServers = {
-          dubbed: rankSourcesForDevice(dubbed, { contentKey: getSourceContentKey(), category: 'dubbed' }),
-          subtitled: rankSourcesForDevice(subtitled, { contentKey: getSourceContentKey(), category: 'subtitled' })
+          dubbed: [...prevRoomDub, ...rankSourcesForDevice(dubbed, { contentKey: getSourceContentKey(), category: 'dubbed' })],
+          subtitled: [...prevRoomSub, ...rankSourcesForDevice(subtitled, { contentKey: getSourceContentKey(), category: 'subtitled' })]
         };
         isDiscoveryActive = !isComplete;
         const currentPlayingSrv = activeServers[currentServerIndex];
@@ -8618,6 +9236,9 @@ export async function openPlayerModal({
         }
         updateCategoryCounts();
         refreshOfflineDownloadButton();
+        if (roomSync?.roomCode) {
+          reportRoomSourcesCatalog();
+        }
 
         // Bayat onbellek (5dk+): listeyi goster ama oynatmayi baslatma.
         // Sureli HLS baglantilari son kullanmali olur; eski URL ile
@@ -8656,6 +9277,14 @@ export async function openPlayerModal({
 
         // İLK OYNATMA KARARI: tek nokta, kesin son tarih.
         if (!hasPlayerStartedPlaying) {
+          if (roomSync?.roomCode && roomCtrl.isHandshakeWaiting?.()) {
+            if (isComplete) isSearching = false;
+            updateCategoryCounts();
+            updateServerPillsEvents();
+            updateActiveSourceLabel();
+            renderSourcesPopoverList();
+            return;
+          }
           if (ilkOynatmaKarariVer(false)) { clearTimeout(fastPlaybackTimer); return; }
           // Henüz karar verilmedi (tercih bekleniyor): sayaç/etiketleri tazele.
           if (isComplete) isSearching = false;
@@ -8792,10 +9421,9 @@ export async function openPlayerModal({
   } else {
     startServerDiscovery();
   }
-  // Madde 1 (kullanıcı 2026-10-28): taramaKarti yalnız DetailView yolundan
-  // gelir ve native perdenin üstüne çizilir (web'de perdesiz yol etkilenmez).
-  if (taramaKarti && nativeOynaticiVar() && !isOfflinePlayback) taramaKartiCiz(taramaKarti);
-  if (type === 'tv' && !isOfflinePlayback) renderDrawerContent();
+  // Logo-dolma splash (cp-vsplash) her platformda tarama süresince gösterilir;
+  // eski posterli tarama kartı artık üstüne binmez.
+  if (isSeries && !isOfflinePlayback) renderDrawerContent();
 
   // Initial load recap kartı (ilk açılışta)
   if (isSeries && tmdbId && !isOfflinePlayback) {
@@ -8886,20 +9514,8 @@ export async function openPlayerModal({
 
       const wrapper = document.getElementById('player-iframe-wrapper');
       if (wrapper) {
-        wrapper.innerHTML = `
-          <div class="player-loading-overlay">
-            <div class="player-loader-core">
-              <div class="player-loader-spinner"></div>
-              <i data-lucide="play" class="player-loader-icon"></i>
-            </div>
-            <div class="player-loader-text">
-              <h3>${cleanSeriesName}</h3>
-              <p class="player-loader-sub">Sezon ${currentSeason} • Bölüm ${currentEpisode} Yükleniyor...</p>
-              <p class="player-loader-hint">Yeni bölüm akış hatları taranıyor...</p>
-            </div>
-          </div>
-        `;
-        renderPlayerIcons(modalContainer);
+        wrapper.innerHTML = renderVizyonaSplashHTML(null);
+        mountVizyonaSplash(null, playbackGeneration);
       }
 
       const newRecord = getMediaProgress(tmdbId, currentSeason, currentEpisode);
@@ -8924,9 +9540,10 @@ export async function openPlayerModal({
           isSeries: true,
           season: currentSeason,
           episode: currentEpisode,
-          currentTime: Math.max(1, Math.round(Number(initialTime) || 0)),
+          currentTime: Math.max(0, Math.round(Number(initialTime) || 0)),
           duration: estimatedDuration,
           completed: Boolean(isWatched),
+          explicitEpisode: true,
           ...(kaynakTarifi ? { preferredSource: kaynakTarifi } : {})
         });
         try {
@@ -9239,6 +9856,11 @@ export async function openPlayerModal({
         if (!closed) syncNativeKaynakDurumu();
       }).catch(() => {});
     };
+    const cpNativeSonrakiKaynakDinleyici = () => {
+      if (closed || isOfflinePlayback) return;
+      if (roomSync && !isRoomModerator()) return;
+      skipCurrentSource('atlandı');
+    };
     window.addEventListener('cp-native-kapat', cpNativeKapatDinleyici);
     window.addEventListener('cp-native-kategori', cpNativeKategoriDinleyici);
     window.addEventListener('cp-native-kaynak-sec', cpNativeKaynakSecDinleyici);
@@ -9247,6 +9869,7 @@ export async function openPlayerModal({
     window.addEventListener('cp-native-bolum-izlendi', cpNativeBolumIzlendiDinleyici);
     window.addEventListener('cp-native-sezon-izlendi', cpNativeSezonIzlendiDinleyici);
     window.addEventListener('cp-native-sezon-detay-iste', cpNativeSezonDetayDinleyici);
+    window.addEventListener('cp-native-sonraki-kaynak', cpNativeSonrakiKaynakDinleyici);
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-kapat', cpNativeKapatDinleyici)); } catch (_) { }
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-kategori', cpNativeKategoriDinleyici)); } catch (_) { }
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-kaynak-sec', cpNativeKaynakSecDinleyici)); } catch (_) { }
@@ -9255,6 +9878,7 @@ export async function openPlayerModal({
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-bolum-izlendi', cpNativeBolumIzlendiDinleyici)); } catch (_) { }
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-sezon-izlendi', cpNativeSezonIzlendiDinleyici)); } catch (_) { }
     try { playbackScope?.add?.(() => window.removeEventListener('cp-native-sezon-detay-iste', cpNativeSezonDetayDinleyici)); } catch (_) { }
+    try { playbackScope?.add?.(() => window.removeEventListener('cp-native-sonraki-kaynak', cpNativeSonrakiKaynakDinleyici)); } catch (_) { }
     // Temizlik disposePlayback'e devredilir (playbackScope.dispose).
     try {
       playbackScope?.add?.(() => {
@@ -9393,11 +10017,14 @@ export async function openPlayerModal({
     discoveryAbortController = null;
     if (closed) return;
     closed = true;
+    stopVizyonaSplashTimers();
+    vSplashActive = false;
+    vSplashSourceRef = null;
     discoveryGeneration++;
     offlineDownload.abortDownload();
     torrentMotorDurdur(); // yarım kalan torrent indirmesi kapanışta temizlenir
     torrentCanli = null;
-    if (!modalContainer.querySelector('#hls-video-player')) {
+    if (!modalContainer.querySelector('#hls-video-player') && simulatedCurrentTime > 0 && !isSwitchingEpisode) {
       persistCurrentProgress(simulatedCurrentTime, estimatedDuration, null, true);
     }
     disposePlayback();
@@ -9406,7 +10033,7 @@ export async function openPlayerModal({
     if (nativeOynatma.aktif) {
       const sonKonum = oynatmaKonum();
       const sonSure = oynatmaSure();
-      if (sonSure > 0) persistCurrentProgress(sonKonum, sonSure, null, true, true);
+      if (sonSure > 0 && sonKonum > 0) persistCurrentProgress(sonKonum, sonSure, null, true, true);
       nativeOynatma.aktif = false;
     }
     nativeBekcisiniDurdur();
@@ -9511,6 +10138,9 @@ export async function openPlayerModal({
         toggleShortcuts(false);
       } else if (isDrawerOpen) {
         toggleDrawer(false);
+      } else if (vSplashActive && !isOfflinePlayback && !nativeOynatma.aktif && hasAlternativeUntriedSource()) {
+        e.preventDefault();
+        skipCurrentSource('atlandı');
       } else {
         closeModal();
       }

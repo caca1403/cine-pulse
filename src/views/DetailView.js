@@ -26,6 +26,7 @@ import { openTrailerModal } from '../components/modals/TrailerModal.js';
 import '../styles/detay-ui.css';
 import '../styles/detay-netflix.css';
 import '../styles/kaynak-tarama.css';
+import '../styles/DetailView.css';
 
 const DECISION_ROOM_AUTOPLAY_KEY = 'cinepulse.decision-room.autoplay';
 
@@ -134,9 +135,9 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
     };
   }
 
-  // Her render kendi temizlik defteriyle başlar; router önceki detayın
-  // temizliğini window.__detailCleanup üzerinden çağırır.
-  detailTemizlikGorevleri = [];
+  // Her render önceki detay temizliğini çalıştırıp kendi defteriyle başlar;
+  // router da window.__detailCleanup üzerinden çağırır.
+  cleanupDetailView();
   if (typeof window !== 'undefined') window.__detailCleanup = cleanupDetailView;
 
   const isSeries = !!(media.seasons && media.seasons.length > 0) || normalizedType === 'tv';
@@ -351,6 +352,16 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
                 <i data-lucide="play" style="fill:currentColor;width:18px;height:18px;"></i>
                 <span>${playButtonLabel}</span>
               </button>
+              ${effectiveType === 'movie' ? `
+                <button class="dt-aksiyon-cip" id="btn-movie-sources" title="Kaynakları gör ve seç" aria-label="Kaynaklar">
+                  <i data-lucide="layers" style="width:16px;height:16px;"></i>
+                  <span>Kaynaklar</span>
+                </button>
+                <button class="dt-aksiyon-cip" id="btn-movie-download" title="Filmi cihaza indir" aria-label="İndir">
+                  <i data-lucide="download" style="width:16px;height:16px;"></i>
+                  <span>İndir</span>
+                </button>
+              ` : ''}
               <button class="dt-aksiyon-cip ${inFav ? 'is-active' : ''}" id="btn-toggle-fav" title="${inFav ? 'Favorilerimde' : 'Favorilere ekle'}" aria-label="Favori">
                 <i data-lucide="heart" style="width:16px;height:16px;${inFav ? 'fill:var(--primary);color:var(--primary)' : ''}"></i>
                 <span>${inFav ? 'Favorilerimde' : 'Favoriler'}</span>
@@ -664,29 +675,45 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
         altBaslik,
       });
 
+      const releaseYear = year || String(media.release_date || media.first_air_date || '').slice(0, 4) || '';
+      const mediaImdbId = String(media.imdb_id || media.external_ids?.imdb_id || '').trim();
+      const oynatTur = effectiveType === 'movie' ? 'movie' : 'tv';
+
       // Bölüm kartından gelen doğrudan oynatma: oynatıcı o bölümle açılır.
-      const bolumOynat = async (sezonNum, bolumNum) => {
+      let bolumAciliyor = false;
+      const bolumOynat = async (sezonNum, bolumNum, preferredSource = null) => {
+        if (bolumAciliyor) return;
+        bolumAciliyor = true;
         yatayGecisBaslat();
         const progress = getMediaProgress(id, sezonNum, bolumNum);
+        const resumeTime = (progress && !progress.completed && (progress.progressPercent || 0) < 90)
+          ? (progress.currentTime || 0)
+          : 0;
         try {
           await openPlayerModal({
-            type: isAnime ? 'anime' : 'tv',
+            type: 'tv',
             isAnime,
+            isSeries: true,
             tmdbId: id,
+            imdbId: mediaImdbId,
             title: `${title} - S${sezonNum}E${bolumNum}`,
             seriesTitle: title,
             originalTitle,
+            year: releaseYear,
             season: sezonNum,
             episode: bolumNum,
             posterPath: media.poster_path,
             backdropPath: media.backdrop_path,
-            currentTime: progress ? progress.currentTime : 0,
+            currentTime: resumeTime,
+            preferredSource: preferredSource || null,
             seasonsList: media.seasons || []
           }, taramaKartiBilgisi(`Sezon ${sezonNum} · Bölüm ${bolumNum}`));
         } catch (err) {
           console.error('[CinePulse] Bölüm açılamadı:', err);
           showToast('İçerik açılırken hata oluştu, lütfen tekrar deneyin.', 'error');
           gecisTemizle();
+        } finally {
+          bolumAciliyor = false;
         }
       };
 
@@ -764,15 +791,301 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
         });
       }
 
-      /* ISITMA (kullanıcı 2026-11-23: "hemen çıkmalı, bekleme olmamalı"):
-         detay sayfası açılır açılmaz kaynak taraması ARKA PLANDA başlar;
-         kullanıcı özeti/oyuncuları okurken biter. Oynatıcı açıldığında taze
-         önbellek anında ilk kareyi açar (bkz. kaynakOnIsitma.js). Isıtma
-         hatası yüzeye çıkmaz — oynatıcı her durumda kendi taramasını yapar. */
-      const releaseYear = year || String(media.release_date || media.first_air_date || '').slice(0, 4) || '';
-      const mediaImdbId = String(media.imdb_id || media.external_ids?.imdb_id || '').trim();
+      // Bölüm altı genişleyen 3 sütunlu kompakt kaynak çekmecesi (hem Oynat hem İndir modu)
+      let aktifBolumKaynakAbort = null;
+      detailTemizlikKaydet(() => {
+        try { aktifBolumKaynakAbort?.abort(); } catch (_) {}
+        aktifBolumKaynakAbort = null;
+      });
+      container.addEventListener('click', (ev) => {
+        const srcBtn = ev.target?.closest?.('.btn-ep-sources');
+        if (!srcBtn || !container.contains(srcBtn)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const card = srcBtn.closest('.episode-card');
+        if (!card) return;
+        const sezon = parseInt(srcBtn.getAttribute('data-season') || card.getAttribute('data-season'), 10) || 1;
+        const bolum = parseInt(srcBtn.getAttribute('data-episode') || card.getAttribute('data-episode'), 10) || 1;
+        container.dispatchEvent(new CustomEvent('cp:bolum-kaynak-ac', {
+          bubbles: false,
+          detail: { sezon, bolum, card, mode: 'play' }
+        }));
+      }, true);
+
+      container.addEventListener('cp:bolum-kaynak-ac', (olay) => {
+        if (!container.isConnected) return;
+        const sezonNo = Number(olay.detail?.sezon) || 1;
+        const bolumNo = Number(olay.detail?.bolum) || 1;
+        const card = olay.detail?.card;
+        const drawerMode = olay.detail?.mode === 'download' ? 'download' : 'play';
+        const onDownloadState = typeof olay.detail?.onDownloadState === 'function' ? olay.detail.onDownloadState : null;
+        if (!card) return;
+
+        const existingNext = card.nextElementSibling;
+        const alreadyOpen = existingNext && existingNext.classList.contains('ep-sources-drawer')
+          && Number(existingNext.dataset.season) === sezonNo
+          && Number(existingNext.dataset.episode) === bolumNo
+          && (existingNext.dataset.mode || 'play') === drawerMode;
+
+        try { aktifBolumKaynakAbort?.abort(); } catch (_) {}
+        aktifBolumKaynakAbort = null;
+        container.querySelectorAll('.ep-sources-drawer').forEach((el) => el.remove());
+        container.querySelectorAll('.btn-ep-sources.is-open, #btn-movie-sources.is-active, #btn-movie-download.is-active').forEach((b) => {
+          b.classList.remove('is-open');
+          b.classList.remove('is-active');
+        });
+        if (alreadyOpen) return;
+
+        const toggleBtn = card.querySelector('.btn-ep-sources');
+        if (toggleBtn && drawerMode === 'play') toggleBtn.classList.add('is-open');
+        if (effectiveType === 'movie') {
+          container.querySelector(drawerMode === 'download' ? '#btn-movie-download' : '#btn-movie-sources')?.classList.add('is-active');
+        }
+
+        const drawer = document.createElement('div');
+        drawer.className = `ep-sources-drawer ${drawerMode === 'download' ? 'is-download-mode' : ''}`;
+        drawer.dataset.season = String(sezonNo);
+        drawer.dataset.episode = String(bolumNo);
+        drawer.dataset.mode = drawerMode;
+        drawer.innerHTML = `
+          <div class="ep-src-head">
+            <span class="ep-src-title">${drawerMode === 'download' ? 'İndirme Kaynağı Seç' : 'Kaynaklar'}</span>
+            <span class="ep-src-badge is-scanning" data-role="badge">Taranıyor…</span>
+          </div>
+          <div class="ep-src-grid" data-role="grid"></div>
+        `;
+        card.insertAdjacentElement('afterend', drawer);
+        try {
+          const rect = drawer.getBoundingClientRect();
+          if (rect.bottom > window.innerHeight || rect.top < 0) {
+            drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        } catch (_) {}
+
+        const badgeEl = drawer.querySelector('[data-role="badge"]');
+        const gridEl = drawer.querySelector('[data-role="grid"]');
+        const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        aktifBolumKaynakAbort = ac;
+
+        const escTxt = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+        const kisaKalite = (q) => {
+          const s = String(q || '');
+          const m = s.match(/(4K|2160p|1440p|1080p|720p|480p|360p)/i);
+          return m ? m[1] : 'HD';
+        };
+        const kalitePuan = (q) => {
+          const u = String(q || '').toUpperCase();
+          if (u.includes('4K') || u.includes('2160')) return 50;
+          if (u.includes('1440')) return 40;
+          if (u.includes('1080')) return 30;
+          if (u.includes('720')) return 20;
+          if (u.includes('HD')) return 15;
+          if (u.includes('480')) return 10;
+          return 5;
+        };
+
+        let progDub = [];
+        let progSub = [];
+        let addonItems = [];
+        let progDone = false;
+        let addonDone = false;
+        let labelFn = null;
+
+        const renderMerged = () => {
+          if (!drawer.isConnected) return;
+          const allRaw = [...progDub, ...progSub, ...addonItems];
+          const all = [];
+          const seen = new Set();
+          const pushItems = (list, cat) => {
+            for (const item of (list || [])) {
+              if (!item) continue;
+              const rawUrl = String(item.streamUrl || item.url || '').trim();
+              if (drawerMode === 'download' && (!rawUrl || rawUrl.startsWith('magnet:'))) continue;
+              const alias = (labelFn ? labelFn(item, allRaw) : String(item.source || item.name || item.provider || 'Pulse'))
+                .replace(/\s*[·•].*$/, '').trim() || 'Pulse';
+              const qual = kisaKalite(item.quality || item.kalite || item.label || '');
+              const k = `${cat}|${alias}|${qual}|${rawUrl.slice(0, 72)}`;
+              if (seen.has(k)) continue;
+              seen.add(k);
+              all.push({ item, cat, alias, qual, rawUrl });
+            }
+          };
+          pushItems(progDub, 'dubbed');
+          pushItems(progSub, 'subtitled');
+          for (const a of addonItems) {
+            const isDubA = Boolean((Array.isArray(a.diller) && (a.diller.includes('tr') || a.diller.includes('dual'))) || a.trSes || a.isDual);
+            pushItems([a], isDubA ? 'dubbed' : 'subtitled');
+          }
+
+          all.sort((a, b) => {
+            const catDiff = (a.cat === 'dubbed' ? 0 : 1) - (b.cat === 'dubbed' ? 0 : 1);
+            if (catDiff !== 0) return catDiff;
+            const primeDiff = (/prime/i.test(a.alias) ? 0 : 1) - (/prime/i.test(b.alias) ? 0 : 1);
+            if (primeDiff !== 0) return primeDiff;
+            return kalitePuan(b.qual) - kalitePuan(a.qual);
+          });
+
+          const isComplete = progDone && addonDone;
+          if (badgeEl) {
+            if (isComplete) {
+              badgeEl.classList.remove('is-scanning');
+              badgeEl.textContent = all.length ? `✓ ${all.length} kaynak bulundu` : 'Kaynak bulunamadı';
+            } else {
+              badgeEl.textContent = all.length ? `${all.length} bulundu, aranıyor…` : 'Taranıyor…';
+            }
+          }
+
+          gridEl.innerHTML = '';
+          for (const entry of all) {
+            const isDub = entry.cat === 'dubbed';
+            const isHd = /4k|2160|1080/i.test(entry.qual);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `ep-src-card ${isDub ? 'is-dub' : ''} ${isHd ? 'is-hd' : ''}`;
+            btn.innerHTML = `
+              <span class="ep-src-qual">${escTxt(entry.qual)}</span>
+              <span class="ep-src-name">${escTxt(entry.alias)}</span>
+              <span class="ep-src-lang">${drawerMode === 'download' ? (isDub ? '⬇ Dublaj' : '⬇ Altyazılı') : (isDub ? 'Dublaj' : 'Altyazılı')}</span>
+            `;
+            btn.onclick = async (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (drawerMode === 'download') {
+                if (btn.disabled) return;
+                btn.disabled = true;
+                const langSpan = btn.querySelector('.ep-src-lang');
+                if (langSpan) langSpan.textContent = 'Başlatılıyor…';
+                onDownloadState?.('indiriliyor', 0);
+                showToast(`${entry.alias} üzerinden S${sezonNo} B${bolumNo} indiriliyor…`, 'info');
+                try {
+                  const { startOfflineDownload } = await import('../services/kabuk/offlineManager.js');
+                  await startOfflineDownload({
+                    tmdbId: id,
+                    type: oynatTur,
+                    title: oynatTur === 'movie' ? title : `${title} - S${sezonNo}E${bolumNo}`,
+                    seriesTitle: title,
+                    poster: media?.poster_path ? getImageUrl(media.poster_path, TMDB_IMAGE_SIZES.POSTER_SMALL) : '',
+                    backdrop: media?.backdrop_path ? getImageUrl(media.backdrop_path, TMDB_IMAGE_SIZES.BACKDROP_LARGE) : '',
+                    season: oynatTur === 'movie' ? null : sezonNo,
+                    episode: oynatTur === 'movie' ? null : bolumNo,
+                    streamUrl: entry.rawUrl,
+                    headers: entry.item.headers || entry.item.requestHeaders || undefined,
+                  }, (ilerleme) => {
+                    const pct = Math.floor(Number(ilerleme?.percent) || 0);
+                    onDownloadState?.('indiriliyor', pct);
+                    if (langSpan) langSpan.textContent = pct > 0 ? `İndiriliyor %${pct}` : 'İndiriliyor…';
+                  }, null);
+                  onDownloadState?.('bitti', 100);
+                  if (langSpan) langSpan.textContent = '✓ İndirildi';
+                  showToast(oynatTur === 'movie' ? `${title} (${entry.alias}) indirildi — İndirilenler'den izleyebilirsin.` : `S${sezonNo} B${bolumNo} (${entry.alias}) indirildi — İndirilenler'den izleyebilirsin.`, 'success');
+                } catch (err) {
+                  onDownloadState?.(null, 0);
+                  btn.disabled = false;
+                  if (langSpan) langSpan.textContent = isDub ? '⬇ Dublaj' : '⬇ Altyazılı';
+                  showToast(err?.message ? `İndirme başarısız: ${err.message}` : 'İndirme başarısız.', 'error');
+                }
+                return;
+              }
+              const pref = {
+                id: entry.item.id || '',
+                provider: entry.item.provider || '',
+                source: entry.alias,
+                category: entry.cat,
+              };
+              if (oynatTur === 'movie') {
+                openMovie(pref);
+              } else {
+                bolumOynat(sezonNo, bolumNo, pref);
+              }
+            };
+            gridEl.appendChild(btn);
+          }
+        };
+
+        Promise.all([
+          import('../services/kaynak/providerAggregator.js'),
+          import('../services/kaynak/sourceLabels.js'),
+          import('../services/kaynak/kaynakOnbellek.js').catch(() => null),
+          import('../services/dogrudan/eklentiServisi.js').catch(() => null),
+        ]).then(([aggMod, lblMod, obMod, eklMod]) => {
+          if (ac?.signal?.aborted || !drawer.isConnected) return;
+          labelFn = lblMod?.getAnonymousSourceLabel || null;
+
+          // 1) Ortak önbellekten anında tohumla (0 ms)
+          try {
+            if (obMod?.onbellekten && obMod?.anahtarOlustur) {
+              const ob = obMod.onbellekten(obMod.anahtarOlustur({
+                tur: oynatTur, tmdbId: id, baslik: title, sezon: sezonNo, bolum: bolumNo
+              }));
+              const girisler = ob?.girisler || [];
+              if (girisler.length) {
+                for (const g of girisler) {
+                  if (!g?.ham) continue;
+                  if (g.tip === 'eklenti') addonItems.push(g.ham);
+                  else if (g.kategori === 'subtitled') progSub.push(g.ham);
+                  else progDub.push(g.ham);
+                }
+                renderMerged();
+              }
+            }
+          } catch (_) {}
+
+          // 2) Eklenti + canlı kaynak havuzunu paralel tara
+          if (eklMod?.eklentilerdeAra) {
+            eklMod.eklentilerdeAra(
+              { tur: oynatTur === 'movie' ? 'movie' : 'series', imdbId: mediaImdbId || '', tmdbId: id, sezon: sezonNo, bolum: bolumNo, baslik: title || originalTitle || '' },
+              (satir) => {
+                if (ac?.signal?.aborted || !drawer.isConnected || !satir) return;
+                addonItems.push(satir);
+                renderMerged();
+              }
+            ).catch(() => {}).finally(() => {
+              addonDone = true;
+              renderMerged();
+            });
+          } else {
+            addonDone = true;
+          }
+
+          // 3) Yerleşik + HDFC sağlayıcı taraması
+          aggMod.getStreamingServersProgressive({
+            type: oynatTur,
+            tmdbId: id,
+            imdbId: mediaImdbId,
+            title,
+            originalTitle,
+            seriesTitle: title,
+            year: releaseYear,
+            season: sezonNo,
+            episode: bolumNo,
+            isPrewarm: false,
+            signal: ac?.signal,
+            onUpdate: (p) => {
+              if (ac?.signal?.aborted || !drawer.isConnected) return;
+              if (Array.isArray(p?.dubbed)) progDub = p.dubbed;
+              if (Array.isArray(p?.subtitled)) progSub = p.subtitled;
+              if (p?.isComplete) progDone = true;
+              renderMerged();
+            },
+          }).then((p) => {
+            if (Array.isArray(p?.dubbed)) progDub = p.dubbed;
+            if (Array.isArray(p?.subtitled)) progSub = p.subtitled;
+            progDone = true;
+            renderMerged();
+          }).catch(() => {
+            progDone = true;
+            renderMerged();
+          });
+        }).catch(() => {
+          progDone = true;
+          addonDone = true;
+          renderMerged();
+        });
+      });
+
+      /* ISITMA (sessiz arka plan ön-ısıtma — üst hero'yu kirletmez) */
       try {
-        const isitTur = effectiveType === 'movie' ? 'movie' : (isAnime ? 'anime' : effectiveType);
+        const isitTur = oynatTur;
         const hedefSezon = isitTur === 'movie' ? 1 : (lastWatchedEp?.season || 1);
         const hedefBolum = isitTur === 'movie' ? 1 : (lastWatchedEp?.episode || 1);
         kaynaklariIsit({
@@ -785,71 +1098,10 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           season: hedefSezon,
           episode: hedefBolum
         });
-
-        // Detay sayfasında canlı "Yayın Kaynakları" şeridi (hazır olanlar tıklanabilir pill olarak dizilir)
-        const actionAnchor = container.querySelector('.detail-actions, .hero-actions, #btn-play-movie')?.closest('.detail-actions, .hero-actions')
-          || container.querySelector('#btn-play-movie')?.parentElement;
-        if (actionAnchor && !container.querySelector('#detail-live-sources')) {
-          const box = document.createElement('div');
-          box.id = 'detail-live-sources';
-          box.className = 'detail-live-sources';
-          box.innerHTML = `
-            <div class="detail-live-sources-head">
-              <span>Yayın Kaynakları ${isitTur === 'movie' ? '' : `· S${hedefSezon} B${hedefBolum}`}</span>
-              <span class="detail-live-sources-status" data-role="st">Taranıyor…</span>
-            </div>
-            <div class="detail-live-sources-list" data-role="list"></div>
-          `;
-          actionAnchor.insertAdjacentElement('afterend', box);
-          const stEl = box.querySelector('[data-role="st"]');
-          const listEl = box.querySelector('[data-role="list"]');
-          const addedKeys = new Set();
-          const motorFn = isitTur === 'movie' ? filmMotoruTara : diziMotoruTara;
-          const escTxt = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-          motorFn({
-            tmdbId: id,
-            imdbId: mediaImdbId,
-            title,
-            originalTitle,
-            year: releaseYear,
-            season: hedefSezon,
-            episode: hedefBolum,
-            timeoutMs: 18000,
-            onStream: (s) => {
-              if (!s || !document.body.contains(box)) return;
-              const k = `${s.provider}|${s.dilDurumu}|${s.quality}`;
-              if (addedKeys.has(k)) return;
-              addedKeys.add(k);
-              const isDub = Boolean(s.isDub || s.trSes || s.isDual);
-              const langTxt = s.isDual ? 'Çift Ses' : isDub ? 'Türkçe Dublaj' : 'Altyazı';
-              const pill = document.createElement('button');
-              pill.type = 'button';
-              pill.className = `detail-source-pill ${isDub ? 'is-dub' : ''}`;
-              pill.innerHTML = `
-                <span class="detail-source-pill-dot"></span>
-                <span>${escTxt(s.provider || 'Pulse')} · ${escTxt(s.quality || '1080p')}</span>
-                <span class="detail-source-pill-lang">${langTxt}</span>
-              `;
-              pill.onclick = () => {
-                const playTrigger = container.querySelector('#btn-play-movie, #btn-continue-series, .btn-play-episode');
-                if (playTrigger) playTrigger.click();
-              };
-              listEl.appendChild(pill);
-              stEl.textContent = `${addedKeys.size} kaynak hazır · tıklayınca anında açılır`;
-            }
-          }).then((all) => {
-            if (!document.body.contains(box)) return;
-            if (!addedKeys.size && !(all && all.length)) {
-              stEl.textContent = 'Pulse Prime oynatıcıda hazır';
-            } else {
-              stEl.textContent = `${addedKeys.size} kaynak hazır · Pulse Prime paralel bağlı`;
-            }
-          }).catch(() => {});
-        }
       } catch (_) { /* ısıtma opsiyonel: akışı asla engellemez */ }
 
       const playMovieBtn = container.querySelector('#btn-play-movie');
-      const openMovie = async () => {
+      const openMovie = async (preferredSource = null) => {
         if (!playMovieBtn || playMovieBtn.disabled) return;
           playMovieBtn.disabled = true;
           const origHTML = playMovieBtn.innerHTML;
@@ -858,6 +1110,9 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           try {
             yatayGecisBaslat();
             const progress = getMediaProgress(id, 1, 1);
+            const resumeTime = (progress && !progress.completed && (progress.progressPercent || 0) < 90)
+              ? (progress.currentTime || 0)
+              : 0;
             await openPlayerModal({
               type: 'movie',
               isAnime,
@@ -871,7 +1126,8 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
               posterPath: media.poster_path,
               backdropPath: media.backdrop_path,
               duration: movieDurationSec,
-              currentTime: progress ? progress.currentTime : 0,
+              currentTime: resumeTime,
+              preferredSource: preferredSource || null,
               roomSync: decisionRoomAutoplay ? { roomCode: decisionRoomAutoplay.roomCode, mediaId: id, type: effectiveType, season: 1, episode: 1, initialSync: decisionRoomAutoplay.initialSync || null } : null
             }, taramaKartiBilgisi(''));
           } catch (err) {
@@ -892,6 +1148,27 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           openMovie();
         });
       }
+      const movieSourcesBtn = container.querySelector('#btn-movie-sources');
+      const movieDownloadBtn = container.querySelector('#btn-movie-download');
+      const movieActionsRow = container.querySelector('.dt-aksiyonlar');
+      if (movieSourcesBtn && movieActionsRow) {
+        movieSourcesBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          container.dispatchEvent(new CustomEvent('cp:bolum-kaynak-ac', {
+            bubbles: false,
+            detail: { sezon: 1, bolum: 1, card: movieActionsRow, mode: 'play' }
+          }));
+        });
+      }
+      if (movieDownloadBtn && movieActionsRow) {
+        movieDownloadBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          container.dispatchEvent(new CustomEvent('cp:bolum-kaynak-ac', {
+            bubbles: false,
+            detail: { sezon: 1, bolum: 1, card: movieActionsRow, mode: 'download' }
+          }));
+        });
+      }
 
       const resumeSeriesBtn = container.querySelector('#btn-resume-series');
       const openSeries = async () => {
@@ -907,14 +1184,19 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
             const lastWatched = getLastWatchedEpisode(id);
             const seasonNum = selectedByRoom?.season || (lastWatched ? lastWatched.season : 1);
             const episodeNum = selectedByRoom?.episode || (lastWatched ? lastWatched.episode : 1);
-            const currentTime = selectedByRoom ? 0 : (lastWatched ? lastWatched.currentTime : 0);
+            const currentTime = selectedByRoom
+              ? 0
+              : (lastWatched && !lastWatched.completed && (lastWatched.progressPercent || 0) < 90 ? (lastWatched.currentTime || 0) : 0);
             await openPlayerModal({
-              type: isAnime ? 'anime' : 'tv',
+              type: 'tv',
               isAnime,
+              isSeries: true,
               tmdbId: id,
+              imdbId: mediaImdbId,
               title: `${title} - S${seasonNum}E${episodeNum}`,
               seriesTitle: title,
               originalTitle: originalTitle,
+              year: releaseYear,
               season: seasonNum,
               episode: episodeNum,
               posterPath: media.poster_path,

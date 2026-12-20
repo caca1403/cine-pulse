@@ -1,0 +1,137 @@
+/* ==========================================================================
+   CinePulse — Global Apple Glassmorphic Select Dropdown
+   Tüm <select> öğelerini işletim sisteminin mavi açılır kutusu yerine
+   koyu cam menüye dönüştürür.
+   ========================================================================== */
+
+select.cp-native-select-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
+.cp-select-wrap {
+  position: relative;
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+}
+
+.cp-select-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(18, 22, 34, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f8fafc;
+  font-size: 0.86rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+
+.cp-select-trigger:hover {
+  background: rgba(26, 32, 48, 0.94);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.cp-select-trigger.is-open,
+.cp-select-trigger:focus-visible {
+  border-color: rgba(223, 255, 118, 0.58);
+  box-shadow: 0 0 0 3px rgba(223, 255, 118, 0.16);
+  outline: none;
+}
+
+.cp-select-trigger-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.cp-select-chevron {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: rgba(223, 255, 118, 0.85);
+  transition: transform 0.18s ease;
+}
+
+.cp-select-trigger.is-open .cp-select-chevron {
+  transform: rotate(180deg);
+}
+
+.cp-select-menu {
+  position: fixed;
+  z-index: 99990;
+  min-width: 180px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(13, 17, 26, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 24px 56px rgba(0, 0, 0, 0.72),
+    0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: cpSelectPop 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes cpSelectPop {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.cp-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: rgba(241, 245, 249, 0.88);
+  font-size: 0.84rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cp-select-option:hover,
+.cp-select-option:focus-visible {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  outline: none;
+}
+
+.cp-select-option.is-selected {
+  background: rgba(223, 255, 118, 0.15);
+  color: #dfff76;
+  font-weight: 600;
+}
+
+.cp-select-check {
+  font-size: 0.82rem;
+  color: #dfff76;
+  flex-shrink: 0;
+}

@@ -2418,6 +2418,10 @@ const server = http.createServer(async (req, res) => {
           ref = 'https://fastplay.mom/';
         } else if (decodedTarget.includes('meatort') || decodedTarget.includes('lookmovie')) {
           ref = 'https://lookmovie2.la/';
+        } else if (decodedTarget.includes('molystream.') || /\/sheila_\d+\.(?:png|jpe?g|ts|m4s)/i.test(decodedTarget)) {
+          ref = 'https://dbx.molystream.org/';
+        } else if (decodedTarget.includes('d1iz-b0ok') || decodedTarget.includes('dizibak') || /\/player-\d+\.jpe?g(?:[?#]|$)/i.test(decodedTarget)) {
+          ref = 'https://player.dizibak.net/';
         } else if (decodedTarget.includes('.xyz') || decodedTarget.includes('/file/snw') || decodedTarget.includes('4astras') || decodedTarget.includes('saf45sfa') || decodedTarget.includes('4sa') || decodedTarget.includes('7862564') || decodedTarget.includes('959565') || decodedTarget.includes('45464654')) {
           ref = '';
         }
@@ -2517,7 +2521,12 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
 
       const isNumericTxtSegment = /(?:\/\d{3,}|\/seg-\d[^/]*)\.txt(?:[?#]|$)/i.test(decodedTarget);
-      const isPlaylist = decodedTarget.includes('.m3u8') || (decodedTarget.includes('.txt') && !isNumericTxtSegment) || /\/(?:master|index|playlist|hls|list)(?:[/?#]|$)|\/[ml]\.php(?:[?#]|$)|\/api\/v2\/media\//i.test(decodedTarget);
+      const isMolystreamPlaylist = /molystream\.[^/]+\/embed\/(?:sheila\/|[^/?#]+\/q\/\d+)/i.test(decodedTarget);
+      const isPlaylist = decodedTarget.includes('.m3u8') || isMolystreamPlaylist || (decodedTarget.includes('.txt') && !isNumericTxtSegment) || /\/(?:master|index|playlist|hls|list)(?:[/?#]|$)|\/[ml]\.php(?:[?#]|$)|\/api\/v2\/media\//i.test(decodedTarget);
+      const isDirectSegmentUrl = !isPlaylist && (
+        isNumericTxtSegment
+        || /\/process\/|\/ts\/|\/seg-|\/sheila_\d+\.|\.(?:ts|m4s|mp4|webm|mkv|png|jpe?g|webp|gif|bmp|bin|woff2?|css|js)(?:[?#]|$)/i.test(fetchUrl)
+      );
       let upstreamRes = null;
       let text = '';
       let rawBodyBuffer = null;
@@ -2538,9 +2547,15 @@ const server = http.createServer(async (req, res) => {
         if (jarC) upstreamHeaders['Cookie'] = [upstreamHeaders['Cookie'], jarC].filter(Boolean).join('; ');
       }
       if (!isHls) {
+        const clientAbort = new AbortController();
+        const onClientClose = () => {
+          if (!res.writableEnded) {
+            try { clientAbort.abort(); } catch (_) {}
+          }
+        };
+        res.once('close', onClientClose);
         try {
-          const isDirectSegmentUrl = !isPlaylist && (isNumericTxtSegment || /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s|mp4|webm|mkv)(?:[?#]|$)/i.test(fetchUrl));
-          const fetchTimeoutMs = isDirectSegmentUrl ? 25000 : 8000;
+          const fetchTimeoutMs = isDirectSegmentUrl ? 25000 : 12000;
           const reqMethod = req.method === 'HEAD' ? 'HEAD' : 'GET';
           const preferChromiumBridge = Boolean(process.env.CINEPULSE_CHROMIUM_BRIDGE_URL) && (/pichive\.online/i.test(fetchUrl) || /pichive\.online/i.test(ref));
 
@@ -2550,7 +2565,7 @@ const server = http.createServer(async (req, res) => {
               upstreamRes = await dayanikliFetch(fetchUrl, {
                 method: reqMethod,
                 headers: upstreamHeaders,
-                signal: AbortSignal.timeout(fetchTimeoutMs)
+                signal: clientAbort.signal
               }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
             }
           } else {
@@ -2558,7 +2573,7 @@ const server = http.createServer(async (req, res) => {
               upstreamRes = await dayanikliFetch(fetchUrl, {
                 method: reqMethod,
                 headers: upstreamHeaders,
-                signal: AbortSignal.timeout(fetchTimeoutMs)
+                signal: clientAbort.signal
               }, { deneme: 2, timeoutMs: fetchTimeoutMs, dohFallback: true, curlFallback: false });
             } catch (_) {
               upstreamRes = null;
@@ -2585,7 +2600,7 @@ const server = http.createServer(async (req, res) => {
             finalUpstreamUrl = /^https?:\/\//i.test(rawFinalUrl) ? rawFinalUrl : fetchUrl;
 
             const ctLower = contentType.toLowerCase();
-            if (isPlaylist || ctLower.includes('mpegurl') || (ctLower.includes('text/plain') && !isDirectSegmentUrl)) {
+            if (isPlaylist || (!isDirectSegmentUrl && (ctLower.includes('mpegurl') || ctLower.includes('text/plain')))) {
               rawBodyBuffer = Buffer.from(await upstreamRes.arrayBuffer());
               bodyConsumed = true;
               const prefix = rawBodyBuffer.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
@@ -2604,6 +2619,7 @@ const server = http.createServer(async (req, res) => {
       // 3. Handle HLS playlist rewriting
       if (isHls) {
         const forceProxyAll = reqUrl.searchParams.get('live') === '1';
+        const prewarmHosts = new Set();
         const rewritten = text.split('\n').map(line => {
           let currentLine = line;
           const trimmed = currentLine.trim();
@@ -2625,7 +2641,11 @@ const server = http.createServer(async (req, res) => {
           if (trimmed.startsWith('#')) return currentLine;
 
           let fullLineUrl;
-          try { fullLineUrl = new URL(trimmed, finalUpstreamUrl).href; } catch (_) { return line; }
+          try {
+            const parsedLineUrl = new URL(trimmed, finalUpstreamUrl);
+            fullLineUrl = parsedLineUrl.href;
+            if (prewarmHosts.size < 30 && parsedLineUrl.hostname) prewarmHosts.add(parsedLineUrl.hostname);
+          } catch (_) { return line; }
 
           const isDizisolPlaylist = fullLineUrl.includes('dizisol.com') &&
             !fullLineUrl.includes('/ts?') && !fullLineUrl.includes('/ts/');
@@ -2665,6 +2685,13 @@ const server = http.createServer(async (req, res) => {
           const headersParam = rawHeadersParam ? `&headers=${encodeURIComponent(rawHeadersParam)}` : '';
           return `/api/hls_proxy?url=${encodeURIComponent(fullLineUrl)}&ref=${encodeURIComponent(childRef)}${forceProxyAll ? '&live=1' : ''}${xspParam}${originParam}${uaParam}${headersParam}${gatewayTokenQuery()}`;
         }).join('\n');
+
+        // Pre-warm DNS for rotating multi-host segment CDNs (e.g. Pulse Box db*.xyz)
+        if (prewarmHosts.size > 1) {
+          for (const h of prewarmHosts) {
+            try { dns.lookup(h, { family: 4 }, () => {}); } catch (_) {}
+          }
+        }
 
         if (/blueflix\.top/i.test(finalUpstreamUrl)) {
           // blueflix.top master listelerinde 1080p segment start_time (1.483s) audio_tur (1.400s)
@@ -2721,7 +2748,8 @@ const server = http.createServer(async (req, res) => {
       if (rawBodyBuffer) {
         if (!res.writableEnded && !res.headersSent) {
           let outContentType = contentType || 'application/octet-stream';
-          if ((contentType.toLowerCase().includes('text/plain') && rawBodyBuffer.length >= 188 && rawBodyBuffer[0] === 0x47) || isNumericTxtSegment) {
+          const outCtLow = outContentType.toLowerCase();
+          if ((rawBodyBuffer.length >= 188 && rawBodyBuffer[0] === 0x47 && (outCtLow.includes('text/plain') || outCtLow.includes('mpegurl') || outCtLow.startsWith('image/'))) || isNumericTxtSegment) {
             outContentType = 'video/mp2t';
           }
           const outHeaders = {
@@ -2729,6 +2757,7 @@ const server = http.createServer(async (req, res) => {
             'Access-Control-Allow-Origin': '*',
             'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
             'Accept-Ranges': upstreamRes?.headers?.get('accept-ranges') || 'bytes',
+            'Cache-Control': upstreamStatus >= 400 ? 'no-store' : (isDirectSegmentUrl ? 'public, max-age=86400, immutable' : 'no-cache'),
             'Content-Length': String(rawBodyBuffer.length)
           };
           const contentRange = upstreamRes?.headers?.get('content-range');
@@ -2741,18 +2770,19 @@ const server = http.createServer(async (req, res) => {
       if (upstreamRes && !bodyConsumed && (upstreamRes.body || req.method === 'HEAD')) {
         const isMkv = contentType.includes('matroska') || decodedTarget.includes('.mkv');
         const ctLow = contentType.toLowerCase();
-        const isSpoofedTxtSeg = ctLow.includes('text/plain') && /\/process\/|\/ts\/|\/seg-|\.(?:ts|m4s)(?:[?#]|$)/i.test(fetchUrl);
-        const finalContentType = isMkv ? 'video/mp4' : (isSpoofedTxtSeg ? 'video/mp2t' : (contentType || 'video/mp2t'));
+        const isSpoofedSeg = isDirectSegmentUrl && (ctLow.includes('text/plain') || ctLow.includes('mpegurl') || ctLow.startsWith('image/'));
+        const finalContentType = isMkv ? 'video/mp4' : (isSpoofedSeg ? 'video/mp2t' : (contentType || 'video/mp2t'));
         const headers = {
           'Content-Type': finalContentType,
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Headers': 'Range, Content-Type, Authorization',
           'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
           'Accept-Ranges': upstreamRes.headers.get('accept-ranges') || 'bytes',
-          'Cache-Control': 'public, max-age=86400, immutable'
+          'Cache-Control': upstreamRes.status >= 400 ? 'no-store' : 'public, max-age=86400, immutable'
         };
+        const contentEncoding = upstreamRes.headers.get('content-encoding');
         const contentLength = upstreamRes.headers.get('content-length');
-        if (contentLength) headers['Content-Length'] = contentLength;
+        if (contentLength && !contentEncoding) headers['Content-Length'] = contentLength;
         const contentRange = upstreamRes.headers.get('content-range');
         if (contentRange) headers['Content-Range'] = contentRange;
 
@@ -2764,7 +2794,7 @@ const server = http.createServer(async (req, res) => {
           }
           const stream = Readable.fromWeb(upstreamRes.body);
           stream.on('error', () => { if (!res.writableEnded) res.end(); });
-          req.on('close', () => { try { stream.destroy(); } catch (_) {} });
+          res.once('close', () => { if (!res.writableEnded) { try { stream.destroy(); } catch (_) {} } });
           stream.pipe(res);
         } catch (_) {
           if (!res.writableEnded) res.end();
@@ -2773,10 +2803,11 @@ const server = http.createServer(async (req, res) => {
       }
 
       // 5. Fallback: stream binary segment via curl spawn (bypasses ECONNRESET on HTTP/2-only CDNs)
-      const curlArgs = ['-s', '--fail', '-L', '-4', '--connect-timeout', '4', '--max-time', '20', '--tlsv1.2'];
+      const curlArgs = ['-s', '--fail', '-L', '-4', '--connect-timeout', '8', '--max-time', '25', '--tlsv1.2'];
       if (ua) curlArgs.push('-A', ua);
       if (ref) curlArgs.push('-e', ref);
       if (forcedOrigin) curlArgs.push('-H', `Origin: ${forcedOrigin}`);
+      if (upstreamHeaders['Cookie']) curlArgs.push('-H', `Cookie: ${upstreamHeaders['Cookie']}`);
       if (req.headers.range) curlArgs.push('-H', `Range: ${req.headers.range}`);
       curlArgs.push(fetchUrl);
 

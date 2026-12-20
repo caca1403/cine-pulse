@@ -105,6 +105,11 @@ final class NativePageResolver {
     private ViewGroup holder;
     private Runnable pollTask;
 
+    // Dedicated parallel slot for Pulse Prime (hdfilmcehennemi) so it NEVER waits behind other scrapers
+    private volatile WebView hdfcWebView;
+    private ViewGroup hdfcHolder;
+    private Runnable hdfcPollTask;
+
     NativePageResolver(MainActivity activity) {
         this.activity = activity;
     }
@@ -140,7 +145,22 @@ final class NativePageResolver {
     void sniffStream(final String id, final String url, final int timeoutMs,
                      final String userAgent, final String referer, final String headersJson,
                      final Callback callback) {
+        final boolean isHdfcPriority = url != null
+            && url.toLowerCase(java.util.Locale.ROOT).contains("hdfilmcehennemi");
         final long queuedDeadline = System.currentTimeMillis() + (timeoutMs <= 0 ? 15000 : timeoutMs);
+        if (isHdfcPriority) {
+            main.post(() -> {
+                Callback done = (requestId, json) -> {
+                    callback.onResult(requestId, json);
+                    main.post(this::finishHdfc);
+                };
+                final long remaining = queuedDeadline - System.currentTimeMillis();
+                if (remaining < 1000) { done.onResult(id, "{\"ok\":false,\"error\":\"sniff-queue-timeout\"}"); return; }
+                try { startSniff(id, url, (int) remaining, userAgent, referer, headersJson, true, done); }
+                catch (Throwable error) { done.onResult(id, errorJson(error)); }
+            });
+            return;
+        }
         main.post(() -> {
             jobs.add(() -> {
                 Callback done = (requestId, json) -> {
@@ -149,7 +169,7 @@ final class NativePageResolver {
                 };
                 final long remaining = queuedDeadline - System.currentTimeMillis();
                 if (remaining < 1000) { done.onResult(id, "{\"ok\":false,\"error\":\"sniff-queue-timeout\"}"); return; }
-                try { startSniff(id, url, (int) remaining, userAgent, referer, headersJson, done); }
+                try { startSniff(id, url, (int) remaining, userAgent, referer, headersJson, false, done); }
                 catch (Throwable error) { done.onResult(id, errorJson(error)); }
             });
             drain();
@@ -715,7 +735,33 @@ final class NativePageResolver {
         }
     }
 
-    void close() { main.post(() -> { jobs.clear(); finish(); }); }
+    void close() { main.post(() -> { jobs.clear(); finish(); finishHdfc(); }); }
+
+    private void finishHdfc() {
+        try {
+            if (hdfcPollTask != null) main.removeCallbacks(hdfcPollTask);
+        } catch (Throwable ignored) {}
+        hdfcPollTask = null;
+        try {
+            if (hdfcHolder != null && hdfcHolder.getParent() instanceof ViewGroup) {
+                ((ViewGroup) hdfcHolder.getParent()).removeView(hdfcHolder);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            if (hdfcWebView != null) {
+                hdfcWebView.stopLoading();
+                hdfcWebView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                        return true;
+                    }
+                });
+                hdfcWebView.destroy();
+            }
+        } catch (Throwable ignored) {}
+        hdfcHolder = null;
+        hdfcWebView = null;
+    }
 
     private void finish() {
         try {
@@ -768,14 +814,17 @@ final class NativePageResolver {
 
     private void startSniff(final String id, final String url, final int timeoutMs,
                             final String userAgent, final String referer, final String headersJson,
-                            final Callback callback) {
-        finish();
+                            final boolean dedicatedHdfcSlot, final Callback callback) {
+        if (dedicatedHdfcSlot) finishHdfc(); else finish();
         final java.util.concurrent.atomic.AtomicBoolean matched = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final List<JSONObject> collectedStreams = Collections.synchronizedList(new ArrayList<JSONObject>());
+        final java.util.Set<String> seenStreamUrls = Collections.synchronizedSet(new java.util.HashSet<String>());
         final long sniffStartAt = System.currentTimeMillis();
         final String[] latestPageUrl = new String[] { url == null ? "" : url };
         int parsedSeason = 0;
         int parsedEpisode = 0;
         int parsedYear = 0;
+        int parsedMaxMatches = 1;
         String parsedSearchQJson = "";
         final Map<String, String> parsedExtraHeaders = new HashMap<String, String>();
         if (headersJson != null && !headersJson.isEmpty()) {
@@ -784,6 +833,7 @@ final class NativePageResolver {
                 parsedSeason = extra.optInt("X-Cp-Season", 0);
                 parsedEpisode = extra.optInt("X-Cp-Episode", 0);
                 parsedYear = extra.optInt("X-Cp-Year", 0);
+                parsedMaxMatches = Math.max(1, Math.min(4, extra.optInt("X-Cp-Max-Matches", 1)));
                 parsedSearchQJson = extra.optString("X-Cp-Search-Q", "");
                 java.util.Iterator<String> keys = extra.keys();
                 while (keys.hasNext()) {
@@ -792,13 +842,14 @@ final class NativePageResolver {
                     if ("host".equals(lk) || "cookie".equals(lk) || "user-agent".equals(lk)
                         || "referer".equals(lk) || "content-length".equals(lk)
                         || "x-cp-season".equals(lk) || "x-cp-episode".equals(lk)
-                        || "x-cp-dublaj".equals(lk)
+                        || "x-cp-dublaj".equals(lk) || "x-cp-max-matches".equals(lk)
                         || "x-cp-search-q".equals(lk) || "x-cp-year".equals(lk)) continue;
                     String val = extra.optString(k, "");
                     if (!val.isEmpty()) parsedExtraHeaders.put(k, val);
                 }
             } catch (Throwable ignored) {}
         }
+        final int targetMaxMatches = parsedMaxMatches;
         final int targetSeason = parsedSeason;
         final int targetEpisode = parsedEpisode;
         final String epGuardRegex = (targetSeason > 0 && targetEpisode > 0)
@@ -834,13 +885,45 @@ final class NativePageResolver {
         ViewGroup root = activity.findViewById(android.R.id.content);
         if (root == null) throw new IllegalStateException("icerik kaplamasi bulunamadi");
         root.addView(container, 0);
-        webView = view;
-        holder = container;
+        if (dedicatedHdfcSlot) {
+            hdfcWebView = view;
+            hdfcHolder = container;
+        } else {
+            webView = view;
+            holder = container;
+        }
+
+        final Runnable emitCollected = () -> {
+            if (!matched.compareAndSet(false, true)) return;
+            try {
+                List<JSONObject> snap;
+                synchronized (collectedStreams) {
+                    snap = new ArrayList<JSONObject>(collectedStreams);
+                }
+                if (snap.isEmpty()) {
+                    callback.onResult(id, "{\"ok\":false,\"error\":\"sniff-empty\"}");
+                    return;
+                }
+                JSONObject first = snap.get(0);
+                JSONObject res = new JSONObject(first.toString());
+                res.put("ok", true);
+                if (snap.size() > 1) {
+                    JSONArray arr = new JSONArray();
+                    for (JSONObject s : snap) arr.put(s);
+                    res.put("streams", arr);
+                }
+                android.util.Log.i("CP-HDFC", "EMIT count=" + snap.size() + " first=" + first.optString("streamUrl", ""));
+                callback.onResult(id, res.toString());
+            } catch (Throwable err) {
+                callback.onResult(id, errorJson(err));
+            }
+        };
 
         view.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
-                if (webView != v || matched.get()) return null;
+                WebView activeView = dedicatedHdfcSlot ? hdfcWebView : webView;
+                if (activeView != v || matched.get()) return null;
                 String candidate = request.getUrl() != null ? request.getUrl().toString() : "";
                 if (isSniffAdOrTracker(candidate)) {
                     return new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
@@ -850,11 +933,11 @@ final class NativePageResolver {
                         String curUrl = latestPageUrl[0];
                         if (curUrl != null && !curUrl.matches(epGuardRegex) && (System.currentTimeMillis() - sniffStartAt) < 2200L) {
                             WebResourceResponse dohResp = NativeMediaGateway.dohInterceptIfPoisoned(request);
-                if (dohResp != null) return dohResp;
-                return super.shouldInterceptRequest(v, request);
+                            if (dohResp != null) return dohResp;
+                            return super.shouldInterceptRequest(v, request);
                         }
                     }
-                    if (!matched.compareAndSet(false, true)) return super.shouldInterceptRequest(v, request);
+                    if (!seenStreamUrls.add(candidate)) return super.shouldInterceptRequest(v, request);
                     try {
                         JSONObject hdrs = new JSONObject();
                         Map<String, String> reqHdrs = request.getRequestHeaders();
@@ -883,19 +966,28 @@ final class NativePageResolver {
                             }
                             if (ck != null && !ck.isEmpty()) hdrs.put("Cookie", ck);
                         }
-                        JSONObject res = new JSONObject();
-                        res.put("ok", true);
-                        res.put("streamUrl", candidate);
-                        res.put("format", detectSniffFormat(candidate));
-                        res.put("headers", hdrs);
-                        res.put("embedUrl", url);
+                        JSONObject item = new JSONObject();
+                        item.put("streamUrl", candidate);
+                        item.put("format", detectSniffFormat(candidate));
+                        item.put("headers", hdrs);
+                        item.put("embedUrl", url);
                         String curFinal = latestPageUrl[0];
-                        if (curFinal != null && !curFinal.isEmpty()) res.put("finalUrl", curFinal);
-                        android.util.Log.i("CP-HDFC", "MATCH " + candidate);
-                        final String payload = res.toString();
-                        main.post(() -> callback.onResult(id, payload));
+                        if (curFinal != null && !curFinal.isEmpty()) item.put("finalUrl", curFinal);
+                        int count;
+                        synchronized (collectedStreams) {
+                            collectedStreams.add(item);
+                            count = collectedStreams.size();
+                        }
+                        android.util.Log.i("CP-HDFC", "MATCH #" + count + "/" + targetMaxMatches + " " + candidate);
+                        if (count >= targetMaxMatches) {
+                            main.post(emitCollected);
+                        } else if (count == 1) {
+                            main.postDelayed(emitCollected, 2800L);
+                        }
                     } catch (Throwable err) {
-                        main.post(() -> callback.onResult(id, errorJson(err)));
+                        if (matched.compareAndSet(false, true)) {
+                            main.post(() -> callback.onResult(id, errorJson(err)));
+                        }
                     }
                 }
                 WebResourceResponse dohResp = NativeMediaGateway.dohInterceptIfPoisoned(request);
@@ -905,10 +997,12 @@ final class NativePageResolver {
 
             @Override
             public void onPageStarted(WebView v, String pageUrl, android.graphics.Bitmap favicon) {
+                if (pageUrl != null && pageUrl.startsWith("http")) latestPageUrl[0] = pageUrl;
             }
 
             @Override
             public void onPageFinished(WebView v, String pageUrl) {
+                if (pageUrl != null && pageUrl.startsWith("http")) latestPageUrl[0] = pageUrl;
             }
 
             @Override
@@ -921,7 +1015,7 @@ final class NativePageResolver {
                 if (matched.compareAndSet(false, true)) {
                     main.post(() -> callback.onResult(id, "{\"ok\":false,\"error\":\"sniff-renderer-gone\"}"));
                 } else {
-                    close();
+                    if (dedicatedHdfcSlot) main.post(NativePageResolver.this::finishHdfc); else close();
                 }
                 return true;
             }
@@ -954,12 +1048,15 @@ final class NativePageResolver {
               + "var is404=/\\b404\\b|sayfa bulunamad|not found|arad[\\u0131i][\\u011fg][\\u0131i]n[\\u0131i]z sayfa/i.test((document.title||'')+' '+((document.querySelector('h1')&&document.querySelector('h1').innerText)||''));"
               + "if(!is404&&String(location.pathname||'/')!=='/')return 'ok';"
               + "window.__cpHdfcRecovered=true;"
-              + "var queries=" + parsedSearchQJson + ";"
+              + "var rawQs=" + parsedSearchQJson + ";var queries=[];"
+              + "for(var rqi=0;rqi<rawQs.length;rqi++){var rq=String(rawQs[rqi]||'').trim();if(rq&&queries.indexOf(rq)===-1)queries.push(rq);var rqc=rq.replace(/[:!?;,\\u2013\\u2014-]+/g,' ').replace(/\\s+/g,' ').trim();if(rqc&&rqc!==rq&&!/^tt\\d+$/i.test(rqc)&&queries.indexOf(rqc)===-1)queries.push(rqc);}"
               + "var isTv=" + (targetSeason > 0 && targetEpisode > 0 ? "true" : "false") + ";"
               + "var targetYear=" + parsedYear + ";"
               + "var s=" + Math.max(1, targetSeason) + ";var e=" + Math.max(1, targetEpisode) + ";"
               + "var norm=function(t){return String(t||'').toLowerCase().replace(/\\(\\s*(?:19|20)\\d{2}\\s*\\)/g,' ').replace(/[\\u00e7]/g,'c').replace(/[\\u011f]/g,'g').replace(/[\\u0131\\u0130]/g,'i').replace(/[\\u00f6]/g,'o').replace(/[\\u015f]/g,'s').replace(/[\\u00fc]/g,'u').replace(/[^a-z0-9]+/g,' ').replace(/\\s+/g,' ').trim();};"
+              + "var cleanTail=function(t){return String(t||'').replace(/\\b(?:turkce|dublaj|altyazili|full|hd|izle|film|dizi|1080p|720p|4k|fragman)\\b/gi,' ').replace(/\\s+/g,' ').trim();};"
               + "var dice=function(a,b){var wa=a.split(' ').filter(Boolean);var wb=b.split(' ').filter(Boolean);if(!wa.length||!wb.length)return 0;var sa={};for(var x=0;x<wa.length;x++)sa[wa[x]]=1;var hit=0;for(var y=0;y<wb.length;y++)if(sa[wb[y]])hit++;return (2*hit)/(wa.length+wb.length);};"
+              + "var containsAll=function(nd,hy){var wn=nd.split(' ').filter(Boolean);if(wn.length<2)return false;var sh={};var wh=hy.split(' ').filter(Boolean);for(var x=0;x<wh.length;x++)sh[wh[x]]=1;for(var y=0;y<wn.length;y++)if(!sh[wn[y]])return false;return true;};"
               + "var normQs=queries.filter(function(q){return !/^tt\\d+$/i.test(q);}).map(norm).filter(Boolean);"
               + "var imdbQ=queries.find(function(q){return /^tt\\d+$/i.test(q);})||'';"
               + "for(var qi=0;qi<queries.length;qi++){"
@@ -969,36 +1066,54 @@ final class NativePageResolver {
               + "var alt=(ham.match(/alt=[\"']([^\"']*)[\"']/i)||[])[1]||'';var h4=(ham.match(/class=[\"']title[\"'][^>]*>([\\s\\S]*?)<\\/h4>/i)||[])[1]||'';"
               + "var tur=((ham.match(/class=[\"']type[\"'][^>]*>([\\s\\S]*?)<\\/span>/i)||[])[1]||'').toLowerCase();"
               + "var cardIsTv=/dizi/.test(tur)||/\\/dizi\\//.test(href);if(isTv!==cardIsTv)continue;"
-              + "var ym=ham.match(/\\b(19\\d{2}|20\\d{2})\\b/);var cy=ym?Number(ym[1]):0;if(targetYear&&cy&&Math.abs(targetYear-cy)>1)continue;"
-              + "var plain=(h4+' - '+alt).replace(/<[^>]+>/g,' ');var segs=plain.split(/\\s[-:|]\\s/).map(norm).filter(Boolean);segs.push(norm(h4.replace(/<[^>]+>/g,'')));segs.push(norm(alt));"
+              + "var ym=ham.match(/\\b(19\\d{2}|20\\d{2})\\b/);var cy=ym?Number(ym[1]):0;var maxYd=isTv?12:2;if(targetYear&&cy&&Math.abs(targetYear-cy)>maxYd)continue;"
+              + "var slugP=href.replace(/^https?:\\/\\/[^/]+/i,'').replace(/\\/+$/,'').split('/').filter(Boolean).pop()||'';slugP=slugP.replace(/-(?:izle|hd\\d*)$/i,'').replace(/-/g,' ');"
+              + "var plain=(h4+' - '+alt).replace(/<[^>]+>/g,' ');var segs=plain.split(/\\s[-:|]\\s/).concat([h4.replace(/<[^>]+>/g,''),alt,slugP]).map(norm).filter(Boolean);"
               + "var sc=(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0);var titleOk=false;"
-              + "for(var k=0;k<normQs.length;k++){var nq=normQs[k];for(var si=0;si<segs.length;si++){if(!segs[si])continue;if(segs[si]===nq){sc=Math.max(sc,150+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}else{var dc=dice(segs[si],nq);if(dc>=0.80){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}}}}"
+              + "for(var k=0;k<normQs.length;k++){var nq=normQs[k];for(var si=0;si<segs.length;si++){if(!segs[si])continue;var sv=[segs[si],cleanTail(segs[si])].filter(Boolean);for(var vi=0;vi<sv.length;vi++){if(sv[vi]===nq){sc=Math.max(sc,150+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}else if(containsAll(nq,sv[vi])){sc=Math.max(sc,130+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}else{var dc=dice(sv[vi],nq);if(dc>=0.75){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}}}}}"
               + "if(!titleOk&&!(imdbQ&&ham.indexOf(imdbQ)!==-1))continue;"
-              + "if(/dublaj|dual/i.test(ham))sc+=20;if(sc>bestSc&&sc>=95){bestSc=sc;bestHref=href;}}"
+              + "if(/dublaj|dual/i.test(ham))sc+=20;if(sc>bestSc&&sc>=93){bestSc=sc;bestHref=href;}}"
               + "if(bestHref){var dest=bestHref.indexOf('http')===0?bestHref:(location.origin+(bestHref.charAt(0)==='/'?'':'/')+bestHref);"
               + "if(isTv&&!/\\/sezon-\\d+\\/bolum-\\d+/i.test(dest))dest=dest.replace(/\\/+$/,'')+'/sezon-'+s+'/bolum-'+e+'/';"
               + "location.href=dest;return 'nav';}}return 'miss';}catch(_){return 'err';}})()"
             : "";
         final boolean[] hdfcRecoveryTried = new boolean[] { false };
 
-        pollTask = new Runnable() {
+        final Runnable sniffPoll = new Runnable() {
             private int nudges = 0;
             @Override
             public void run() {
-                if (webView != view || matched.get()) return;
+                WebView activeView = dedicatedHdfcSlot ? hdfcWebView : webView;
+                if (activeView != view || matched.get()) return;
                 if (System.currentTimeMillis() >= deadline) {
+                    if (!collectedStreams.isEmpty()) {
+                        emitCollected.run();
+                        return;
+                    }
                     if (matched.compareAndSet(false, true)) {
                         android.util.Log.w("CP-HDFC", "TIMEOUT url=" + latestPageUrl[0]);
                         callback.onResult(id, "{\"ok\":false,\"error\":\"sniff-timeout\"}");
                     }
                     return;
                 }
-                if (!hdfcRecoveryTried[0] && hdfcRecoverJs != null && !hdfcRecoverJs.isEmpty() && nudges >= 1) {
-                    hdfcRecoveryTried[0] = true;
-                    android.util.Log.i("CP-HDFC", "run hdfcRecoverJs on " + latestPageUrl[0]);
-                    view.evaluateJavascript(hdfcRecoverJs, r -> android.util.Log.i("CP-HDFC", "hdfcRecoverJs -> " + r));
+                if (hdfcRecoverJs != null && !hdfcRecoverJs.isEmpty() && (dedicatedHdfcSlot || nudges >= 1)) {
+                    String curPg = latestPageUrl[0] != null ? latestPageUrl[0].toLowerCase(java.util.Locale.ROOT) : "";
+                    if (curPg.contains("hdfilmcehennemi") && !hdfcRecoveryTried[0]) {
+                        view.evaluateJavascript(
+                            "(function(){return window.__cpHdfcRecovered?'done':(location.hostname.indexOf('hdfilmcehennemi')!==-1&&!/just a moment|bir dakika|checking your browser/i.test(document.title||'')?'ready':'wait');})()",
+                            st -> {
+                                if (st != null && st.contains("done")) {
+                                    hdfcRecoveryTried[0] = true;
+                                } else if (st != null && st.contains("ready")) {
+                                    hdfcRecoveryTried[0] = true;
+                                    android.util.Log.i("CP-HDFC", "run hdfcRecoverJs on " + latestPageUrl[0]);
+                                    view.evaluateJavascript(hdfcRecoverJs, null);
+                                }
+                            });
+                    }
                 }
-                if (nudges < 14) {
+                int maxNudges = dedicatedHdfcSlot ? 28 : 14;
+                if (nudges < maxNudges) {
                     nudges++;
                     try {
                         if (epJumpJs != null && !epJumpJs.isEmpty()) {
@@ -1025,11 +1140,12 @@ final class NativePageResolver {
                         });
                     } catch (Throwable ignored) {}
                 }
-                main.postDelayed(this, 1600);
+                main.postDelayed(this, dedicatedHdfcSlot ? 550L : 1600L);
             }
         };
+        if (dedicatedHdfcSlot) hdfcPollTask = sniffPoll; else pollTask = sniffPoll;
 
-        android.util.Log.i("CP-HDFC", "startSniff url=" + url + " q=" + parsedSearchQJson + " s=" + targetSeason + " e=" + targetEpisode);
+        android.util.Log.i("CP-HDFC", "startSniff dedicated=" + dedicatedHdfcSlot + " max=" + targetMaxMatches + " url=" + url + " q=" + parsedSearchQJson + " s=" + targetSeason + " e=" + targetEpisode);
         try {
             view.loadUrl(url, headers);
         } catch (Throwable error) {
@@ -1038,7 +1154,7 @@ final class NativePageResolver {
             }
             return;
         }
-        main.postDelayed(pollTask, 450);
+        main.postDelayed(sniffPoll, dedicatedHdfcSlot ? 300L : 450L);
     }
 
     private void startSearchPages(final String id, final String query, final int maxHosts,

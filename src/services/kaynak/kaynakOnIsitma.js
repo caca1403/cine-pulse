@@ -23,8 +23,15 @@ const MAX_KAYIT = 12;
 
 const kayitlar = new Map(); // anahtar -> { zaman, promesa }
 
+function isitmaTuruNormalize(type) {
+  const raw = String(type || 'movie').toLowerCase();
+  if (raw === 'movie') return 'movie';
+  if (raw === 'short-drama') return 'short-drama';
+  return 'tv';
+}
+
 function isitmaAnahtari({ type, tmdbId, title, season, episode }) {
-  return `${type || 'movie'}|${tmdbId || title || ''}|s${Number(season) || 1}e${Number(episode) || 1}`;
+  return `${isitmaTuruNormalize(type)}|${tmdbId || title || ''}|s${Number(season) || 1}e${Number(episode) || 1}`;
 }
 
 /**
@@ -45,14 +52,16 @@ export function kaynaklariIsit(sorgu = {}) {
   } = sorgu || {};
   if (!tmdbId && !title) return null;
 
-  const anahtar = isitmaAnahtari({ type, tmdbId, title, season, episode });
+  const normType = isitmaTuruNormalize(type);
+  const anahtar = isitmaAnahtari({ type: normType, tmdbId, title, season, episode });
   const eski = kayitlar.get(anahtar);
   if (eski && Date.now() - eski.zaman < TAZE_MS) return eski.promesa;
 
-  const promesa = (async () => {
+  let promesa = null;
+  promesa = (async () => {
     try {
-      return await getStreamingServersProgressive({
-        type,
+      const sonuc = await getStreamingServersProgressive({
+        type: normType,
         tmdbId,
         imdbId: imdbId || '',
         title,
@@ -63,7 +72,12 @@ export function kaynaklariIsit(sorgu = {}) {
         episode,
         isPrewarm: true
       });
+      if (!sonuc || !(Number(sonuc.totalServers) > 0)) {
+        if (kayitlar.get(anahtar)?.promesa === promesa) kayitlar.delete(anahtar);
+      }
+      return sonuc;
     } catch (hata) {
+      if (kayitlar.get(anahtar)?.promesa === promesa) kayitlar.delete(anahtar);
       console.debug('[ısıtma] tarama başarısız (oynatıcı kendi taramasını yapar) —', String(hata?.message || hata).slice(0, 120));
       return null;
     }

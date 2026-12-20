@@ -542,16 +542,17 @@ export async function getStreamingServersProgressive({
 
   const dinleyiciler = new Set();
   const eskiOnUpdate = onUpdate;
+  const _ucusKayit = { dinleyiciler, sonPayload: null, promesa: null, isPrewarm: Boolean(isPrewarm) };
   const yayinla = (p) => {
-    const kayit = ucustakiTaramalar.get(cacheKey);
-    if (kayit) kayit.sonPayload = p;
+    if (ucustakiTaramalar.get(cacheKey) === _ucusKayit) {
+      _ucusKayit.sonPayload = p;
+    }
     try { eskiOnUpdate(p); } catch (_) { }
     for (const d of dinleyiciler) {
       try { d(p); } catch (_) { }
     }
   };
   onUpdate = yayinla;
-  const _ucusKayit = { dinleyiciler, sonPayload: null, promesa: null, isPrewarm: Boolean(isPrewarm) };
   const _calistir = async () => {
 
     const onbellek = streamServersCache.get(cacheKey);
@@ -988,7 +989,7 @@ export async function getStreamingServersProgressive({
       }).catch(() => []),
       // Birleşik Canlı Eklenti Motoru: Dizi Motoru (6 site) / Film Motoru (5 site)
       // Prewarm'da da çalışır → DetailView açıldığında akışlar RAM'e ısınır, OYNAT tıklanınca <300ms!
-      !kisaDizi && (type === 'tv' ? diziMotoruTara : filmMotoruTara)({
+      !kisaDizi && (normType === 'tv' ? diziMotoruTara : filmMotoruTara)({
         tmdbId,
         imdbId: resolvedImdbId,
         title: targetTitle,
@@ -1018,7 +1019,7 @@ export async function getStreamingServersProgressive({
             addStreams([ready], ready.isDub ? 'dubbed' : 'subtitled');
           }
         },
-      }).catch((h) => { hataKaydet(type === 'tv' ? 'dizi-motoru' : 'film-motoru', agHataKodu(h)); return []; }),
+      }).catch((h) => { hataKaydet(normType === 'tv' ? 'dizi-motoru' : 'film-motoru', agHataKodu(h)); return []; }),
       // Dora — kesintisiz CDN 1080p HLS
       // (.catch(()=>[]) dönüş değeri AYNI; hata artık saglayiciHatasi'nda kodlanır — D-2)
       kisaDizi && fetchDramalarEpisodeSources({ tmdbId, titles: candidateTitles, seriesTitle: targetTitle, season, episode, isDub: true })
@@ -1144,6 +1145,7 @@ export async function getStreamingServersProgressive({
       subtitled: currentSubtitled,
       totalServers: currentDubbed.length + currentSubtitled.length,
       isComplete: true,
+      isPrewarm: Boolean(isPrewarm),
       cachedAt: Date.now(),
       // ADDITIVE (D): hata görünürlüğü — tamamlayıcı özet. Eski tüketiciler
       // bu anahtarları okumaz; cache'e de aynen yazılır ve fromCache yayınında
@@ -1158,7 +1160,18 @@ export async function getStreamingServersProgressive({
       },
     };
     if (signal?.aborted) return payload;
-    if (payload.totalServers > 0) {
+    const mevcutCache = streamServersCache.get(cacheKey);
+    const cacheTazeGercek = Boolean(
+      mevcutCache &&
+      !mevcutCache.isPrewarm &&
+      Date.now() - (Number(mevcutCache.cachedAt) || 0) < ONBELLEK_TAZELIK_MS
+    );
+    const aktifUcus = ucustakiTaramalar.get(cacheKey);
+    const prewarmGercegiEzmesin = Boolean(isPrewarm) && (
+      cacheTazeGercek ||
+      (aktifUcus && aktifUcus !== _ucusKayit && !aktifUcus.isPrewarm)
+    );
+    if (payload.totalServers > 0 && !prewarmGercegiEzmesin) {
       streamServersCache.set(cacheKey, payload);
       ortakObKaydet(currentDubbed, currentSubtitled, true);
       try { sessionStorage.setItem(`cp_streams_${CACHE_VERSION}_${cacheKey}`, JSON.stringify(payload)); } catch (h) { console.debug('[kaynak] önbellek yazılamadı (gizli mod/kota?) —', String(h?.message || h).slice(0, 80)); }

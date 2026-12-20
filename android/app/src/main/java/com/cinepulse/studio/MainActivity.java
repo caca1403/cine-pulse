@@ -88,17 +88,18 @@ public class MainActivity extends BridgeActivity {
     /** JS'in play öncesi verdiği dil ipucu ("dublaj"/"altyazili"); playAt'te native'a aktarılır. */
     String bekleyenDilIpucu = "";
     private volatile String bekleyenKaynakDurumu = "";
+    private volatile String bekleyenLogoUrl = "";
 
     /** Native oynatıcı, yüzeyi WebView'in arkasına yerleştirmek için
      *  WebView'in konteynerini bulur. */
     com.getcapacitor.Bridge bridgeForPlayer() { return this.bridge; }
 
-    /** Geri tuşu: doğrulama katmanı veya native oynatıcı açıksa önce onu kapat. */
+    /** Geri tuşu: doğrulama katmanı veya native oynatıcı açıksa önce onu yönet. */
     @Override
     public void onBackPressed() {
         try {
             if (verificationView != null && verificationView.acikMi()) { verificationView.close(); return; }
-            if (nativePlayer != null && nativePlayer.acikMi()) { nativePlayer.close(); return; }
+            if (nativePlayer != null && nativePlayer.acikMi()) { nativePlayer.handleBack(); return; }
         } catch (Exception ignored) {}
         super.onBackPressed();
     }
@@ -195,6 +196,16 @@ public class MainActivity extends BridgeActivity {
          */
         @JavascriptInterface
         public void playAt(String url, String title, String headersJson, String altyaziJson, double startSaniye) {
+            playWithLogo(url, title, headersJson, altyaziJson, startSaniye, bekleyenLogoUrl);
+        }
+
+        /**
+         * Vizyona-stili logo dolgulu yükleme perdesi için opsiyonel logoUrl alan köprü.
+         * JS tarafı doğrudan playWithLogo(...) çağırabilir veya playAt öncesi
+         * nativeLogo(logoUrl) / nativeKaynakDurumu({ ..., logoUrl }) ile gönderebilir.
+         */
+        @JavascriptInterface
+        public void playWithLogo(String url, String title, String headersJson, String altyaziJson, double startSaniye, String logoUrl) {
             // 6a zincir logu (kullanıcı 2026-10-28): magnet → motor → 127.0.0.1 →
             // play köprüsü aynı 'CinePulseTorrent' etiketiyle izlenir.
             try {
@@ -206,8 +217,12 @@ public class MainActivity extends BridgeActivity {
             if (bekleyenKaynakDurumu != null && !bekleyenKaynakDurumu.isEmpty()) {
                 nativePlayer.kaynakDurumuGuncelle(bekleyenKaynakDurumu);
             }
+            if (logoUrl != null) {
+                bekleyenLogoUrl = logoUrl.trim();
+            }
             nativePlayer.dilIpucuAyarla(bekleyenDilIpucu);
-            nativePlayer.play(url, title, headersJson, altyaziJson, startSaniye);
+            nativePlayer.play(url, title, headersJson, altyaziJson, startSaniye,
+                    (bekleyenLogoUrl != null && !bekleyenLogoUrl.isEmpty()) ? bekleyenLogoUrl : null);
         }
 
         /**
@@ -255,6 +270,8 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void close() {
+            bekleyenLogoUrl = "";
+            bekleyenKaynakDurumu = "";
             if (nativePlayer != null) nativePlayer.close();
         }
 
@@ -282,6 +299,11 @@ public class MainActivity extends BridgeActivity {
         // ── Player butonları native oynatıcıyı yönetir ──────────────────
         /** Stremio tarzı yükleme perdesi: video açılana kadar blurlu backdrop. */
         @JavascriptInterface public void nativeBackdrop(String url) { if (nativePlayer != null) nativePlayer.backdropAyarla(url); }
+        /** Vizyona-stili yükleme perdesi: şeffaf dizi/film logosu. */
+        @JavascriptInterface public void nativeLogo(String url) {
+            bekleyenLogoUrl = url == null ? "" : url.trim();
+            if (nativePlayer != null) nativePlayer.logoAyarla(bekleyenLogoUrl);
+        }
         @JavascriptInterface public void nativePlay() { if (nativePlayer != null) nativePlayer.oynat(); }
         @JavascriptInterface public void nativePause() { if (nativePlayer != null) nativePlayer.durdur(); }
         @JavascriptInterface public void nativeToggle() {
@@ -321,6 +343,12 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface public void nativeKaynakDurumu(String json) {
             bekleyenKaynakDurumu = json == null ? "" : json;
             if (nativePlayer != null) nativePlayer.kaynakDurumuGuncelle(bekleyenKaynakDurumu);
+        }
+        @JavascriptInterface public void setRoomHud(boolean aktif, String etiket) {
+            if (nativePlayer != null) nativePlayer.odaHudAyarla(aktif, etiket);
+        }
+        @JavascriptInterface public void showRoomReaction(String emoji) {
+            if (nativePlayer != null) nativePlayer.odaTepkiGoster(emoji);
         }
 
         /** Görünür reCAPTCHA doğrulama penceresini açar (Android). */
@@ -515,6 +543,8 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         super.onPause();
         arkaPlanZaman = System.currentTimeMillis();
+        if (nativePlayer != null) nativePlayer.ekranUyanikAyarla(false);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void notifyJsPermissionsChanged() {
@@ -538,6 +568,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (nativePlayer != null) nativePlayer.ekranUyanikGuncelle();
         notifyJsPermissionsChanged();
         // #12: kilit ayarı açıksa ve uygulama 30 sn'den uzun süre arka planda
         // kaldıysa kilit ekranını yeniden göster (karar JS tarafında).
@@ -630,6 +661,8 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         stopApkProgressPolling();
         try { apkProgressExec.shutdownNow(); } catch (Exception ignored) {}
+        if (nativePlayer != null) nativePlayer.dispose();
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (verificationView != null) verificationView.close();
         if (mediaGateway != null) mediaGateway.stop();
         if (pageResolver != null) pageResolver.close();

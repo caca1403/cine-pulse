@@ -132,7 +132,7 @@ export function nativeRotaDestekliMi(url) {
   return true;
 }
 
-export function nativeOynat(url, headers = null, altyazilar = null, startSaniye = 0, dilIpucu = '') {
+export function nativeOynat(url, headers = null, altyazilar = null, startSaniye = 0, dilIpucu = '', logoUrl = '') {
   if (!url || !nativeOynaticiVar()) return false;
   // blob:/data: adresleri tarayıcı belleğine bağlıdır; Java/ExoPlayer bunları
   // URL olarak çözemez (MalformedURLException). WebView oynatıcıya bırak.
@@ -167,6 +167,9 @@ export function nativeOynat(url, headers = null, altyazilar = null, startSaniye 
     const hamBaslik = String(document.title || '');
     const perdeBaslik = hamBaslik.startsWith('CinePulse') ? '' : hamBaslik;
     const k = window.CinePulsePlayer;
+    if (logoUrl && /^https?:\/\//i.test(String(logoUrl)) && typeof k.nativeLogo === 'function') {
+      try { k.nativeLogo(String(logoUrl).trim()); } catch (_) {}
+    }
     if (sn > 0.5 && typeof k.playAt === 'function') {
       // Kaldığın yerden devam: konum DOĞRUDAN ExoPlayer'a verilir (arka plandaki
       // WebView <video>'ya değil — kullanıcı 2026-10-18).
@@ -445,5 +448,13 @@ export function nativeYerlestir() {
 }
 
 function nativeYuzeyGizle() { /* yüzey kapatma ile birlikte gider */ }
+
+export function nativeOdaHud(aktif, etiket = '') {
+  try { window.CinePulsePlayer?.setRoomHud?.(Boolean(aktif), String(etiket || '')); } catch (_) {}
+}
+
+export function nativeOdaTepki(emoji) {
+  try { window.CinePulsePlayer?.showRoomReaction?.(String(emoji || '')); } catch (_) {}
+}
 
 /** Kalan yardımcılar (tek tanım). */

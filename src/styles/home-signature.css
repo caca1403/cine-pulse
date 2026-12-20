@@ -165,7 +165,7 @@
   display: none;
 }
 
-@media (hover: hover) and (min-width: 768px) {
+@media (hover: hover) and (pointer: fine) and (min-width: 768px) {
   .home-view .card-rail {
     align-items: stretch;
     gap: 12px;

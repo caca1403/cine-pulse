@@ -2,7 +2,7 @@
  * Birlikte İzle (Watch Party / Decision Room) oynatma senkronizasyonu,
  * sohbet, tepkiler, bitiş oylaması, HUD ve tam ekran eşgüdüm denetleyicisi.
  */
-import { nativeHiz, nativeSes } from '../../services/platform/nativePlayer.js';
+import { nativeHiz, nativeSes, nativeOdaHud, nativeOdaTepki } from '../../services/platform/nativePlayer.js';
 import { showToast } from '../ui/Toast.js';
 
 export function createRoomSyncController(ctx) {
@@ -27,6 +27,11 @@ export function createRoomSyncController(ctx) {
   const roomPlaybackSettings = { brightness: 100, speed: 1 };
   let roomUnreadMessages = 0;
   const roomChatHistory = [];
+  let roomHandshakeState = null;
+  let roomHandshakeApprovedOnce = Boolean(roomSync?.initialSync?.source);
+  let roomSourcePanelManualOpen = false;
+  let roomSourcePanelDismissed = Boolean(roomSync?.initialSync?.source);
+  let lastAutoStartedKey = '';
 
   function updateRoomChatBadge() {
     const badge = modalContainer.querySelector('#room-chat-unread');
@@ -101,6 +106,10 @@ export function createRoomSyncController(ctx) {
 
   function showRoomReaction(reaction) {
     if (!roomSync || reaction?.roomCode !== roomSync.roomCode) return;
+    if (ctx.isNativeActive()) {
+      nativeOdaTepki(reaction.emoji);
+      return;
+    }
     if (document.fullscreenElement?.id === 'hls-video-player') return;
     const stage = modalContainer.querySelector('#player-iframe-wrapper');
     if (!stage) return;
@@ -114,6 +123,11 @@ export function createRoomSyncController(ctx) {
 
   function renderRoomReactionDock() {
     if (!roomSync) return;
+    if (ctx.isNativeActive()) {
+      const count = window.__cinepulseDecisionRoomPresence?.participants?.length || 1;
+      nativeOdaHud(true, `Birlikte İzle · ${count} kişi`);
+      return;
+    }
     const stage = modalContainer.querySelector('#player-iframe-wrapper');
     if (!stage || stage.querySelector('#room-reaction-dock')) return;
     const dock = document.createElement('div');
@@ -278,7 +292,9 @@ export function createRoomSyncController(ctx) {
     }
     const issuedAt = Number(sync.issuedAt) || 0;
     if (issuedAt && issuedAt < lastRoomSyncIssuedAt) return;
-    if (sync.source && (sync.action !== 'state' || !ctx.getRequiredRoomSource())) {
+    const srcKey = (d) => d ? `${d.id || ''}|${d.name || ''}|${d.streamUrl || ''}|${d.category || ''}` : '';
+    const sourceChanged0 = Boolean(sync.source) && srcKey(sync.source) !== srcKey(ctx.getRequiredRoomSource());
+    if (sync.source && (sync.action !== 'state' || !ctx.getRequiredRoomSource() || sourceChanged0)) {
       ctx.setRequiredRoomSource(sync.source);
       const sourceChanged = ctx.applyRequiredRoomSource();
       if (sourceChanged || !ctx.hasRequiredRoomSource()) {
@@ -295,17 +311,17 @@ export function createRoomSyncController(ctx) {
     }
 
     const video = modalContainer.querySelector('#hls-video-player');
-    if (!video) {
+    const nativeAktif = ctx.isNativeActive();
+    if (!video && !nativeAktif) {
       pendingRoomPlayback = sync;
       return;
     }
 
-    const nativeAktif = ctx.isNativeActive();
     const isHeartbeat = sync.action === 'state';
     const targetTime = Number(sync.time);
     const drift = Number.isFinite(targetTime) ? targetTime - ctx.oynatmaKonum() : 0;
     const isTargetBuffered = () => {
-      if (nativeAktif) return true;
+      if (nativeAktif || !video) return true;
       try {
         for (let index = 0; index < video.buffered.length; index += 1) {
           if (video.buffered.start(index) <= targetTime + 0.15 && video.buffered.end(index) >= targetTime + 1) return true;
@@ -317,15 +333,19 @@ export function createRoomSyncController(ctx) {
     const isFirstSmoothHeartbeat = isSmoothRoom && !hasTriedSmoothInitialAlignment && isHeartbeat;
     const canAlignOnJoin = isFirstSmoothHeartbeat && Number.isFinite(targetTime) && Math.abs(drift) <= 120;
     if (isSmoothRoom && isHeartbeat) hasTriedSmoothInitialAlignment = true;
+    const isExplicitModAction = sync.action === 'play' || sync.action === 'pause' || sync.action === 'seek';
+    const isParticipant = !ctx.isRoomModerator();
     const shouldSeek = isSmoothRoom
       ? ((canAlignOnJoin && Math.abs(drift) > 0.25)
-        || (!isHeartbeat && sync.action === 'seek' && Number.isFinite(targetTime) && Math.abs(drift) > 0.25))
+        || (isExplicitModAction && Number.isFinite(targetTime) && Math.abs(drift) > 1.2))
       : (!isHeartbeat && Number.isFinite(targetTime) && Math.abs(drift) > 0.25
-        || (isHeartbeat && Math.abs(drift) > 18 && (nativeAktif || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) && isTargetBuffered()));
+        || (isHeartbeat && Math.abs(drift) > 18 && (nativeAktif || (video && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA)) && isTargetBuffered()));
     const shouldPlaybackChange = typeof sync.playing === 'boolean' && sync.playing === !ctx.oynatmaOynuyor()
-      && ((!isHeartbeat && (!isSmoothRoom || sync.action === 'play' || sync.action === 'pause')) || isFirstSmoothHeartbeat);
+      && ((!isHeartbeat && (!isSmoothRoom || isExplicitModAction))
+        || isFirstSmoothHeartbeat
+        || (isParticipant && sync.playing === true && !ctx.oynatmaOynuyor()));
     const shouldApplySettings = Boolean(sync.settings) && !isHeartbeat && !isSmoothRoom;
-    const shouldApplyAudio = Boolean(sync.audioTrack && typeof video._setAudioTrack === 'function') && !isHeartbeat && !isSmoothRoom;
+    const shouldApplyAudio = Boolean(sync.audioTrack && video && typeof video._setAudioTrack === 'function') && !isHeartbeat && !isSmoothRoom;
     if (!shouldSeek && !shouldPlaybackChange && !shouldApplySettings && !shouldApplyAudio) {
       if (issuedAt) lastRoomSyncIssuedAt = Math.max(lastRoomSyncIssuedAt, issuedAt);
       return;
@@ -336,10 +356,12 @@ export function createRoomSyncController(ctx) {
     if (shouldApplySettings) {
       roomPlaybackSettings.brightness = Math.max(30, Math.min(150, Number(sync.settings.brightness) || 100));
       roomPlaybackSettings.speed = Math.max(0.5, Math.min(2, Number(sync.settings.speed) || 1));
-      video.style.filter = `brightness(${roomPlaybackSettings.brightness / 100})`;
-      video.playbackRate = roomPlaybackSettings.speed;
-      if (Number.isFinite(Number(sync.settings.volume))) video.volume = Math.max(0, Math.min(1, Number(sync.settings.volume)));
-      if (typeof sync.settings.muted === 'boolean') video.muted = sync.settings.muted;
+      if (video) {
+        video.style.filter = `brightness(${roomPlaybackSettings.brightness / 100})`;
+        video.playbackRate = roomPlaybackSettings.speed;
+        if (Number.isFinite(Number(sync.settings.volume))) video.volume = Math.max(0, Math.min(1, Number(sync.settings.volume)));
+        if (typeof sync.settings.muted === 'boolean') video.muted = sync.settings.muted;
+      }
       if (nativeAktif) {
         nativeHiz(roomPlaybackSettings.speed);
         if (Number.isFinite(Number(sync.settings.volume))) {
@@ -349,13 +371,26 @@ export function createRoomSyncController(ctx) {
         }
       }
     }
-    if (shouldApplyAudio) video._setAudioTrack(sync.audioTrack, true);
+    if (shouldApplyAudio && video) video._setAudioTrack(sync.audioTrack, true);
     if (shouldPlaybackChange) {
-      if (sync.playing) ctx.oynatmaBaslat();
-      else ctx.oynatmaDurdur();
+      if (sync.playing) {
+        if (!nativeAktif && video && video.readyState < 2) {
+          const resumeWhenReady = () => {
+            if (video.paused && !ctx.isRoomModerator()) {
+              video.play?.().catch(() => {});
+            }
+          };
+          video.addEventListener('canplay', resumeWhenReady, { once: true });
+          video.addEventListener('loadeddata', resumeWhenReady, { once: true });
+          pendingRoomPlayback = sync;
+        }
+        ctx.oynatmaBaslat();
+      } else {
+        ctx.oynatmaDurdur();
+      }
     }
     if (issuedAt) lastRoomSyncIssuedAt = Math.max(lastRoomSyncIssuedAt, issuedAt);
-    window.setTimeout(() => { applyingRoomSync = false; }, 120);
+    window.setTimeout(() => { applyingRoomSync = false; }, 350);
   }
 
   function renderRoomPlayerHud(presence = window.__cinepulseDecisionRoomPresence) {
@@ -391,6 +426,9 @@ export function createRoomSyncController(ctx) {
     const modeLabel = roomSyncMode === 'strict' ? 'Herkesle senkron' : 'Akıcı mod';
     if (status) status.textContent = `${presence.participants.length} kişi bağlı · ${modeLabel}`;
     if (memberBadge) memberBadge.textContent = String(presence.participants.length || 1);
+    if (ctx.isNativeActive()) {
+      nativeOdaHud(true, `Birlikte İzle · ${presence.participants.length || 1} kişi`);
+    }
     if (members) {
       members.innerHTML = presence.participants.slice(0, 4)
         .map((person) => `<span title="${person.nickname}">${person.role === 'moderator' ? '♛' : '●'} ${person.nickname}</span>`)
@@ -408,6 +446,22 @@ export function createRoomSyncController(ctx) {
     const popover = modalContainer.querySelector('#room-cloud-popover');
     const closeBtn = modalContainer.querySelector('#btn-room-cloud-close');
     if (!toggleBtn || !popover) return;
+    if (!popover.querySelector('#btn-room-open-handshake')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-room-open-handshake';
+      btn.className = 'cp-room-open-handshake-btn';
+      btn.textContent = 'Ortak Kaynak & Onay';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        popover.hidden = true;
+        toggleBtn.classList.remove('active');
+        roomSourcePanelManualOpen = true;
+        roomSourcePanelDismissed = false;
+        renderRoomSourceApprovalPanel(roomHandshakeState || window.__cinepulseDecisionRoomPresence);
+      });
+      popover.appendChild(btn);
+    }
 
     const setOpen = (open) => {
       popover.hidden = !open;
@@ -432,14 +486,208 @@ export function createRoomSyncController(ctx) {
     });
   }
 
+  const escRoomHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[c]);
+
+  function shouldShowRoomHandshakePanel(state) {
+    if (!roomSync) return false;
+    if (roomSourcePanelManualOpen) return true;
+    if (roomSourcePanelDismissed || roomHandshakeApprovedOnce) return false;
+    const count = Math.max(
+      Array.isArray(state?.participants) ? state.participants.length : 0,
+      Number(state?.peerCount || 0) + 1
+    );
+    return count >= 2;
+  }
+
+  function renderRoomSourceApprovalPanel(state) {
+    if (!roomSync) return;
+    const hostEl = modalContainer.querySelector('#cinema-modal-box') || modalContainer;
+    if (!hostEl) return;
+    let panel = hostEl.querySelector('#cp-room-handshake');
+    if (!shouldShowRoomHandshakePanel(state)) {
+      if (panel) panel.remove();
+      return;
+    }
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'cp-room-handshake';
+      panel.className = 'cp-room-handshake';
+      hostEl.appendChild(panel);
+    }
+    const isHost = ctx.isRoomModerator();
+    const selfId = state?.selfId || window.__cinepulseDecisionRoomPresence?.selfId || '';
+    const participants = Array.isArray(state?.participants) ? state.participants : [];
+    const readyPeers = state?.readyPeers || {};
+    const commonSources = Array.isArray(state?.commonSources) ? state.commonSources : [];
+    const hostSources = Array.isArray(state?.hostSources) ? state.hostSources : [];
+    const selected = state?.selectedRoomSource || null;
+    const selectedKey = state?.selectedRoomSourceKey || '';
+    const myReady = Boolean(selfId && readyPeers[selfId]);
+    const listToShow = commonSources.length ? commonSources : hostSources;
+    const commonMode = commonSources.length > 0;
+    const isSameSel = (s) => {
+      if (!selected || !s) return false;
+      if (s.id && selected.id && s.id === selected.id) return true;
+      if (s.streamUrl && selected.streamUrl && s.streamUrl.split('?')[0] === selected.streamUrl.split('?')[0]) return true;
+      return String(s.name || '').toLowerCase() === String(selected.name || '').toLowerCase()
+        && String(s.category || '') === String(selected.category || '');
+    };
+    const kisaKalite = (q) => {
+      const m = String(q || '').match(/(4K|2160p|1440p|1080p|720p|480p|360p)/i);
+      return m ? m[1] : 'HD';
+    };
+    const qualRank = (q) => {
+      const u = String(q || '').toUpperCase();
+      if (u.includes('4K') || u.includes('2160')) return 5;
+      if (u.includes('1440')) return 4;
+      if (u.includes('1080')) return 3;
+      if (u.includes('720')) return 2;
+      return 1;
+    };
+    const sorted = [...listToShow].sort((a, b) => {
+      const catD = (a.category === 'dubbed' ? 0 : 1) - (b.category === 'dubbed' ? 0 : 1);
+      if (catD !== 0) return catD;
+      const pD = (/prime/i.test(a.name || a.provider || '') ? 0 : 1) - (/prime/i.test(b.name || b.provider || '') ? 0 : 1);
+      if (pD !== 0) return pD;
+      return qualRank(b.quality) - qualRank(a.quality);
+    });
+
+    const peersHtml = participants.map((p) => {
+      const ok = Boolean(readyPeers[p.id]);
+      const role = p.role === 'moderator' ? '★ ' : '';
+      return `<span class="cp-rh-peer ${ok ? 'is-ready' : ''}">${role}${escRoomHtml(p.nickname || 'İzleyici')} · ${ok ? 'Hazır' : 'Bekleniyor'}</span>`;
+    }).join('');
+
+    const cardsHtml = sorted.length
+      ? sorted.slice(0, 24).map((s, idx) => {
+        const isSel = isSameSel(s);
+        const isDub = s.category !== 'subtitled';
+        const q = escRoomHtml(kisaKalite(s.quality || 'HD'));
+        const nm = escRoomHtml(String(s.name || s.provider || 'Pulse').replace(/\s*[·•].*$/, '').trim());
+        const subLbl = `${isDub ? 'Dublaj' : 'Altyazılı'}${commonMode ? ' · Ortak' : ''}`;
+        return `<button type="button" class="ep-src-card cp-rh-ep-card ${isSel ? 'is-selected' : ''} ${isDub ? 'is-dub' : ''} ${/4k|2160|1080/i.test(q) ? 'is-hd' : ''}" data-rh-idx="${idx}" ${isHost ? '' : 'disabled'}>
+          <span class="ep-src-qual">${q}</span>
+          <span class="ep-src-name">${nm}</span>
+          <span class="ep-src-lang">${subLbl}</span>
+        </button>`;
+      }).join('')
+      : `<div class="cp-rh-empty">Kaynaklar eşleştiriliyor… (Diğer cihazın kaynak listesi bekleniyor)</div>`;
+
+    const selSummary = selected
+      ? `Seçili: <b>${escRoomHtml(String(selected.name || selected.provider || 'Kaynak').replace(/\s*[·•].*$/, '').trim())}</b> · ${escRoomHtml(kisaKalite(selected.quality || 'HD'))} · ${selected.category === 'subtitled' ? 'Altyazılı' : 'Dublaj'}`
+      : (isHost ? 'Herkesin izleyeceği ortak bir kaynak seç.' : 'Moderatörün ortak kaynak seçmesi bekleniyor…');
+
+    panel.innerHTML = `
+      <div class="cp-rh-card" role="dialog" aria-label="Ortak Kaynak Onayı">
+        <div class="cp-rh-head">
+          <div>
+            <h3>Kaynaklar</h3>
+            <p>${commonMode ? `✓ ${commonSources.length} ortak kaynak her iki cihazda hazır` : 'Ortak kaynaklar taranıyor…'}</p>
+          </div>
+          <button type="button" class="cp-rh-close" data-rh-close aria-label="Kapat">×</button>
+        </div>
+        <div class="cp-rh-peers">${peersHtml}</div>
+        <div class="ep-src-grid cp-rh-ep-grid">${cardsHtml}</div>
+        <div class="cp-rh-foot">
+          <div class="cp-rh-sel">${selSummary}</div>
+          <div class="cp-rh-actions">
+            ${selected ? `<button type="button" class="cp-rh-approve ${myReady ? 'is-ready' : ''}" data-rh-approve>${myReady ? '✓ Onaylandı' : 'Kaynağı Onayla'}</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+
+    panel.querySelector('[data-rh-close]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      roomSourcePanelManualOpen = false;
+      roomSourcePanelDismissed = true;
+      panel.remove();
+    });
+
+    if (isHost) {
+      panel.querySelectorAll('[data-rh-idx]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const chosen = sorted[Number(btn.dataset.rhIdx)];
+          if (!chosen) return;
+          ctx.setRequiredRoomSource(chosen);
+          ctx.applyRequiredRoomSource();
+          window.dispatchEvent(new CustomEvent('cinepulse:room-source-select', {
+            detail: { roomCode: roomSync.roomCode, source: chosen, hostReady: true, autoStart: false }
+          }));
+        });
+      });
+    }
+
+    panel.querySelector('[data-rh-approve]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!selected) return;
+      ctx.setRequiredRoomSource(selected);
+      ctx.applyRequiredRoomSource();
+      window.dispatchEvent(new CustomEvent('cinepulse:room-source-ready', {
+        detail: { roomCode: roomSync.roomCode, sourceKey: selectedKey, ready: true }
+      }));
+    });
+  }
+
   if (roomSync) {
     modalScope.on(window, 'cinepulse:player-sync-remote', (event) => applyRemoteRoomPlayback(event.detail));
     if (roomSync.initialSync) {
       window.setTimeout(() => applyRemoteRoomPlayback(roomSync.initialSync), 0);
     }
+    modalScope.on(window, 'cinepulse:room-source-handshake', (event) => {
+      const detail = event.detail;
+      if (!detail || detail.roomCode !== roomSync.roomCode) return;
+      roomHandshakeState = detail;
+      const sel = detail.selectedRoomSource;
+      const selKey = detail.selectedRoomSourceKey || '';
+
+      if (sel && (detail.selectedChanged || detail.autoStart)) {
+        ctx.setRequiredRoomSource(sel);
+        ctx.applyRequiredRoomSource();
+        if (!detail.autoStart && !detail.roomAllReady) {
+          roomHandshakeApprovedOnce = false;
+          roomSourcePanelDismissed = false;
+        }
+      }
+
+      if (sel && (detail.roomAllReady || detail.autoStart) && selKey && selKey !== lastAutoStartedKey) {
+        lastAutoStartedKey = selKey;
+        roomHandshakeApprovedOnce = true;
+        roomSourcePanelManualOpen = false;
+        roomSourcePanelDismissed = true;
+        ctx.setRequiredRoomSource(sel);
+        ctx.applyRequiredRoomSource();
+        if (detail.roomAllReady) {
+          applyingRoomSync = true;
+          try {
+            if (!detail.autoStart) ctx.oynatmaSarmala(0);
+            ctx.oynatmaBaslat();
+          } catch (_) {}
+          window.setTimeout(() => { applyingRoomSync = false; }, 450);
+          showToast('Herkes onayladı — ortak yayın başlatılıyor!', 'success');
+        }
+      }
+      renderRoomSourceApprovalPanel(detail);
+    });
+    modalScope.on(window, 'cinepulse:decision-room-presence', (event) => {
+      const p = event.detail;
+      if (!p || p.roomCode !== roomSync.roomCode) return;
+      roomHandshakeState = p;
+      renderRoomSourceApprovalPanel(p);
+    });
     modalScope.on(window, 'cinepulse:room-finish-remote', (event) => renderRoomFinishOverlay(event.detail));
     modalScope.on(window, 'cinepulse:room-finish-vote-remote', (event) => renderRoomFinishOverlay(event.detail));
     modalScope.on(window, 'cinepulse:room-reaction-remote', (event) => showRoomReaction(event.detail));
+    modalScope.on(window, 'cp-native-room-reaction', (event) => {
+      const emoji = String(event?.detail || '').trim();
+      if (!emoji) return;
+      const reaction = { roomCode: roomSync.roomCode, emoji, at: ctx.oynatmaKonum() };
+      window.dispatchEvent(new CustomEvent('cinepulse:room-reaction-send', { detail: reaction }));
+    });
+    modalScope.add(() => { try { nativeOdaHud(false, ''); } catch (_) {} });
     modalScope.on(window, 'cinepulse:room-summary-remote', (event) => {
       const summary = event.detail;
       if (!summary || summary.roomCode !== roomSync.roomCode || String(summary.mediaId) !== String(roomSync.mediaId)) return;
@@ -570,6 +818,12 @@ export function createRoomSyncController(ctx) {
     hasHeldParticipants: () => roomHeldParticipants.size > 0,
     getHeldParticipants: () => roomHeldParticipants,
     getRoomPlaybackSettings: () => roomPlaybackSettings,
+    isHandshakeWaiting: () => shouldShowRoomHandshakePanel(roomHandshakeState || window.__cinepulseDecisionRoomPresence),
+    openSourceHandshake: () => {
+      roomSourcePanelManualOpen = true;
+      roomSourcePanelDismissed = false;
+      renderRoomSourceApprovalPanel(roomHandshakeState || window.__cinepulseDecisionRoomPresence);
+    },
   };
 }
 

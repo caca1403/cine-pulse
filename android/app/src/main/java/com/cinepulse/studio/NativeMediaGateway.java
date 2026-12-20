@@ -443,8 +443,10 @@ final class NativeMediaGateway extends NanoHTTPD {
                 public int getRequestStatus() { return sonDurum; }
                 public String getDescription() { return sonDurum + " Upstream"; }
             };
+            boolean isBinaryTs = prefixLength > 0 && (beginning[0] & 0xFF) == 0x47;
+            String outMime = isBinaryTs ? "video/mp2t" : mime;
             Response response;
-            boolean isPlaylist = playlistBody || mime.toLowerCase(Locale.ROOT).contains("mpegurl") || conn.getURL().getPath().toLowerCase(Locale.ROOT).endsWith(".m3u8");
+            boolean isPlaylist = !isBinaryTs && (playlistBody || (prefixLength == 0 && (mime.toLowerCase(Locale.ROOT).contains("mpegurl") || conn.getURL().getPath().toLowerCase(Locale.ROOT).endsWith(".m3u8"))));
             if (playlistProxy && status >= 200 && status < 300 && isPlaylist) {
                 String text;
                 try (InputStream in = stream) { text = new String(readLimited(in, MAX_PLAYLIST_BYTES), StandardCharsets.UTF_8); }
@@ -458,7 +460,7 @@ final class NativeMediaGateway extends NanoHTTPD {
                 response = newFixedLengthResponse(code, "application/vnd.apple.mpegurl", text);
             } else {
                 long length = conn.getContentLengthLong();
-                response = length >= 0 ? newFixedLengthResponse(code, mime, stream, length) : newChunkedResponse(code, mime, stream);
+                response = length >= 0 ? newFixedLengthResponse(code, outMime, stream, length) : newChunkedResponse(code, outMime, stream);
             }
             for (String key : new String[]{"Content-Range", "Accept-Ranges"}) {
                 String value = conn.getHeaderField(key); if (value != null) response.addHeader(key, value);
@@ -683,7 +685,7 @@ final class NativeMediaGateway extends NanoHTTPD {
             } else {
                 conn = (HttpURLConnection) url.openConnection();
             }
-            conn.setInstanceFollowRedirects(false); conn.setConnectTimeout(8000); conn.setReadTimeout(20000); conn.setRequestMethod(method);
+            conn.setInstanceFollowRedirects(false); conn.setConnectTimeout(8000); conn.setReadTimeout(25000); conn.setRequestMethod(method);
             for (Map.Entry<String, String> e : headers.entrySet()) conn.setRequestProperty(e.getKey(), e.getValue());
             String cookies = CookieManager.getInstance().getCookie(target);
             if (cookies != null && !cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);

@@ -26,6 +26,10 @@ import {
   hdfilmizlebestGetStreams,
   dizikoreaGetStreams,
   cloverGetStreams,
+  dizilabGetStreams,
+  hdfilmcehennemi2GetStreams,
+  diziizle3GetStreams,
+  webteizleGetStreams,
 } from './ozelKaynakMotoru.js';
 const cheerio = cheerioNS?.default || cheerioNS;
 const NUVIO_TMDB_KEY = '500330721680edb6d5f7f12ba7cd9023';
@@ -42,6 +46,21 @@ export const DIZI_MOTORU_KAYNAKLARI = [
     id: 'sezonlukdizi',
     kod: 'Pulse Sezon',
     builtin: 'sezonlukdizi',
+  },
+  {
+    id: 'dizilab',
+    kod: 'Pulse Atlas',
+    builtin: 'dizilab',
+  },
+  {
+    id: 'hdfilmcehennemi2',
+    kod: 'Pulse Alfa',
+    builtin: 'hdfilmcehennemi2',
+  },
+  {
+    id: 'diziizle3',
+    kod: 'Pulse Dalga',
+    builtin: 'diziizle3',
   },
   {
     id: 'diziroll',
@@ -317,6 +336,11 @@ export const FILM_MOTORU_KAYNAKLARI = [
     url: 'https://izlelan.com/providers/shiki.js',
   },
   {
+    id: 'hdfilmcehennemi2',
+    kod: 'Pulse Alfa',
+    builtin: 'hdfilmcehennemi2',
+  },
+  {
     id: 'hdfilmizlebest',
     kod: 'Pulse Best',
     builtin: 'hdfilmizlebest',
@@ -384,7 +408,7 @@ export const FILM_MOTORU_KAYNAKLARI = [
   {
     id: 'webteizle',
     kod: 'Pulse Web',
-    url: 'https://raw.githubusercontent.com/falsisdev/anthology/main/providers/webteizle.js',
+    builtin: 'webteizle',
   },
   {
     id: 'belgeselx',
@@ -1038,6 +1062,18 @@ async function runSingleSource(kaynak, motorTipi, params, timeoutMs = 15000) {
     }
     if (kaynak.builtin === 'clover') {
       return await cloverGetStreams({ ...params, type: motorTipi === 'dizi' ? 'tv' : 'movie' });
+    }
+    if (kaynak.builtin === 'dizilab') {
+      return await dizilabGetStreams(params);
+    }
+    if (kaynak.builtin === 'hdfilmcehennemi2') {
+      return await hdfilmcehennemi2GetStreams({ ...params, type: motorTipi === 'dizi' ? 'tv' : 'movie' });
+    }
+    if (kaynak.builtin === 'diziizle3') {
+      return await diziizle3GetStreams(params);
+    }
+    if (kaynak.builtin === 'webteizle') {
+      return await webteizleGetStreams(params);
     }
     if (kaynak.builtin === 'dizigom') {
       return await dizigomGetStreams(params);

@@ -981,6 +981,18 @@ export function saveWatchProgress({
   const progressPercent = effectiveDuration > 0 ? Math.min(100, Math.round((currentTime / effectiveDuration) * 100)) : 0;
   const isCompleted = completed || progressPercent >= 90;
 
+  const nowTs = Date.now();
+  const recentMaxTs = history.reduce((m, it) => {
+    const t = Number(it?.lastWatchedAt) || 0;
+    return (t >= nowTs - 1000 && t <= nowTs + 5000) ? Math.max(m, t) : m;
+  }, 0);
+  const resolvedLastWatchedAt = rest.lastWatchedAt
+    ? Number(rest.lastWatchedAt)
+    : Math.max(nowTs, recentMaxTs + 1);
+  const explicitEpisodeFlag = isCompleted
+    ? false
+    : Boolean(rest.explicitEpisode || (existingIndex >= 0 && history[existingIndex].explicitEpisode));
+
   const record = {
     ...(existingIndex >= 0 ? history[existingIndex] : {}),
     ...rest,
@@ -1003,7 +1015,8 @@ export function saveWatchProgress({
     duration: Math.round(effectiveDuration),
     progressPercent,
     completed: isCompleted,
-    lastWatchedAt: rest.lastWatchedAt ? Number(rest.lastWatchedAt) : Date.now()
+    explicitEpisode: explicitEpisodeFlag,
+    lastWatchedAt: resolvedLastWatchedAt
   };
 
   if (existingIndex >= 0) {
@@ -1570,7 +1583,11 @@ export function getContinueWatchingList() {
          düşürüyordu (inceleme 2026-11-13 #13). Yalnız EN SON kayıt yarım
          kaldıysa ondan devam edilir; değilse sıradaki izlenmemiş bölüm
          hesaplanır. */
-      const inProgressRecord = (!firstRecord.completed && firstRecord.currentTime > 0 && firstRecord.progressPercent < 100)
+      const inProgressRecord = (
+        !firstRecord.completed &&
+        firstRecord.progressPercent < 100 &&
+        (firstRecord.currentTime > 0 || firstRecord.explicitEpisode === true)
+      )
         ? firstRecord
         : null;
       

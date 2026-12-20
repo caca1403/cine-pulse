@@ -6,10 +6,12 @@
 
 import '../../styles/lucky-wheel-3d.css';
 import { renderIcons } from '../../services/kabuk/icons.js';
-import { fetchDiscoverMedia, getImageUrl, TMDB_IMAGE_SIZES } from '../../services/icerik/tmdbApi.js';
+import { fetchDiscoverMedia, fetchTrending, getImageUrl, TMDB_IMAGE_SIZES } from '../../services/icerik/tmdbApi.js';
 import { openPlayerModal } from '../player/openPlayer.js';
 
 let activeCleanup = null;
+const POOL_CACHE = new Map(); // key -> { ts, items }
+const POOL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -105,25 +107,29 @@ export function openRandomPickerModal({ type = 'all' } = {}) {
         </div>
 
         <div class="lw3d-filters">
-          <div class="lw3d-filter-row">
-            <span class="lw3d-filter-label">İçerik</span>
-            <div class="lw3d-pills" id="random-type-pills">
-              <button class="lw3d-pill ${selectedType === 'all' ? 'is-active' : ''}" data-type="all">Film &amp; Dizi</button>
-              <button class="lw3d-pill ${selectedType === 'movie' ? 'is-active' : ''}" data-type="movie">Film</button>
-              <button class="lw3d-pill ${selectedType === 'tv' ? 'is-active' : ''}" data-type="tv">Dizi</button>
+          <div class="lw3d-filter-top-grid">
+            <div class="lw3d-filter-group">
+              <span class="lw3d-filter-label">İçerik</span>
+              <div class="lw3d-segmented" id="random-type-pills">
+                <button class="lw3d-pill ${selectedType === 'all' ? 'is-active' : ''}" data-type="all">Tümü</button>
+                <button class="lw3d-pill ${selectedType === 'movie' ? 'is-active' : ''}" data-type="movie">Film</button>
+                <button class="lw3d-pill ${selectedType === 'tv' ? 'is-active' : ''}" data-type="tv">Dizi</button>
+              </div>
             </div>
-            <span class="lw3d-filter-label" style="margin-left:10px">Puan</span>
-            <div class="lw3d-pills" id="random-rating-pills">
-              <button class="lw3d-pill" data-rating="0">Tümü</button>
-              <button class="lw3d-pill is-active" data-rating="7.0">7.0+</button>
-              <button class="lw3d-pill" data-rating="7.5">7.5+</button>
-              <button class="lw3d-pill" data-rating="8.0">8.0+</button>
+            <div class="lw3d-filter-group">
+              <span class="lw3d-filter-label">Puan</span>
+              <div class="lw3d-segmented" id="random-rating-pills">
+                <button class="lw3d-pill" data-rating="0">Tümü</button>
+                <button class="lw3d-pill is-active" data-rating="7.0">7.0+</button>
+                <button class="lw3d-pill" data-rating="7.5">7.5+</button>
+                <button class="lw3d-pill" data-rating="8.0">8.0+</button>
+              </div>
             </div>
           </div>
 
-          <div class="lw3d-filter-row">
+          <div class="lw3d-filter-group lw3d-filter-genres">
             <span class="lw3d-filter-label">Tür</span>
-            <div class="lw3d-pills" id="random-genre-pills">
+            <div class="lw3d-pills lw3d-pills-scroll" id="random-genre-pills">
               ${GENRE_OPTIONS.map((g, idx) => `<button class="lw3d-pill ${idx === 0 ? 'is-active' : ''}" data-genre-idx="${idx}">${escapeHtml(g.label)}</button>`).join('')}
             </div>
           </div>
@@ -156,47 +162,70 @@ export function openRandomPickerModal({ type = 'all' } = {}) {
 
   function renderReelCards(items) {
     reelTrack.innerHTML = items.map((it, i) => {
-      const poster = getImageUrl(it.poster_path || it.backdrop_path, TMDB_IMAGE_SIZES.POSTER_MEDIUM);
+      const poster = getImageUrl(it.poster_path || it.backdrop_path, TMDB_IMAGE_SIZES.POSTER_SMALL);
       const t = it.title || it.name || '';
       return `
         <div class="lw3d-reel-card" data-reel-idx="${i}">
-          <img src="${escapeHtml(poster)}" alt="${escapeHtml(t)}" loading="eager" />
+          <img src="${escapeHtml(poster)}" alt="${escapeHtml(t)}" loading="eager" decoding="async" fetchpriority="high" />
           <div class="lw3d-reel-card-cap">${escapeHtml(t)}</div>
         </div>
       `;
     }).join('');
   }
 
-  async function fetchPool(targetType) {
+  async function fetchPool(targetType, { fast = false } = {}) {
     const genreObj = GENRE_OPTIONS[selectedGenreIndex] || GENRE_OPTIONS[0];
     const genreId = targetType === 'tv' ? genreObj.tv : genreObj.movie;
-    const page1 = Math.floor(Math.random() * 4) + 1;
-    const page2 = page1 + 1;
-    const [r1, r2] = await Promise.all([
-      fetchDiscoverMedia({ type: targetType, page: page1, genreId: genreId || null, minRating: selectedMinRating }).catch(() => []),
-      fetchDiscoverMedia({ type: targetType, page: page2, genreId: genreId || null, minRating: selectedMinRating }).catch(() => []),
-    ]);
-    let items = normalizeResults([...normalizeResults(r1), ...normalizeResults(r2)]);
+    const cacheKey = `${targetType}|${genreId || 'all'}|${selectedMinRating}`;
+    const cached = POOL_CACHE.get(cacheKey);
+    if (cached && (Date.now() - cached.ts) < POOL_CACHE_TTL_MS && cached.items.length >= 8) {
+      return cached.items;
+    }
+
+    let items = [];
+    if (fast && !genreId) {
+      const tr = await fetchTrending(targetType, 'week').catch(() => []);
+      items = normalizeResults(tr).filter((it) => !selectedMinRating || Number(it.vote_average || 0) >= selectedMinRating);
+    }
+    if (items.length < 10) {
+      const page1 = fast ? 1 : (Math.floor(Math.random() * 3) + 1);
+      const reqs = [
+        fetchDiscoverMedia({ type: targetType, page: page1, genreId: genreId || null, minRating: selectedMinRating }).catch(() => []),
+      ];
+      if (!fast) {
+        reqs.push(fetchDiscoverMedia({ type: targetType, page: page1 + 1, genreId: genreId || null, minRating: selectedMinRating }).catch(() => []));
+      }
+      const resArr = await Promise.all(reqs);
+      for (const r of resArr) items.push(...normalizeResults(r));
+    }
     if (!items.length && selectedMinRating > 0) {
       const fallback = await fetchDiscoverMedia({ type: targetType, page: 1, genreId: genreId || null, minRating: 0 }).catch(() => []);
       items = normalizeResults(fallback);
     }
     const seen = new Set();
-    return items.filter((it) => {
+    const deduped = items.filter((it) => {
       if (seen.has(it.id)) return false;
       seen.add(it.id);
       return true;
     });
+    if (deduped.length) {
+      POOL_CACHE.set(cacheKey, { ts: Date.now(), items: deduped });
+    }
+    return deduped;
   }
 
-  // Açılışta hemen gerçek afişlerle şeridi doldur
+  // Açılışta anında gerçek afişlerle şeridi doldur (önce önbellek/trend 1 istek)
   (async () => {
     try {
       const initType = selectedType === 'all' ? 'movie' : selectedType;
-      const preview = await fetchPool(initType);
+      const preview = await fetchPool(initType, { fast: true });
       if (!destroyed && preview.length && !spinning) {
         renderReelCards(shuffle(preview).slice(0, 14));
         reelTrack.style.transform = 'translate3d(0px, 0, 0)';
+      }
+      // Arka planda diğer türü de ısıt ki Çevir 0ms başlasın
+      if (!destroyed && selectedType === 'all') {
+        fetchPool('tv', { fast: true }).catch(() => {});
       }
     } catch (_) {}
   })();

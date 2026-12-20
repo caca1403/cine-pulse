@@ -1449,7 +1449,8 @@ export async function searchMulti(query, page = 1) {
 
   const allResults = Array.from(itemsMap.values());
 
-  // Smart relevance & popularity sorting
+  // Smart relevance & popularity sorting (real high-vote releases ALWAYS beat unreleased <20-vote duplicates)
+  const todayIso = new Date().toISOString().slice(0, 10);
   allResults.sort((a, b) => {
     const titleA = (a.title || a.name || a.original_title || a.original_name || '').toLocaleLowerCase('tr-TR');
     const titleB = (b.title || b.name || b.original_title || b.original_name || '').toLocaleLowerCase('tr-TR');
@@ -1457,8 +1458,15 @@ export async function searchMulti(query, page = 1) {
     const exactA = (titleA === trQuery || titleA === enQuery) ? 100 : ((titleA.startsWith(trQuery) || titleA.startsWith(enQuery)) ? 50 : 0);
     const exactB = (titleB === trQuery || titleB === enQuery) ? 100 : ((titleB.startsWith(trQuery) || titleB.startsWith(enQuery)) ? 50 : 0);
 
-    const scoreA = exactA + Math.min(100, (a.vote_count || 0) / 50) + (a.popularity || 0) * 0.5;
-    const scoreB = exactB + Math.min(100, (b.vote_count || 0) / 50) + (b.popularity || 0) * 0.5;
+    const votesA = Number(a.vote_count || 0);
+    const votesB = Number(b.vote_count || 0);
+    const dateA = String(a.release_date || a.first_air_date || '');
+    const dateB = String(b.release_date || b.first_air_date || '');
+    const futurePenaltyA = (dateA && dateA > todayIso && votesA < 20) ? -75 : 0;
+    const futurePenaltyB = (dateB && dateB > todayIso && votesB < 20) ? -75 : 0;
+
+    const scoreA = exactA + Math.min(180, Math.log10(1 + votesA) * 40) + (a.popularity || 0) * 0.4 + futurePenaltyA;
+    const scoreB = exactB + Math.min(180, Math.log10(1 + votesB) * 40) + (b.popularity || 0) * 0.4 + futurePenaltyB;
 
     return scoreB - scoreA;
   });

@@ -1,37 +1,37 @@
-## CinePulse v2.5.5 (versionCode 255)
+## CinePulse v2.5.6 (versionCode 256)
 
-### Kaynak Motoru ve Yerleşik Sağlayıcılar
-- **Otomatik Alan Adı Keşfi ve Kalıcı Güncelleme (`src/services/kaynak/hdfcDomain.js`, `electron/main.cjs`, `electron/preload.cjs`, `src/providers/genelCozucu.js`):**
-  - HDFilmCehennemi birincil adresi `https://www.hdfilmcehennemi.ws` olarak güncellendi.
-  - Uzantı değişimi, 301/302 yönlendirmesi veya BTK/ISP engeli durumunda topluluk kaynak listeleri ve öncelikli 31 uzantılık TLD matrisi üzerinden 6'lı paralel tarama yapan otomatik keşif motoru eklendi.
-  - Gerçek HDFilmCehennemi HTML/CMS imzası doğrulanarak WordPress klonları (`.land` vb.) reddedilir; doğrulanan canlı origin masaüstünde `userData/hdfc-live-domain.json`, istemcide `localStorage` (`cp_hdfc_live_origin_v1`) altında kalıcı olarak saklanır.
-  - Eski/bayat alan adlarına sahip URL'ler istek öncesinde otomatik olarak aktif canlı origin'e yeniden yazılır (`rewriteHdfcUrl`).
-- **Önbellekten İzole HDFilmCehennemi Hattı ve TMDB Kimlik Tamamlama (`src/services/kaynak/evrenselDublaj.js`, `src/services/kaynak/providerAggregator.js`, `src/services/icerik/tmdbApi.js`):**
-  - HDFilmCehennemi taraması paylaşımlı önbellek okumalarından tamamen ayrıldı; bayat sayfa URL'si beklemeden 0. ms'de canlı oturum üzerinde aramaya başlar.
-  - Ana Sayfa, Devam Et, Kütüphane veya kart üstü oynatma butonlarından eksik `imdbId` ya da yalnız Türkçe başlıkla açılan içerikler için `tmdbKimlikGetir` eklendi; eksik `imdbId`, `originalTitle` ve `year` değerleri tarama başlamadan otomatik tamamlanarak tüm giriş noktalarında aynı dublaj eşleşmesi sağlandı.
-- **6 Yerleşik Sağlayıcı Motoru (`src/services/kaynak/ozelKaynakMotoru.js`, `src/services/kaynak/canliEklentiMotoru.js`):**
-  - `Pulse Ekran` (`ddizimom.biz`), `Pulse Süper` (`superfilmizle2.icu`, film + dizi), `Pulse Çift` (`dizibal.org`), `Pulse Best` (`hdfilmizle.best`), `Pulse Kore` (`dizikorea3.com`) ve `Pulse Mavi` (`japierdolevid.com`, WebCrypto AES-CBC) 3. parti eklenti bağımlılığı olmadan yerleşik hale getirildi.
-  - Ortak `resolvePilavyerFromPage`, `probeMasterAudioAndQuality` ve `getIzlelanDomain` (`cdn.izlelan.com/domains.json`) yardımcıları eklendi; eski ve kırık 3. parti çekirdek dosyaları temizlendi.
-- **Kısa Dizi Dikey Oynatıcı ve Hatlar (`src/components/player/VerticalDramaPlayer.js`, `src/services/kaynak/providerAggregator.js`):**
-  - Dora (`dramalarScraper.js`), Rhea (`dramaDizilerimScraper.js`), Nova (`dramaplusScraper.js`), Vega (`dramaIzleseneScraper.js`) ve Starfire (`shortizleScraper.js`) kısa dizi hatları masaüstü ve Android ortak paketinde korundu.
+### Birlikte İzle ve Ortak Kaynak Senkronizasyonu
+- **Oynatıcı Öncesi Ortak Kaynak Seçimi ve Onayı (`src/services/altyapi/anonymousDecisionRoom.js`, `src/components/modals/DecisionRoomModal.js`, `src/styles/decision-room-cinema.css`):**
+  - `stage-card` / `stage-cancel` WebRTC protokolü eklendi; moderatör "Birlikte Aç" seçtiğinde her iki cihaz da oynatıcı açılmadan odada kalarak yerel kaynak taramasını başlatır.
+  - Oda içinde bağımsız stillendirilmiş 3 sütunlu kaynak kart gridi (`.cp-rh-ep-grid` / `.cp-rh-ep-card`) eklendi; ortak kaynaklar üstte listelenir ve onaylanan kaynak `initialSync.source` ile her iki cihazda doğrudan `0:00` konumundan başlatılır.
+  - `room-sources` paketi uzun imzalı URL sorguları çıkarılarak sadeleştirildi ve karşı liste alındığında otomatik `echo` yanıtı eklendi.
+  - Koltuk etiketlerinde `p.nickname` ve `p.role === 'moderator'` alanları bağlanarak moderatör/misafir ayrımı düzeltildi.
+- **Oynatıcı Senkronu ve Android Yerel HUD (`src/components/player/playerRoomSync.js`, `src/components/player/PlayerModal.js`, `android/app/src/main/java/com/cinepulse/studio/NativePlayerView.java`, `MainActivity.java`, `src/services/platform/nativePlayer.js`):**
+  - Açık `play` / `pause` / `seek` ve kaynak değiştirme komutları hem `hls.js` hem yerel ExoPlayer üzerinde eşitlendi.
+  - Onaylı kaynakla başlatılan oturumlarda oynatıcı içi `#cp-room-handshake` penceresinin gereksiz otomatik açılması kapatıldı (bulut menüsünden elle erişilebilir).
+  - Android yerel ExoPlayer üzerinde `Birlikte İzle · N kişi` göstergesi ve anlık tepki çubuğu/animasyonu eklendi.
+  - `sourceMatchesRoomDescriptor` ve `applyRequiredRoomSource` eşleştirmesi sorgusuz `streamUrl` ve birebir ad/sağlayıcı kontrolüyle sıkılaştırıldı; sentetik `_fromRoom` kaynakları korundu.
 
-### Medya Sunucusu, HLS ve Altyazı Düzeltmeleri
-- **HLS Master Sıralaması ve Segment Zaman Aşımı (`server/mediaServer.js`):**
-  - `blueflix.top` master playlist yanıtları 720p akışı öne alacak ve baştaki `#EXT-X-DISCONTINUITY` etiketini temizleyecek şekilde düzenlendi; 1080p PTS zaman damgası kaymasından kaynaklanan ilk kare donması giderildi.
-  - Sayısal `.txt` uzantılı segmentler `isDirectSegmentUrl` kapsamına alınarak 8 sn yerine 25 sn segment zaman aşımı uygulanması sağlandı.
-- **OpenSubtitles Zamanlama ve Öncelik (`src/services/icerik/altyaziServisi.js`, `src/components/player/PlayerModal.js`):**
-  - `nativeAltyazilariHazirla` zaman aşımı sayacı aday listesi tamamlandıktan sonra başlayacak şekilde düzeltildi; Türkçe eşleşme bulunduğunda v3 adayları ek bekleme olmadan hemen döndürülüyor.
-  - Oynatıcı dış altyazı yarış süresi 6000 ms'den 9500 ms'ye çıkarıldı.
+### Detay Sayfası Kaynak Çekmecesi ve Çevrimdışı İndirme
+- **Film ve Dizi Kaynak Çekmecesi (`src/views/DetailView.js`, `src/components/player/SeasonSelector.js`, `src/styles/DetailView.css`):**
+  - Film detay sayfasındaki `.dt-aksiyonlar` satırına **Kaynaklar** ve **İndir** butonları eklendi; seçilen kaynak `openMovie(preferredSource)` ile önceliklendirilerek açılır.
+  - Dizi bölümlerindeki `.btn-ep-sources` tetiklemesi `DetailView.js` üzerinde capture-phase event delegation ile tek noktaya taşındı; açılan çekmece ekran dışındaysa görünür alana kaydırılır.
+- **Oynatılabilirlik Doğrulaması ve Başlık İletimi (`src/services/kabuk/offlineManager.js`, `src/views/DetailView.js`):**
+  - `DetailView.js` indirme çağrısındaki `detail` → `media` `ReferenceError` hatası düzeltildi; film ve dizi indirmeleri doğrudan 3 sütunlu kaynak çekmecesine bağlandı.
+  - `startOfflineDownload`, `Referer` / `Origin` / `User-Agent` ve özel başlıkları proxy URL'sine aktaracak şekilde güncellendi.
+  - `text/html`, `application/json`, `text/plain` yanıtları, `< 64 KB` (HLS'de `< 32 KB`) boş/bozuk dosyalar ve HTML/hata başlıkları kaydetmeden önce reddedilir.
 
-### Android Yerel Katman (`android/app/src/main/java/com/cinepulse/studio/`)
-- **DoH + SNI Geçidi ve Sayfa Çözücü (`NativeMediaGateway.java`, `NativePageResolver.java`):**
-  - `dns.google` ve `cloudflare-dns.com` destekli yerleşik DoH + SNI çözümlemesi ve `dohInterceptIfPoisoned` katmanı eklendi.
-  - `hdfcRecoverJs` yalnızca 404/boş sayfa koşuluna bağlı olmaktan çıkarılarak ana sayfa dahil her durumda çalışacak şekilde güncellendi; `evrenselTarayiciVarMi` Android WebView kapısı düzeltildi.
-- **Oynatıcı Arayüzü ve Ses Etiketi (`NativePlayerView.java`):**
-  - Etiketsiz tek kanallı akışlarda hatalı "Türkçe (Dublaj) · Mono" etiketi "Orijinal dil" olarak düzeltildi.
-  - Açılış ekranında metin kırpılmasına yol açan `WRAP_CONTENT` yerleşimi `MATCH_PARENT` yapılarak marka ve alt başlık metinlerinin tam görünmesi sağlandı.
+### Masaüstü Oynatıcı (HLS.js) ve Kaynak Eşleştirme
+- **Electron AES-128 / Worker Düzeltmesi (`src/components/player/PlayerModal.js`):**
+  - `new Hls(...)` ve ayrı dublaj ses `audioHls` örneklerinde masaüstünde `enableWorker: !isDesktopApp()` ve `progressive: false` uygulanarak proxy üzerinden gelen AES-128 şifreli `.txt`/`.ts` akışlarındaki (örn. `pilavyerplay.top` / `Pulse Çift`) worker ve kısmi şifre çözme takılmaları giderildi.
+- **Android `Pulse Prime` ve Logo Dolma (`android/app/src/main/java/com/cinepulse/studio/NativePageResolver.java`, `src/services/kaynak/hdfcDomain.js`, `electron/main.cjs`, `src/providers/genelCozucu.js`, `src/styles/player-cinema.css`):**
+  - Paralel `dedicatedHdfcSlot` WebView yuvası ve çoklu akış (`X-Cp-Max-Matches: 2`) desteği eklendi; varsayılan origin `https://www.hdfilmcehennemi.is` olarak güncellendi.
+  - Android ExoPlayer yükleme ekranında saf CSS `@keyframes cpVsplashFill` logo dolma animasyonu eklendi ve WebView oynatıcı kontrollerinin anlık görünmesi engellendi.
+- **TMDB Film/Dizi Sıralaması ve Arayüz (`src/services/icerik/tmdbApi.js`, `src/components/modals/RandomPickerModal.js`, `src/components/ui/customSelect.js`, `src/services/platform/keyboardNav.js`, `src/components/ui/MediaCard.js`, `src/components/ui/Navbar.js`):**
+  - `searchMulti` sıralamasında `log10(vote_count)` ağırlığı ve yayınlanmamış düşük oylu yinelenen kayıt cezası eklenerek film/dizi çakışmaları giderildi.
+  - Masaüstü tam klavye navigasyonu, özel cam `<select>` açılır menüleri, "Ne İzlesem?" segment düzeni ve dokunmatik cihazlar için görünür kart genişletme düğmesi eklendi.
 
 ### Derleme ve Paket Bilgileri
-- `version`: `2.5.5`, `versionCode`: `255`
+- `version`: `2.5.6`, `versionCode`: `256`
 - Android APK mevcut kalıcı imza anahtarıyla imzalanır; önceki resmî sürümlerin üzerine doğrudan güncellenir.
 - Dağıtım paketleri: Android APK, Windows NSIS EXE, Linux DEB, Linux Flatpak.

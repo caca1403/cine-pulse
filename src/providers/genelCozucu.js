@@ -201,6 +201,9 @@ function sniffWithAndroid(win, url, opts) {
       if (opts.year) {
         hdrPayload['X-Cp-Year'] = String(opts.year);
       }
+      if (opts.maxMatches && Number(opts.maxMatches) > 1) {
+        hdrPayload['X-Cp-Max-Matches'] = String(Math.max(1, Math.min(4, Number(opts.maxMatches) || 1)));
+      }
       const headersJson = Object.keys(hdrPayload).length ? JSON.stringify(hdrPayload) : '';
       bridge.sniffStream(
         id,
@@ -434,7 +437,14 @@ export async function evrenselHdfcCoz(opts = {}) {
     const eNum = Math.max(1, Number(opts.episode) || 1);
     const searchQueries = [...new Set([opts.imdbId, opts.originalTitle, opts.title].map((v) => String(v || '').trim()).filter(Boolean))].slice(0, 3);
     const runAndroidWithOrigin = async (origin, budgetMs) => {
-      const cachedTarget = rewriteHdfcUrl(String(opts.pageUrl || opts.cachedUrl || '').trim(), origin);
+      let rawCached = String(opts.pageUrl || opts.cachedUrl || '').trim();
+      if (!rawCached && isTv && opts.cachedRootUrl) {
+        const rootClean = String(opts.cachedRootUrl).trim().replace(/\/+$/, '');
+        if (/^https?:\/\//i.test(rootClean)) {
+          rawCached = `${rootClean}/sezon-${sNum}/bolum-${eNum}/`;
+        }
+      }
+      const cachedTarget = rewriteHdfcUrl(rawCached, origin);
       const targetUrl = cachedTarget || `${origin}/`;
       const res = await genelAkisCoz(targetUrl, {
         platform: 'android',
@@ -443,6 +453,7 @@ export async function evrenselHdfcCoz(opts = {}) {
         season: isTv ? sNum : 0,
         episode: isTv ? eNum : 0,
         dublajModu: true,
+        maxMatches: Math.max(1, Math.min(4, Number(opts.maxMatches) || 2)),
         searchQueries,
         year: Number(opts.year) || 0,
         signal: sig,

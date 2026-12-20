@@ -553,10 +553,16 @@ async function loadSeasonEpisodes(tvId, seriesTitle, seriesOverview, seasonNum, 
               <i data-lucide="check" style="width: 14px; height: 14px;"></i>
             </button>
           </div>
-            <span class="btn-play-episode-trigger" style="color: var(--primary); font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;">
-              <span>Oynat</span>
-              <i data-lucide="play" style="width: 11px; height: 11px; fill: currentColor;"></i>
-            </span>
+            <div style="display: inline-flex; align-items: center; gap: 0.65rem;">
+              <button type="button" class="btn-ep-sources" data-season="${seasonNum}" data-episode="${epNum}" style="background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; border-radius: 999px; padding: 0.22rem 0.62rem; font-size: 0.74rem; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 0.28rem;">
+                <span>Kaynaklar</span>
+                <i data-lucide="chevron-down" style="width: 12px; height: 12px;"></i>
+              </button>
+              <span class="btn-play-episode-trigger" style="color: var(--primary); font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;">
+                <span>Oynat</span>
+                <i data-lucide="play" style="width: 11px; height: 11px; fill: currentColor;"></i>
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -683,14 +689,10 @@ async function loadSeasonEpisodes(tvId, seriesTitle, seriesOverview, seasonNum, 
     });
   });
 
-  // Indirme butonları (madde 3b, kullanıcı 2026-10-28): kart tıklaması KAYNAKLAR
-  // sekmesine geçtiği için stopPropagation ŞART. Durumlar butonda görünür:
-  // kuyrukta → sürüyor (%servis yüzdesiyle) → bitti. Yeni servis yok; tek giriş
-  // startOfflineDownload. Sezon toplu indirme: offlineManager bunu desteklemiyor,
-  // o yüzden buton yok. Ağ türü kontrolü: serviste yok, eklemedik.
+  // Indirme butonları: bölüm altında 3 sütunlu "İndirme Kaynağı Seç" çekmecesini açar.
   gridContainer.querySelectorAll('.btn-ep-download').forEach(btn => {
     indirmeButonunuCiz(btn);
-    btn.addEventListener('click', async (e) => {
+    btn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       const epSeason = parseInt(btn.getAttribute('data-season'), 10);
@@ -705,37 +707,23 @@ async function loadSeasonEpisodes(tvId, seriesTitle, seriesOverview, seasonNum, 
         showToast(`S${epSeason} B${epNumber} zaten cihazda indirili.`, 'info');
         return;
       }
-      indirmeDurumu.set(anahtar, { durum: 'kuyrukta', yuzde: 0 });
-      indirmeButonunuCiz(btn);
-      showToast('İndirme kuyruğa alındı — kaynak aranıyor…', 'info');
-      try {
-        const akis = await indirilebilirAkisBul({ tvId, seriesTitle, originalTitle, sezon: epSeason, bolum: epNumber, isAnime });
-        if (!akis) throw new Error('bu bölüm için indirilebilir yayın bulunamadı.');
-        indirmeDurumu.set(anahtar, { durum: 'indiriliyor', yuzde: 0 });
-        if (btn.isConnected) indirmeButonunuCiz(btn);
-        await startOfflineDownload({
-          tmdbId: tvId,
-          type: isAnime ? 'anime' : 'tv',
-          title: `${seriesTitle} - S${epSeason}E${epNumber}`,
-          seriesTitle,
-          poster: posterPath ? getImageUrl(posterPath, TMDB_IMAGE_SIZES.POSTER_SMALL) : '',
-          backdrop: backdropPath ? getImageUrl(backdropPath, TMDB_IMAGE_SIZES.BACKDROP_LARGE) : '',
-          season: epSeason,
-          episode: epNumber,
-          streamUrl: akis.streamUrl || akis.url
-        }, (ilerleme) => {
-          const kayit = indirmeDurumu.get(anahtar);
-          if (kayit) kayit.yuzde = Math.floor(Number(ilerleme?.percent) || 0);
-          if (btn.isConnected) indirmeButonunuCiz(btn);
-        }, null);
-        indirmeDurumu.set(anahtar, { durum: 'bitti', yuzde: 100 });
-        if (btn.isConnected) indirmeButonunuCiz(btn);
-        showToast(`S${epSeason} B${epNumber} indirildi — İndirilenler'den internetsiz izleyebilirsin.`, 'success');
-      } catch (err) {
-        indirmeDurumu.delete(anahtar);
-        if (btn.isConnected) indirmeButonunuCiz(btn);
-        showToast(err?.message ? `İndirme başarısız: ${err.message}` : 'İndirme başarısız.', 'error');
-      }
+      const card = btn.closest('.episode-card');
+      if (!card) return;
+      card.closest('.detail-view')?.dispatchEvent(new CustomEvent('cp:bolum-kaynak-ac', {
+        bubbles: true,
+        detail: {
+          sezon: epSeason,
+          bolum: epNumber,
+          card,
+          mode: 'download',
+          downloadBtn: btn,
+          onDownloadState: (durum, yuzde = 0) => {
+            if (!durum) indirmeDurumu.delete(anahtar);
+            else indirmeDurumu.set(anahtar, { durum, yuzde });
+            if (btn.isConnected) indirmeButonunuCiz(btn);
+          }
+        }
+      }));
     });
     // Zaten indirilmiş bölümler ✓ ile başlasın (IndexedDB — asenkron, bloklamaz).
     isMediaDownloaded(tvId, parseInt(btn.getAttribute('data-season'), 10), parseInt(btn.getAttribute('data-episode'), 10))
@@ -749,11 +737,14 @@ async function loadSeasonEpisodes(tvId, seriesTitle, seriesOverview, seasonNum, 
       .catch(() => { /* durum çizimi opsiyoneldir */ });
   });
 
+  // Bölüm altı kaynak gridi artık DetailView'de capture-phase event delegation ile tek noktadan dinleniyor
+  // (böylece çift tetiklenme veya render sonrası kopma yaşanmaz).
+
   // Attach Episode Card Click — bölüm seçimi (oynatıcı açmaz)
   gridContainer.querySelectorAll('.episode-card').forEach(card => {
     card.addEventListener('click', (e) => {
       // Don't trigger if clicked on the action buttons
-      if (e && e.target && (e.target.closest('.btn-mark-ep-watched') || e.target.closest('.btn-mark-ep-halfway') || e.target.closest('.btn-toggle-overview') || e.target.closest('.btn-ep-download'))) {
+      if (e && e.target && (e.target.closest('.btn-mark-ep-watched') || e.target.closest('.btn-mark-ep-halfway') || e.target.closest('.btn-toggle-overview') || e.target.closest('.btn-ep-download') || e.target.closest('.btn-ep-sources') || e.target.closest('.ep-sources-drawer'))) {
         return;
       }
       e?.preventDefault();
@@ -767,13 +758,20 @@ async function loadSeasonEpisodes(tvId, seriesTitle, seriesOverview, seasonNum, 
       card.classList.add('is-secili');
       card.setAttribute('aria-current', 'true');
 
-      // Bölüm kartı oynatıcıyı DOĞRUDAN açar (kullanıcı 2026-11-14): olay
-      // detay sayfasına ulaşır, detay oynatıcıyı o bölümle başlatır; kaynak
-      // taraması ve dil seçimi oynatıcının içinde otomatik koşar.
-      card.closest('.detail-view')?.dispatchEvent(new CustomEvent('cp:kaynak-bolum', {
-        bubbles: true,
-        detail: { sezon: season, bolum: episode }
-      }));
+      // Oynat butonu veya play ikonu tıklandıysa doğrudan oynat; kart gövdesine tıklandıysa
+      // tam bölümün altında 3 sütunlu kaynak listesini aç (Vizyona tarzı).
+      const directPlay = Boolean(e && e.target && (e.target.closest('.btn-play-episode-trigger') || e.target.closest('.episode-play-overlay')));
+      if (directPlay) {
+        card.closest('.detail-view')?.dispatchEvent(new CustomEvent('cp:kaynak-bolum', {
+          bubbles: true,
+          detail: { sezon: season, bolum: episode }
+        }));
+      } else {
+        card.closest('.detail-view')?.dispatchEvent(new CustomEvent('cp:bolum-kaynak-ac', {
+          bubbles: true,
+          detail: { sezon: season, bolum: episode, card }
+        }));
+      }
     });
   });
 }

@@ -1,0 +1,126 @@
+
+/* ---- Bölüm Altı Genişleyen 3 Sütunlu Kaynak Gridi (Vizyona tarzı) ---- */
+.ep-sources-drawer {
+  grid-column: 1 / -1;
+  background: rgba(13, 15, 22, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-top: -4px;
+  margin-bottom: 6px;
+  animation: epDrawerIn 0.18s ease-out;
+}
+@keyframes epDrawerIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.ep-src-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ep-src-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.ep-src-badge {
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+}
+.ep-src-badge.is-scanning {
+  background: rgba(210, 255, 102, 0.12);
+  border-color: rgba(210, 255, 102, 0.3);
+  color: #d2ff66;
+}
+.ep-src-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (min-width: 900px) {
+  .ep-src-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+}
+.ep-src-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.ep-src-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(210, 255, 102, 0.45);
+  background: rgba(210, 255, 102, 0.09);
+}
+.ep-src-card.is-hd {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.35);
+}
+.ep-src-card.is-dub {
+  background: rgba(182, 245, 76, 0.14);
+  border-color: rgba(210, 255, 102, 0.42);
+}
+.ep-src-qual {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #cbd5e1;
+  line-height: 1.1;
+}
+.ep-src-card.is-hd .ep-src-qual {
+  color: #c7d2fe;
+}
+.ep-src-card.is-dub .ep-src-qual {
+  color: #d2ff66;
+}
+.ep-src-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ep-src-lang {
+  font-size: 0.72rem;
+  color: #94a3b8;
+}
+.ep-src-card.is-dub .ep-src-lang {
+  color: #d2ff66;
+}
+.btn-ep-sources.is-open {
+  background: rgba(210, 255, 102, 0.18) !important;
+  border-color: rgba(210, 255, 102, 0.5) !important;
+  color: #d2ff66 !important;
+}
+.btn-ep-sources.is-open svg {
+  transform: rotate(180deg);
+}
+.dt-aksiyonlar + .ep-sources-drawer {
+  margin-top: 12px;
+  margin-bottom: 12px;
+  max-width: 760px;
+}
+.ep-sources-drawer.is-download-mode {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.ep-sources-drawer.is-download-mode .ep-src-card:hover:not(:disabled) {
+  border-color: rgba(16, 185, 129, 0.65);
+  background: rgba(16, 185, 129, 0.14);
+}

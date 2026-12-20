@@ -87,6 +87,9 @@ export const SOURCE_FAMILIES = [
   { alias: 'Pulse Dexter', provider: '', prefixes: ['motor_dizi_dexterpw_', 'motor_film_dexterpw_'], sources: ['Pulse Dexter'] },
   { alias: 'Pulse Pod', provider: '', prefixes: ['motor_dizi_dizipod_'], sources: ['Pulse Pod'] },
   { alias: 'Pulse Bak', provider: '', prefixes: ['motor_dizi_dizibak_'], sources: ['Pulse Bak'] },
+  { alias: 'Pulse Atlas', provider: '', prefixes: ['motor_dizi_dizilab_'], sources: ['Pulse Atlas'] },
+  { alias: 'Pulse Alfa', provider: '', prefixes: ['motor_film_hdfilmcehennemi2_', 'motor_dizi_hdfilmcehennemi2_'], sources: ['Pulse Alfa'] },
+  { alias: 'Pulse Dalga', provider: '', prefixes: ['motor_dizi_diziizle3_'], sources: ['Pulse Dalga'] },
   { alias: 'Pulse Akış', provider: '', prefixes: ['motor_dizi_dizigom_', 'motor_'], sources: ['Pulse Akış', 'Dizi Motoru · E'] },
   // Evrensel domain-bağımsız Türkçe Dublaj sniffer katmanı (gerçek site adı sızmaz)
   { alias: 'Pulse Prime', provider: '', prefixes: ['sp_evrensel_'], sources: ['Pulse Prime', 'Evrensel'] },

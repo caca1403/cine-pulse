@@ -13,7 +13,7 @@
    ========================================================================== */
 
 const LS_KEY = 'cp_hdfc_live_origin_v1';
-const DEFAULT_HDFC_ORIGIN = 'https://www.hdfilmcehennemi.ws';
+const DEFAULT_HDFC_ORIGIN = 'https://www.hdfilmcehennemi.is';
 const VERIFY_TTL_MS = 6 * 60 * 60 * 1000; // 6 saat
 const FAIL_COOLDOWN_MS = 60 * 1000; // 1 dk
 
@@ -28,7 +28,7 @@ const COMMUNITY_FEEDS = [
 ];
 
 const TLD_PRIORITY = [
-  'ws', 'nl', 'lol', 'pw', 'cx', 'life', 'to', 'cc', 'co', 'tv',
+  'is', 'ws', 'nl', 'lol', 'pw', 'cx', 'life', 'to', 'cc', 'co', 'tv',
   'net', 'org', 'com', 'dev', 'pro', 'vip', 'fun', 'one', 'top',
   'live', 'club', 'site', 'online', 'xyz', 'io', 'me', 'sh', 'gg',
   'la', 'biz', 'info',
@@ -42,6 +42,10 @@ let discoverInFlight = null;
 const EXCLUDED_CLONE_HOSTS = new Set([
   'hdfilmcehennemi.land',
   'www.hdfilmcehennemi.land',
+  'hdfilmcehennemi.vip',
+  'www.hdfilmcehennemi.vip',
+  'hdfilmcehennemi.net',
+  'www.hdfilmcehennemi.net',
 ]);
 
 function normalizeOrigin(raw) {
@@ -151,11 +155,11 @@ function isRealHdfcHtml(html) {
   if (/just a moment|bir dakika|attention required|erişime engellenmiştir|5651 sayılı|btk\.gov\.tr/i.test(txt)) {
     return false;
   }
-  // WordPress klonlarini (.land vb.) kesin olarak reddet — gercek HDFC ozel CMS kullanir
-  if (/wp-content\/|wp-includes\/|wp-json/i.test(txt)) return false;
+  // WordPress (.land) ve Laravel (.vip / hdfvip_session) klonlarini kesin olarak reddet — gercek HDFC ozel CMS kullanir
+  if (/wp-content\/|wp-includes\/|wp-json|hdfvip_session|name=["']csrf-token["']/i.test(txt)) return false;
   const titleMatch = txt.match(/<title[^>]*>([^<]+)<\/title>/i);
   const title = titleMatch ? titleMatch[1] : '';
-  return /hdfilmcehennemi/i.test(title) && (/images\/(?:list|thumb)\/poster\//i.test(txt) || /class=["'][^"']*poster/i.test(txt));
+  return /hdfilmcehennemi/i.test(title) && (/images\/(?:list|thumb)\/poster\//i.test(txt) || /\/dizi\/[^"']+-izle/i.test(txt));
 }
 
 async function probeSingleOrigin(origin, fetchFn, timeoutMs = 4500) {
@@ -180,6 +184,14 @@ async function probeSingleOrigin(origin, fetchFn, timeoutMs = 4500) {
       const html = await res.text().catch(() => '');
       if (isRealHdfcHtml(html)) {
         return { origin: finalNorm, status: res.status, verified: true };
+      }
+    } else if (res.status === 403 || res.status === 503) {
+      // Cloudflare challenge (cf-mitigated / Just a moment) domainin BTK engelli degil, CANLI oldugunu kanitlar;
+      // WebView/Chromium oturumu bu challenge'i gecer — sahte klonlara (.vip/.land) dusme!
+      const cfMit = String(res.headers?.get?.('cf-mitigated') || '');
+      const html = await res.text().catch(() => '');
+      if (/challenge/i.test(cfMit) || /just a moment|cf-browser-verification|challenge-platform/i.test(html)) {
+        return { origin: finalNorm, status: res.status, verified: true, cfProtected: true };
       }
     }
     return null;

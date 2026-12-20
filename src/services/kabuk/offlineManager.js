@@ -261,11 +261,25 @@ export function resolvePlaylistUrl(uri, baseUrl) {
   }
 }
 
-function getOfflineFetchUrl(streamUrl) {
+function getOfflineFetchUrl(streamUrl, customHeaders = null) {
   if (streamUrl.startsWith('/api/')) return apiUrl(streamUrl);
   if (!/^https?:\/\//i.test(streamUrl)) return streamUrl;
   if (streamUrl.includes('/api/hls_proxy?')) return streamUrl;
   const parsed = extractTargetAndRef(streamUrl);
+  if (customHeaders && typeof customHeaders === 'object') {
+    const ref = customHeaders.Referer || customHeaders.referer || null;
+    const ua = customHeaders['User-Agent'] || customHeaders['user-agent'] || null;
+    const origin = customHeaders.Origin || customHeaders.origin || null;
+    if (ref && !parsed.ref) parsed.ref = ref;
+    if (ua && !parsed.ua) parsed.ua = ua;
+    if (origin && !parsed.origin) parsed.origin = origin;
+    const extraKeys = Object.keys(customHeaders).filter(k => !/^(referer|user-agent|origin)$/i.test(k));
+    if (extraKeys.length && !parsed.headers) {
+      const extra = {};
+      extraKeys.forEach(k => { extra[k] = customHeaders[k]; });
+      parsed.headers = JSON.stringify(extra);
+    }
+  }
   const targetUrl = parsed.target || streamUrl;
   const isHls = /\.m3u8(?:[?#]|$)/i.test(targetUrl);
   return buildProxyUrl(targetUrl, parsed, !isHls);
@@ -569,8 +583,9 @@ export function releaseDownloadedPlaybackUrls() {
  * Save / Download video stream for offline viewing with progress callback
  */
 export async function startOfflineDownload(mediaData, onProgress = () => {}, signal = null) {
-  const { tmdbId, type, title, seriesTitle = '', poster, backdrop, season, episode, streamUrl } = mediaData;
+  const { tmdbId, type, title, seriesTitle = '', poster, backdrop, season, episode, streamUrl, headers = null } = mediaData;
   if (!streamUrl) throw new Error('İndirilecek medya bağlantısı bulunamadı.');
+  if (/^magnet:/i.test(streamUrl)) throw new Error('Torrent/magnet bağlantıları doğrudan indirilemez.');
   const desktopStore = hasDesktopOfflineStore();
   if (!desktopStore && !canUseCacheStorage()) throw new Error('Bu cihaz çevrimdışı depolamayı desteklemiyor.');
 
@@ -587,7 +602,7 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     ? cachePosterImage(posterCacheKey, poster).catch(() => false)
     : Promise.resolve(false);
 
-  const safeStreamUrl = getOfflineFetchUrl(streamUrl);
+  const safeStreamUrl = getOfflineFetchUrl(streamUrl, headers);
   onProgress({ percent: 5, loaded: 0, total: 0, status: 'Başlatılıyor...' });
 
   try {
@@ -599,9 +614,12 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     const isHls = /mpegurl|vnd\.apple\.mpegurl/i.test(contentType) || /\.m3u8(?:[?#]|$)/i.test(streamUrl) || /\.m3u8(?:[?#]|$)/i.test(safeStreamUrl);
     if (isHls) {
       const firstText = await response.text();
-      if (!firstText.includes('#EXTM3U')) throw new Error('Kaynak HLS bölüm akışı döndürmedi.');
+      if (!firstText.includes('#EXTM3U')) throw new Error('Kaynak geçerli HLS video akışı döndürmedi.');
       const cache = desktopStore ? null : await caches.open(CACHE_NAME);
       const bundle = await downloadHlsBundle(cache, key, response, firstText, onProgress, signal);
+      if (!bundle || !bundle.sizeBytes || bundle.sizeBytes < 32 * 1024) {
+        throw new Error('İndirilen akış boş veya oynatılamaz; başka bir kaynak seçin.');
+      }
       if (posterCacheKey) {
         onProgress({ percent: 99, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Afiş çevrimdışı kullanıma kaydediliyor…' });
         await posterSave;
@@ -622,6 +640,9 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
       return true;
     }
 
+    if (/text\/html|application\/json|application\/xhtml|text\/plain/i.test(contentType)) {
+      throw new Error('Kaynak video yerine hata/HTML sayfası döndürdü; başka bir kaynak seçin.');
+    }
     const contentLength = response.headers.get('content-length');
     const total = contentLength ? parseInt(contentLength, 10) : 0;
     let loaded = 0;
@@ -667,6 +688,18 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     }
 
     if (signal?.aborted) throw new Error('İndirme iptal edildi');
+    if (!blob || blob.size < 64 * 1024) {
+      throw new Error('İndirilen dosya çok küçük veya geçersiz; başka bir kaynak seçin.');
+    }
+    try {
+      const headBytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+      const headAscii = String.fromCharCode(...headBytes).toLowerCase();
+      if (headAscii.includes('<!doc') || headAscii.includes('<html') || headAscii.includes('{"err')) {
+        throw new Error('Kaynak video yerine HTML/hata içeriği döndürdü; başka bir kaynak seçin.');
+      }
+    } catch (chkErr) {
+      if (chkErr?.message?.includes('HTML/hata')) throw chkErr;
+    }
     onProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'İndirme tamamlandı, cihaz depolamasına yazılıyor…' });
 
     const cache = desktopStore ? null : await caches.open(CACHE_NAME);

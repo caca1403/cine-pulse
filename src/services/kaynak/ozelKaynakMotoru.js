@@ -2419,3 +2419,479 @@ export async function cloverGetStreams({ tmdbId = '', type = 'movie', season = 1
     return [];
   }
 }
+
+/* ── Paylaşılan VidMoly & Gömülü JSON Yardımcıları ─────────────────────────── */
+function decodeJsSingleQuotedJson(raw) {
+  const s = String(raw || '').replace(/\\u([0-9a-fA-F]{4})|\\(.)/g, (_, hex, ch) => {
+    if (hex) return String.fromCharCode(parseInt(hex, 16));
+    if (ch === "'") return "'";
+    if (ch === '/') return '/';
+    if (ch === 'n') return '\n';
+    if (ch === 'r') return '\r';
+    if (ch === 't') return '\t';
+    return ch;
+  });
+  return JSON.parse(s);
+}
+
+async function resolveVidmolyEmbed(embedUrl, refererUrl) {
+  let target = String(embedUrl || '').trim();
+  if (!target) return null;
+  if (target.startsWith('//')) target = `https:${target}`;
+  if (!/^https?:\/\//i.test(target)) return null;
+
+  const candidates = [target];
+  const codeM = target.match(/embed-([a-z0-9]+)\.html/i);
+  if (codeM && codeM[1]) {
+    const bizAlt = `https://vidmoly.biz/embed-${codeM[1]}.html`;
+    const netAlt = `https://vidmoly.net/embed-${codeM[1]}.html`;
+    if (!candidates.includes(bizAlt)) candidates.push(bizAlt);
+    if (!candidates.includes(netAlt)) candidates.push(netAlt);
+  }
+
+  for (const cand of candidates) {
+    try {
+      let vmOrigin = 'https://vidmoly.biz';
+      try { vmOrigin = new URL(cand).origin; } catch (_) {}
+      const vr = await motorFetch(cand, {
+        headers: { 'User-Agent': UA, Referer: refererUrl || `${vmOrigin}/` },
+        timeoutMs: 7000,
+      });
+      if (!vr || !vr.ok) continue;
+      const vt = await vr.text();
+      const m3 = vt.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i);
+      if (!m3 || !m3[0]) continue;
+      const m3u8Url = m3[0].replace(/\\\//g, '/');
+      const vmHeaders = { 'User-Agent': UA, Referer: `${vmOrigin}/`, Origin: vmOrigin };
+      const probe = await probeMasterAudioAndQuality(m3u8Url, vmHeaders);
+      if (!probe.ok) continue;
+      return { url: m3u8Url, probe, headers: vmHeaders };
+    } catch (_) {}
+  }
+  return null;
+}
+
+/* ── 13) Pulse Atlas (dizilab.cc — Çift Ses TR/EN + VTT Altyazılı Dizi) ───── */
+export async function dizilabGetStreams({ title = '', originalTitle = '', season = 1, episode = 1 } = {}) {
+  const origin = await getIzlelanDomain('saul', 'https://dizilab.cc');
+  const candidates = [...new Set([originalTitle, title].filter((x) => x && x.trim().length >= 2))];
+  if (!candidates.length) return [];
+
+  const sNum = Math.max(1, Number(season) || 1);
+  const eNum = Math.max(1, Number(episode) || 1);
+  const reqHeaders = { 'User-Agent': UA, Referer: `${origin}/` };
+
+  let seriesUrl = '';
+  const seenSeries = new Set();
+
+  for (const q of candidates.slice(0, 2)) {
+    try {
+      const sr = await motorFetch(`${origin}/?s=${encodeURIComponent(q)}`, { headers: reqHeaders, timeoutMs: 7000 });
+      if (!sr || !sr.ok) continue;
+      const html = await sr.text();
+      const linkRe = /<a[^>]+href=["'](https?:\/\/[^"']*\/dizi\/([a-z0-9-]+?)(?:-[a-z0-9]{2,5}-\d+)?\/?)["'][^>]*>([\s\S]{0,600}?)<\/a>/gi;
+      let m;
+      while ((m = linkRe.exec(html)) !== null) {
+        const href = absUrl(m[1], origin);
+        const slugClean = String(m[2] || '').replace(/-[a-z0-9]{2,5}-\d+$/i, '');
+        if (!href || seenSeries.has(href)) continue;
+        seenSeries.add(href);
+        const titleAttr = m[0].match(/\btitle=["']([^"']+)["']/i)?.[1] || '';
+        const innerText = decodeHtmlEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+        if (
+          isStrictTitleMatch(slugClean.replace(/-/g, ' '), candidates)
+          || isStrictTitleMatch(titleAttr, candidates)
+          || isStrictTitleMatch(innerText, candidates)
+        ) {
+          seriesUrl = href;
+          break;
+        }
+      }
+      if (seriesUrl) break;
+    } catch (_) {}
+  }
+
+  if (!seriesUrl) return [];
+
+  try {
+    const serRes = await motorFetch(seriesUrl, { headers: reqHeaders, timeoutMs: 7500 });
+    if (!serRes || !serRes.ok) return [];
+    const serHtml = await serRes.text();
+
+    const epPattern = new RegExp(`href=["'](https?:\\/\\/[^"']*\\/${`[^"'/]*`}-${sNum}-sezon-${eNum}-bolum(?:-[a-z0-9-]+)?\\/?)["']`, 'i');
+    const epM = serHtml.match(epPattern);
+    if (!epM || !epM[1]) return [];
+    const epUrl = absUrl(epM[1], origin);
+
+    const epRes = await motorFetch(epUrl, { headers: { ...reqHeaders, Referer: seriesUrl }, timeoutMs: 7500 });
+    if (!epRes || !epRes.ok) return [];
+    const epHtml = await epRes.text();
+
+    const ifrM = epHtml.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*dzembed\.php\?id=[^"']+)["']/i)
+      || epHtml.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*ksdpictures\.[^"']+)["']/i);
+    if (!ifrM || !ifrM[1]) return [];
+
+    const embedUrl = absUrl(ifrM[1], epUrl);
+    let embedOrigin = origin;
+    try { embedOrigin = new URL(embedUrl).origin; } catch (_) {}
+
+    const embRes = await motorFetch(embedUrl, { headers: { 'User-Agent': UA, Referer: `${origin}/` }, timeoutMs: 7500 });
+    if (!embRes || !embRes.ok) return [];
+    const embHtml = await embRes.text();
+
+    const m3M = embHtml.match(/https?:\/\/[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*/i);
+    if (!m3M || !m3M[0]) return [];
+    const masterUrl = m3M[0].replace(/\\\//g, '/');
+
+    const streamHeaders = { 'User-Agent': UA, Referer: `${embedOrigin}/`, Origin: embedOrigin };
+    const probe = await probeMasterAudioAndQuality(masterUrl, streamHeaders);
+    if (!probe.ok) return [];
+
+    const subtitles = [];
+    const subArrM = embHtml.match(/"subtitles"\s*:\s*(\[[\s\S]*?\])/i);
+    if (subArrM && subArrM[1]) {
+      try {
+        const parsedSubs = JSON.parse(subArrM[1].replace(/\\\//g, '/'));
+        if (Array.isArray(parsedSubs)) {
+          for (const s of parsedSubs) {
+            const subUrl = absUrl(s?.url || s?.src, embedUrl);
+            if (!subUrl) continue;
+            const lang = String(s?.lang || 'tr').toLowerCase();
+            subtitles.push({
+              id: lang,
+              lang: lang === 'tr' ? 'tur' : lang === 'en' ? 'eng' : lang,
+              language: lang,
+              label: s?.label || (lang === 'tr' ? 'Türkçe' : 'İngilizce'),
+              url: subUrl,
+              format: 'vtt',
+              type: 'text/vtt',
+              headers: streamHeaders,
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    const isDub = Boolean(probe.hasTrAudio);
+    const isDual = Boolean(probe.hasTrAudio && probe.hasForeignAudio);
+    const hasTrSub = probe.hasTrSub || subtitles.some((s) => s.language === 'tr' || s.lang === 'tur') || !isDub;
+
+    return [buildStreamMeta({
+      url: masterUrl,
+      quality: probe.quality === 'auto' ? '1080p' : probe.quality,
+      headers: streamHeaders,
+      subtitles,
+      isDub,
+      isDual,
+      hasTrSub,
+    })];
+  } catch (_) {
+    return [];
+  }
+}
+
+/* ── 14) Pulse Alfa (hdfilmcehennemi2.biz — Çift Ses Film + Dizi HLS) ──────── */
+export async function hdfilmcehennemi2GetStreams({ title = '', originalTitle = '', year = '', type = 'movie', season = 1, episode = 1 } = {}) {
+  const origin = await getIzlelanDomain('shiki', 'https://www.hdfilmcehennemi2.biz');
+  const isTv = type === 'tv' || type === 'series';
+  const candidates = [...new Set([originalTitle, title].filter((x) => x && x.trim().length >= 2))];
+  if (!candidates.length) return [];
+
+  const targetYear = parseInt(String(year || ''), 10) || 0;
+  const sNum = Math.max(1, Number(season) || 1);
+  const eNum = Math.max(1, Number(episode) || 1);
+  const reqHeaders = { 'User-Agent': UA, Referer: `${origin}/` };
+
+  let matchedSlug = '';
+  const seenSlug = new Set();
+
+  for (const q of candidates.slice(0, 2)) {
+    try {
+      const sr = await motorFetch(`${origin}/api/search?q=${encodeURIComponent(q)}`, {
+        headers: { ...reqHeaders, Accept: 'application/json' },
+        timeoutMs: 7000,
+      });
+      if (!sr || !sr.ok) continue;
+      const json = await sr.json().catch(() => null);
+      const list = Array.isArray(json?.data) ? json.data : [];
+      for (const item of list) {
+        const slug = String(item?.slug || '').replace(/^\/+|\/+$/g, '');
+        if (!slug || seenSlug.has(slug)) continue;
+        const cType = String(item?.contentableType || '');
+        if (isTv && cType && !/TVSeries|Series/i.test(cType)) continue;
+        if (!isTv && cType && !/Movie/i.test(cType)) continue;
+        const itemYear = parseInt(String(item?.releaseYear || ''), 10) || 0;
+        if (targetYear && itemYear && Math.abs(itemYear - targetYear) > 1) continue;
+        const itemTitle = String(item?.title || '').trim();
+        const slugWords = slug.split('/').pop().replace(/-(?:filmi-)?izle(?:-\d+)?$/i, '').replace(/-/g, ' ');
+        if (isStrictTitleMatch(itemTitle, candidates) || isStrictTitleMatch(slugWords, candidates)) {
+          seenSlug.add(slug);
+          matchedSlug = slug;
+          break;
+        }
+      }
+      if (matchedSlug) break;
+    } catch (_) {}
+  }
+
+  if (!matchedSlug) return [];
+
+  try {
+    const watchUrl = isTv
+      ? `${origin}/${matchedSlug}/sezon-${sNum}/bolum-${eNum}`
+      : `${origin}/${matchedSlug}/`;
+    const pr = await motorFetch(watchUrl, { headers: reqHeaders, timeoutMs: 8000 });
+    if (!pr || !pr.ok) return [];
+    const html = await pr.text();
+
+    const dataM = html.match(/videoPlayerData\(JSON\.parse\('([^']+)'\)/i);
+    if (!dataM || !dataM[1]) return [];
+    const playerData = decodeJsSingleQuotedJson(dataM[1]);
+    if (!playerData || typeof playerData !== 'object') return [];
+
+    const jobs = [];
+    for (const [langKey, items] of Object.entries(playerData)) {
+      if (!Array.isArray(items)) continue;
+      for (const it of items) {
+        if (!it?.link || !it?.template) continue;
+        const slug = String(it.service_slug || '').toLowerCase();
+        if (slug !== 'moly' && !/moly/i.test(String(it.service_name || ''))) continue;
+        try {
+          const tpl = decodeBase64Utf8(String(it.template));
+          const srcM = tpl.match(/(?:data-src|src)=["']([^"']+)["']/i);
+          if (!srcM || !srcM[1]) continue;
+          const embedUrl = absUrl(srcM[1].replace('{url}', String(it.link)), origin);
+          if (!embedUrl || !/vidmoly/i.test(embedUrl)) continue;
+          jobs.push({
+            embedUrl,
+            langKey: String(langKey || '').toLowerCase(),
+            quality: extractQualityFromLabel(it.quality) || '1080p',
+          });
+        } catch (_) {}
+      }
+    }
+
+    if (!jobs.length) return [];
+
+    const out = [];
+    const seenUrls = new Set();
+    await Promise.all(jobs.slice(0, 4).map(async (job) => {
+      const resolved = await resolveVidmolyEmbed(job.embedUrl, watchUrl);
+      if (!resolved || seenUrls.has(resolved.url)) return;
+      seenUrls.add(resolved.url);
+      const { probe } = resolved;
+      const hintDual = job.langKey === 'dual';
+      const hintDub = job.langKey === 'tr' || job.langKey === 'dublaj';
+      const isDub = probe.audioLineCount > 0 ? Boolean(probe.hasTrAudio) : (hintDual || hintDub);
+      const isDual = probe.audioLineCount > 0
+        ? Boolean(probe.hasTrAudio && probe.hasForeignAudio)
+        : hintDual;
+      const hasTrSub = probe.hasTrSub || !isDub || isDual || job.langKey === 'en';
+      out.push(buildStreamMeta({
+        url: resolved.url,
+        quality: probe.quality === 'auto' ? job.quality : probe.quality,
+        headers: resolved.headers,
+        isDub,
+        isDual,
+        hasTrSub,
+      }));
+    }));
+
+    out.sort((a, b) => Number(b.isDual) - Number(a.isDual) || Number(b.isDub) - Number(a.isDub));
+    return out;
+  } catch (_) {
+    return [];
+  }
+}
+
+/* ── 15) Pulse Dalga (diziizle3.biz — Yerleşik Pilavyer HLS Dizi) ──────────── */
+export async function diziizle3GetStreams({ title = '', originalTitle = '', season = 1, episode = 1 } = {}) {
+  const origin = await getIzlelanDomain('sengoku', 'https://diziizle3.biz');
+  const candidates = [...new Set([originalTitle, title].filter((x) => x && x.trim().length >= 2))];
+  if (!candidates.length) return [];
+
+  const sNum = Math.max(1, Number(season) || 1);
+  const eNum = Math.max(1, Number(episode) || 1);
+  const reqHeaders = { 'User-Agent': UA, Referer: `${origin}/` };
+
+  const trySlug = async (slug) => {
+    const clean = String(slug || '').replace(/^\/+|\/+$/g, '');
+    if (!clean) return [];
+    const epUrl = `${origin}/dizi/${clean}/sezon-${sNum}/bolum-${eNum}`;
+    try {
+      const er = await motorFetch(epUrl, { headers: reqHeaders, timeoutMs: 7000 });
+      if (!er || !er.ok) return [];
+      const epHtml = await er.text();
+      return await resolvePilavyerFromPage(epHtml, epUrl, origin);
+    } catch (_) {
+      return [];
+    }
+  };
+
+  // 1) Doğrudan slug (tek istek, en hızlı yol)
+  const directSlugs = [...new Set(candidates.map(slugify).filter(Boolean))];
+  for (const sl of directSlugs) {
+    const streams = await trySlug(sl);
+    if (streams.length) return streams;
+  }
+
+  // 2) Arama fallback
+  const seenSlug = new Set(directSlugs);
+  for (const q of candidates.slice(0, 2)) {
+    try {
+      const sr = await motorFetch(`${origin}/ara?q=${encodeURIComponent(q)}`, { headers: reqHeaders, timeoutMs: 7000 });
+      if (!sr || !sr.ok) continue;
+      const html = await sr.text();
+      const linkRe = /<a[^>]+href=["']([^"']*\/dizi\/([a-z0-9-]+)\/?)["'][^>]*>([\s\S]{0,600}?)<\/a>/gi;
+      const matched = [];
+      let m;
+      while ((m = linkRe.exec(html)) !== null) {
+        const slug = m[2];
+        if (!slug || /sezon-/i.test(m[1]) || seenSlug.has(slug)) continue;
+        const h3M = m[3].match(/<h3[^>]*>([^<]+)<\/h3>/i);
+        const titleAttr = m[0].match(/\btitle=["']([^"']+)["']/i)?.[1] || '';
+        const rawText = h3M ? h3M[1] : (titleAttr || m[3].replace(/<[^>]+>/g, ' '));
+        const cleanText = decodeHtmlEntities(rawText).replace(/\s+/g, ' ').trim();
+        if (isStrictTitleMatch(slug.replace(/-/g, ' '), candidates) || isStrictTitleMatch(cleanText, candidates)) {
+          seenSlug.add(slug);
+          matched.push(slug);
+        }
+      }
+      for (const slug of matched.slice(0, 2)) {
+        const streams = await trySlug(slug);
+        if (streams.length) return streams;
+      }
+    } catch (_) {}
+  }
+  return [];
+}
+
+/* ── 16) Pulse Web (webteizle.info — Yerleşik Dublaj & Altyazı VidMoly HLS) ─ */
+export async function webteizleGetStreams({ title = '', originalTitle = '' } = {}) {
+  const origin = 'https://webteizle.info';
+  const candidates = [...new Set([originalTitle, title].filter((x) => x && x.trim().length >= 2))];
+  if (!candidates.length) return [];
+
+  const reqHeaders = { 'User-Agent': UA, Referer: `${origin}/` };
+  let movieSlug = '';
+  const seenSlug = new Set();
+
+  for (const q of candidates.slice(0, 2)) {
+    try {
+      const sr = await motorFetch(`${origin}/filtre?a=${encodeURIComponent(q)}`, { headers: reqHeaders, timeoutMs: 7000 });
+      if (!sr || !sr.ok) continue;
+      const html = await sr.text();
+      const linkRe = /<a[^>]+href=["']\/(?:hakkinda|izle\/(?:dublaj|altyazi))\/([a-z0-9-]+)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi;
+      let m;
+      while ((m = linkRe.exec(html)) !== null) {
+        const slug = m[1];
+        if (!slug || seenSlug.has(slug)) continue;
+        seenSlug.add(slug);
+        const titleAttr = m[0].match(/\btitle=["']([^"']+)["']/i)?.[1] || '';
+        const inner = decodeHtmlEntities(m[2].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+        if (
+          isStrictTitleMatch(slug.replace(/-/g, ' '), candidates)
+          || isStrictTitleMatch(titleAttr, candidates)
+          || isStrictTitleMatch(inner, candidates)
+        ) {
+          movieSlug = slug;
+          break;
+        }
+      }
+      if (movieSlug) break;
+    } catch (_) {}
+  }
+
+  if (!movieSlug) return [];
+
+  const fetchDil = async ({ dilPath, dilCode, isDubHint }) => {
+    const pageUrl = `${origin}/izle/${dilPath}/${movieSlug}`;
+    try {
+      const pr = await motorFetch(pageUrl, { headers: reqHeaders, timeoutMs: 7000 });
+      if (!pr || !pr.ok) return null;
+      const pHtml = await pr.text();
+      const idM = pHtml.match(/data-id=["'](\d+)["']/i);
+      if (!idM || !idM[1]) return null;
+
+      const ajaxHeaders = {
+        ...reqHeaders,
+        Referer: pageUrl,
+        Origin: origin,
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      };
+      const ar = await motorFetch(`${origin}/ajax/dataAlternatif3.asp`, {
+        method: 'POST',
+        headers: ajaxHeaders,
+        body: `filmid=${encodeURIComponent(idM[1])}&dil=${dilCode}&s=&b=&bot=0`,
+        timeoutMs: 6500,
+      });
+      if (!ar || !ar.ok) return null;
+      const aj = await ar.json().catch(() => null);
+      const alts = Array.isArray(aj?.data) ? aj.data : [];
+      if (!alts.length) return null;
+
+      // VidMoly (CAPTCHA istemez) öncelikli sıralama
+      const sorted = [...alts].sort((a, b) => {
+        const score = (x) => (/vidmoly/i.test(String(x?.baslik || '')) ? 0 : 1);
+        return score(a) - score(b);
+      });
+
+      for (const alt of sorted.slice(0, 3)) {
+        if (!alt?.id) continue;
+        // Yalnızca VidMoly doğrudan embed'ini çöz; CAPTCHA kapılı kaynaklara dokunma
+        if (!/vidmoly/i.test(String(alt?.baslik || ''))) continue;
+        const er = await motorFetch(`${origin}/ajax/dataEmbed.asp`, {
+          method: 'POST',
+          headers: ajaxHeaders,
+          body: `id=${encodeURIComponent(alt.id)}`,
+          timeoutMs: 6500,
+        });
+        if (!er || !er.ok) continue;
+        const eHtml = await er.text();
+        if (!eHtml || /reCAPTCHADATA|recaptcha|captcha/i.test(eHtml)) continue;
+
+        let embedUrl = '';
+        const vmCall = eHtml.match(/vidmoly\s*\(\s*['"]([a-z0-9]+)['"]/i);
+        if (vmCall && vmCall[1]) {
+          embedUrl = `https://vidmoly.biz/embed-${vmCall[1]}.html`;
+        } else {
+          const ifr = eHtml.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*vidmoly[^"']*)["']/i);
+          if (ifr && ifr[1]) embedUrl = ifr[1];
+        }
+        if (!embedUrl) continue;
+
+        const resolved = await resolveVidmolyEmbed(embedUrl, pageUrl);
+        if (!resolved) continue;
+        const { probe } = resolved;
+        const isDub = probe.audioLineCount > 0 ? Boolean(probe.hasTrAudio) : isDubHint;
+        const isDual = probe.audioLineCount > 0 ? Boolean(probe.hasTrAudio && probe.hasForeignAudio) : false;
+        const hasTrSub = probe.hasTrSub || !isDub || isDual;
+        return buildStreamMeta({
+          url: resolved.url,
+          quality: probe.quality === 'auto' ? '720p' : probe.quality,
+          headers: resolved.headers,
+          isDub,
+          isDual,
+          hasTrSub,
+        });
+      }
+    } catch (_) {}
+    return null;
+  };
+
+  const results = await Promise.all([
+    fetchDil({ dilPath: 'dublaj', dilCode: 0, isDubHint: true }),
+    fetchDil({ dilPath: 'altyazi', dilCode: 1, isDubHint: false }),
+  ]);
+
+  const seen = new Set();
+  const out = [];
+  for (const r of results) {
+    if (!r || seen.has(r.url)) continue;
+    seen.add(r.url);
+    out.push(r);
+  }
+  out.sort((a, b) => Number(b.isDub) - Number(a.isDub));
+  return out;
+}

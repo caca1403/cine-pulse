@@ -307,6 +307,12 @@ export function renderMediaCard(item, options = {}) {
         
         <div class="card-glass-glow"></div>
 
+        <button type="button" class="card-touch-expand-btn" data-card-expand="toggle"
+          aria-label="Önizlemeyi genişlet: ${title}" title="Genişlet">
+          <svg class="icon-expand" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          <svg class="icon-collapse" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+
         ${showCornerBadge ? `
           <div class="cp-poster-badges pos-${posterBadgePos}">
             ${showCornerRating ? `<span class="cp-poster-badge cp-poster-badge--rating">★ ${rating}</span>` : ''}
@@ -372,119 +378,262 @@ export function attachMediaCardEvents(container) {
   container._hasMediaEventsDelegated = true;
   let suppressCardNavigationUntil = 0;
 
-  // Netflix dikey -> yatay genisleme (160ms hover-intent, hizli kaydirmada titreme yapmaz)
-  let hoverExpandTimer = null;
-  let activeExpandedCard = null;
-  const collapseExpanded = () => {
-    if (hoverExpandTimer) { clearTimeout(hoverExpandTimer); hoverExpandTimer = null; }
-    if (activeExpandedCard) {
-      activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
-      activeExpandedCard = null;
+  // Netflix dikey -> yatay genisleme (170ms hover-intent, hizli kaydirmada titreme yapmaz).
+  // APK / dokunmatikte sentetik pointer/scroll geri besleme dongusunu kesmek icin:
+  // - Yalniz gercek imlec (hover: hover + pointer: fine) hover ile genisler.
+  // - Dokunmatikte 350ms kasitli uzun basis ile acilir, hizli tiklama normal acar.
+  // - Genisleme/kapanma gecisinde scroll-snap ve layout-shift kaynakli olaylar yutulur.
+  const canHoverExpand = () => {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+    } catch (_) {
+      return false;
     }
   };
-  container.addEventListener('pointerover', (e) => {
-    if (e.pointerType === 'touch') return;
-    const wrap = e.target.closest('.continue-card-wrapper, .library-card-wrapper');
-    const card = e.target.closest('.media-card') || (wrap && wrap.querySelector('.media-card'));
-    if (!card || card === activeExpandedCard) return;
-    if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
-    hoverExpandTimer = setTimeout(() => {
-      if (activeExpandedCard && activeExpandedCard !== card) {
-        activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+  let hoverExpandTimer = null;
+  let hoverLeaveTimer = null;
+  let activeExpandedCard = null;
+  let lastTouchAt = 0;
+  let lastExpandedByTouch = false;
+  let expandTransitionLockUntil = 0;
+  let reopenLockCard = null;
+  let reopenLockUntil = 0;
+  let expandedScrollTarget = null;
+  let expandedScrollLeft = 0;
+  let expandedScrollTop = 0;
+  let expandedWindowScrollY = 0;
+
+  const findScrollAncestor = (el) => {
+    if (!el) return null;
+    if (el.closest) {
+      const rail = el.closest('.card-rail');
+      if (rail) return rail;
+    }
+    let cur = el.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      try {
+        const st = window.getComputedStyle(cur);
+        if (/(auto|scroll)/.test(st.overflowX || '') || /(auto|scroll)/.test(st.overflowY || '')) {
+          return cur;
+        }
+      } catch (_) {
+        break;
       }
-      card.classList.remove('expand-align-left', 'expand-align-right');
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
+  const prewarmExpandedCard = (card) => {
+    const tid = card?.dataset?.tmdbid || card?.dataset?.id || '';
+    if (!tid || /^(ddz_|dml_)/.test(tid)) return;
+    try {
+      icerikOnIsit({
+        type: card.dataset.isseries === 'true' ? 'tv' : 'movie',
+        tmdbId: tid,
+        title: decodeURIComponent(card.dataset.title || ''),
+        originalTitle: decodeURIComponent(card.dataset.originaltitle || ''),
+        year: card.dataset.year || '',
+        season: Number(card.dataset.season) || 1,
+        episode: Number(card.dataset.episode) || 1,
+      });
+    } catch (_) {}
+  };
+
+  const clearExpandedClasses = (card) => {
+    if (!card) return;
+    card.classList?.remove('is-expanded', 'expand-align-left', 'expand-align-right');
+    const rail = card.closest?.('.card-rail');
+    if (rail && (!rail.querySelector || !rail.querySelector('.media-card.is-expanded'))) {
+      rail.classList?.remove('has-expanded-card');
+    }
+  };
+
+  const collapseExpanded = () => {
+    if (hoverExpandTimer) { clearTimeout(hoverExpandTimer); hoverExpandTimer = null; }
+    if (hoverLeaveTimer) { clearTimeout(hoverLeaveTimer); hoverLeaveTimer = null; }
+    if (activeExpandedCard) {
+      const prev = activeExpandedCard;
+      activeExpandedCard = null;
+      expandedScrollTarget = null;
+      lastExpandedByTouch = false;
+      reopenLockCard = prev;
+      reopenLockUntil = Date.now() + 450;
+      expandTransitionLockUntil = Date.now() + 400;
+      clearExpandedClasses(prev);
+    }
+  };
+
+  const expandCard = (card, { alignForGrid = false, byTouch = false } = {}) => {
+    if (!card || card.isConnected === false) return;
+    if (activeExpandedCard && activeExpandedCard !== card) {
+      clearExpandedClasses(activeExpandedCard);
+    }
+    card.classList?.remove('expand-align-left', 'expand-align-right');
+    if (alignForGrid) {
       try {
         const rect = card.getBoundingClientRect();
         if (rect.left < 130) card.classList.add('expand-align-left');
         else if (window.innerWidth - rect.right < 130) card.classList.add('expand-align-right');
       } catch (_) {}
-      card.classList.add('is-expanded');
-      activeExpandedCard = card;
-      // Hover'da 300ms acilis icin sessizce on-isit
-      const tid = card.dataset.tmdbid || card.dataset.id || '';
-      if (tid && !/^(ddz_|dml_)/.test(tid)) {
-        icerikOnIsit({
-          type: card.dataset.isseries === 'true' ? 'tv' : 'movie',
-          tmdbId: tid,
-          title: decodeURIComponent(card.dataset.title || ''),
-          originalTitle: decodeURIComponent(card.dataset.originaltitle || ''),
-          year: card.dataset.year || '',
-          season: Number(card.dataset.season) || 1,
-          episode: Number(card.dataset.episode) || 1,
-        });
-      }
+    }
+    const rail = card.closest?.('.card-rail');
+    if (rail) rail.classList?.add('has-expanded-card');
+    card.classList?.add('is-expanded');
+    activeExpandedCard = card;
+    lastExpandedByTouch = byTouch;
+    reopenLockCard = null;
+    reopenLockUntil = 0;
+    expandTransitionLockUntil = Date.now() + 450;
+    expandedScrollTarget = findScrollAncestor(card);
+    expandedScrollLeft = expandedScrollTarget ? (expandedScrollTarget.scrollLeft || 0) : 0;
+    expandedScrollTop = expandedScrollTarget ? (expandedScrollTarget.scrollTop || 0) : 0;
+    expandedWindowScrollY = (typeof window !== 'undefined' && window.scrollY) ? window.scrollY : 0;
+    prewarmExpandedCard(card);
+  };
+
+  container.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch') {
+      lastTouchAt = Date.now();
+      return;
+    }
+    if (e.pointerType === 'pen' || !canHoverExpand()) return;
+    if (Date.now() - lastTouchAt < 900) return;
+    const wrap = e.target?.closest?.('.continue-card-wrapper, .library-card-wrapper');
+    const card = e.target?.closest?.('.media-card') || (wrap && wrap.querySelector?.('.media-card'));
+    if (!card) return;
+    if (card === activeExpandedCard) {
+      if (hoverLeaveTimer) { clearTimeout(hoverLeaveTimer); hoverLeaveTimer = null; }
+      return;
+    }
+    if (card === reopenLockCard && Date.now() < reopenLockUntil) return;
+    if (hoverExpandTimer) clearTimeout(hoverExpandTimer);
+    hoverExpandTimer = setTimeout(() => {
+      hoverExpandTimer = null;
+      if (card.isConnected === false) return;
+      if (Date.now() - lastTouchAt < 900) return;
+      if (card === reopenLockCard && Date.now() < reopenLockUntil) return;
+      expandCard(card, { alignForGrid: true, byTouch: false });
     }, 170);
   });
   container.addEventListener('pointerout', (e) => {
     if (e.pointerType === 'touch') return;
-    const wrap = e.target.closest('.continue-card-wrapper, .library-card-wrapper');
-    const card = e.target.closest('.media-card') || (wrap && wrap.querySelector('.media-card'));
+    if (e.pointerType === 'pen' || !canHoverExpand()) return;
+    const wrap = e.target?.closest?.('.continue-card-wrapper, .library-card-wrapper');
+    const card = e.target?.closest?.('.media-card') || (wrap && wrap.querySelector?.('.media-card'));
     if (!card) return;
-    if (e.relatedTarget && (card.contains(e.relatedTarget) || (wrap && wrap.contains(e.relatedTarget)))) return;
+    if (e.relatedTarget && (card.contains?.(e.relatedTarget) || (wrap && wrap.contains?.(e.relatedTarget)))) return;
     if (hoverExpandTimer) { clearTimeout(hoverExpandTimer); hoverExpandTimer = null; }
     if (card === activeExpandedCard) {
-      card.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
-      activeExpandedCard = null;
+      // Genisleme animasyonu sirasinda olusan sahte cikis olayinda hemen kapatma;
+      // kilit bitince imlec hala disaridaysa duzgunce kapat.
+      const remaining = expandTransitionLockUntil - Date.now();
+      if (remaining > 0) {
+        if (hoverLeaveTimer) clearTimeout(hoverLeaveTimer);
+        hoverLeaveTimer = setTimeout(() => {
+          hoverLeaveTimer = null;
+          if (activeExpandedCard === card) collapseExpanded();
+        }, remaining);
+        return;
+      }
+      collapseExpanded();
     }
   });
-  container.addEventListener('scroll', collapseExpanded, true);
 
-  // Dokunmatik (APK / Tablet): Parmak imlecin yerini alir.
-  // Karta 220ms basili tutunca yana dogru genisler (kaydirma baslarsa iptal olur);
-  // disina dokununca veya kaydirinca kapanir.
+  // Dokunmatik (APK / Tablet): Kasitli uzun basis (350ms) ile yana genisler;
+  // kaydirma veya hizli tiklama asla ac-kapan dongusu olusturmaz.
   let touchHoldTimer = null;
   let touchStartX = 0;
   let touchStartY = 0;
+  let expandedDuringThisTouch = false;
   const clearTouchHold = () => {
     if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; }
   };
+
+  container.addEventListener('scroll', (e) => {
+    clearTouchHold();
+    if (!activeExpandedCard) return;
+    const target = e.target;
+    if (Date.now() < expandTransitionLockUntil) {
+      if (expandedScrollTarget && target === expandedScrollTarget) {
+        expandedScrollLeft = expandedScrollTarget.scrollLeft || 0;
+        expandedScrollTop = expandedScrollTarget.scrollTop || 0;
+      }
+      expandedWindowScrollY = (typeof window !== 'undefined' && window.scrollY) ? window.scrollY : 0;
+      return;
+    }
+    if (expandedScrollTarget && target !== expandedScrollTarget && target !== window && target !== document && target !== document.documentElement && target !== document.body) {
+      if (!(target && target.contains && target.contains(activeExpandedCard))) return;
+    }
+    if (lastExpandedByTouch) {
+      if (expandedScrollTarget && target === expandedScrollTarget) {
+        const dx = Math.abs((expandedScrollTarget.scrollLeft || 0) - expandedScrollLeft);
+        const dy = Math.abs((expandedScrollTarget.scrollTop || 0) - expandedScrollTop);
+        if (dx < 18 && dy < 18) return;
+      } else if (target === window || target === document || target === document.documentElement || target === document.body) {
+        const dyWin = Math.abs(((typeof window !== 'undefined' && window.scrollY) ? window.scrollY : 0) - expandedWindowScrollY);
+        if (dyWin < 18) return;
+      }
+    }
+    collapseExpanded();
+  }, { capture: true, passive: true });
+
   container.addEventListener('touchstart', (e) => {
-    const t = e.touches && e.touches[0];
-    if (!t) return;
-    const card = e.target.closest('.media-card');
+    lastTouchAt = Date.now();
+    expandedDuringThisTouch = false;
+    clearTouchHold();
+    if (!e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const target = e.target;
+    const card = target?.closest?.('.media-card');
     if (!card) {
       collapseExpanded();
+      return;
+    }
+    if (target.closest?.('button, [data-card-action], .btn-lib-delete, .btn-delete-history')) {
       return;
     }
     if (activeExpandedCard && activeExpandedCard !== card) {
       collapseExpanded();
     }
-    if (card.classList.contains('is-expanded')) return;
+    // Dokunmatikte yalniz yatay raf (.card-rail) kartlari yana genisler
+    if (!card.closest?.('.card-rail')) return;
+    if (card.classList?.contains('is-expanded')) return;
     touchStartX = t.clientX;
     touchStartY = t.clientY;
-    clearTouchHold();
     touchHoldTimer = setTimeout(() => {
       touchHoldTimer = null;
-      if (activeExpandedCard && activeExpandedCard !== card) {
-        activeExpandedCard.classList.remove('is-expanded', 'expand-align-left', 'expand-align-right');
-      }
-      card.classList.add('is-expanded');
-      activeExpandedCard = card;
-      suppressCardNavigationUntil = Date.now() + 420;
-      const tid = card.dataset.tmdbid || card.dataset.id || '';
-      if (tid && !/^(ddz_|dml_)/.test(tid)) {
-        icerikOnIsit({
-          type: card.dataset.isseries === 'true' ? 'tv' : 'movie',
-          tmdbId: tid,
-          title: decodeURIComponent(card.dataset.title || ''),
-          originalTitle: decodeURIComponent(card.dataset.originaltitle || ''),
-          year: card.dataset.year || '',
-          season: Number(card.dataset.season) || 1,
-          episode: Number(card.dataset.episode) || 1,
-        });
-      }
+      if (card.isConnected === false) return;
+      expandedDuringThisTouch = true;
+      // Fragman onizleme uzun-basis zamanlayicisi ile cakismasin
+      if (uzunBasisTimer) { clearTimeout(uzunBasisTimer); uzunBasisTimer = null; }
+      uzunBasisNokta = null;
+      try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
+      expandCard(card, { alignForGrid: false, byTouch: true });
+      suppressCardNavigationUntil = Date.now() + 900;
     }, 220);
   }, { passive: true });
   container.addEventListener('touchmove', (e) => {
+    lastTouchAt = Date.now();
     if (!touchHoldTimer) return;
     const t = e.touches && e.touches[0];
     if (!t) return;
-    if (Math.abs(t.clientX - touchStartX) > 10 || Math.abs(t.clientY - touchStartY) > 10) {
+    if (Math.abs(t.clientX - touchStartX) > 18 || Math.abs(t.clientY - touchStartY) > 18) {
       clearTouchHold();
     }
   }, { passive: true });
-  container.addEventListener('touchend', clearTouchHold, { passive: true });
-  container.addEventListener('touchcancel', clearTouchHold, { passive: true });
+  const onTouchFinish = () => {
+    lastTouchAt = Date.now();
+    clearTouchHold();
+    if (expandedDuringThisTouch) {
+      // Parmak ne kadar sure basili kalirsa kalsin, kaldirma anindaki sentetik click'i yut;
+      // 450ms sonra oynat/detay/kapat dokunuslari aninda calissin.
+      suppressCardNavigationUntil = Date.now() + 450;
+      expandedDuringThisTouch = false;
+    }
+  };
+  container.addEventListener('touchend', onTouchFinish, { passive: true });
+  container.addEventListener('touchcancel', onTouchFinish, { passive: true });
 
   container.addEventListener('click', (e) => {
     if (Date.now() < suppressCardNavigationUntil) {
@@ -496,11 +645,33 @@ export function attachMediaCardEvents(container) {
     if (e.target.closest('.btn-lib-delete') || e.target.closest('.btn-delete-history')) {
       return;
     }
+    const expandBtn = e.target.closest('[data-card-expand]');
+    if (expandBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetCard = expandBtn.closest('.media-card');
+      if (!targetCard) return;
+      if (targetCard === activeExpandedCard || targetCard.classList.contains('is-expanded')) {
+        collapseExpanded();
+      } else {
+        try { if (navigator.vibrate) navigator.vibrate(6); } catch (_) {}
+        expandCard(targetCard, { alignForGrid: false, byTouch: true });
+      }
+      return;
+    }
     const card = e.target.closest('.media-card');
     if (!card) return;
 
     e.preventDefault();
     const actionButton = e.target.closest('[data-card-action]');
+    // Dokunmatikte genislemis kartin bos govdesine dokunulunca karti duzgunce kapat
+    if (lastExpandedByTouch && card === activeExpandedCard && !actionButton) {
+      collapseExpanded();
+      return;
+    }
+    if (actionButton && card === activeExpandedCard) {
+      collapseExpanded();
+    }
     const id = card.getAttribute('data-id');
     const type = card.getAttribute('data-type');
     const isAnime = card.getAttribute('data-isanime') === 'true' || type === 'anime' || isRegisteredAnimeId(id);
@@ -589,6 +760,7 @@ export function attachMediaCardEvents(container) {
   let hoverWarmTimer = null;
   let lastWarmedCardId = '';
   container.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch' || Date.now() - lastTouchAt < 900) return;
     const card = e.target?.closest?.('.media-card');
     if (!card) return;
     const id = card.getAttribute('data-id') || '';
@@ -656,6 +828,8 @@ export function attachMediaCardEvents(container) {
     const hedef = e.target;
     const kart = hedef.closest && hedef.closest('.media-card');
     if (!kart || (hedef.closest && hedef.closest('button'))) return;
+    // Yatay raf kartlarinda uzun basis zaten kart genislemesine ayrilmistir
+    if (kart.closest && kart.closest('.card-rail')) return;
     const p = e.touches[0];
     uzunBasisNokta = { x: p.clientX, y: p.clientY };
     if (uzunBasisTimer) clearTimeout(uzunBasisTimer);
@@ -681,7 +855,7 @@ export function attachMediaCardEvents(container) {
   container.addEventListener('touchcancel', uzunBasisIptal, { passive: true });
   // Uzun basış sürerken Android bağlam menüsü önizlemeyi bozmasın.
   container.addEventListener('contextmenu', (e) => {
-    if (uzunBasisTimer && e.target.closest && e.target.closest('.media-card')) e.preventDefault();
+    if ((uzunBasisTimer || touchHoldTimer || expandedDuringThisTouch) && e.target.closest && e.target.closest('.media-card')) e.preventDefault();
   });
 
 }

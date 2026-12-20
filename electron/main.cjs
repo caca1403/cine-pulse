@@ -2253,7 +2253,7 @@ async function sniffStream(targetUrl, opts = {}) {
 }
 
 /* ---- Birincil hdfilmcehennemi Oturum Cozucusu + Otomatik Domain Kesif Motoru ---- */
-const HDFC_DEFAULT_ORIGIN = 'https://www.hdfilmcehennemi.ws';
+const HDFC_DEFAULT_ORIGIN = 'https://www.hdfilmcehennemi.is';
 const HDFC_HOST_RE = /(^|\.)hdfilmcehennemi\.[a-z]{2,8}$/i;
 const HDFC_COMMUNITY_FEEDS = [
   'https://cdn.izlelan.com/domains.json',
@@ -2262,7 +2262,7 @@ const HDFC_COMMUNITY_FEEDS = [
   'https://raw.githubusercontent.com/caca1403/cine-pulse/main/public/alanlar.json',
 ];
 const HDFC_TLD_PRIORITY = [
-  'ws', 'nl', 'lol', 'pw', 'cx', 'life', 'to', 'cc', 'co', 'tv',
+  'is', 'ws', 'nl', 'lol', 'pw', 'cx', 'life', 'to', 'cc', 'co', 'tv',
   'net', 'org', 'com', 'dev', 'pro', 'vip', 'fun', 'one', 'top',
   'live', 'club', 'site', 'online', 'xyz', 'io', 'me', 'sh', 'gg',
   'la', 'biz', 'info',
@@ -2275,6 +2275,10 @@ let hdfcDiscoverPromise = null;
 const HDFC_EXCLUDED_CLONE_HOSTS = new Set([
   'hdfilmcehennemi.land',
   'www.hdfilmcehennemi.land',
+  'hdfilmcehennemi.vip',
+  'www.hdfilmcehennemi.vip',
+  'hdfilmcehennemi.net',
+  'www.hdfilmcehennemi.net',
 ]);
 
 function normalizeHdfcOrigin(raw) {
@@ -2359,7 +2363,7 @@ function isRealHdfcHtml(html) {
   if (/just a moment|bir dakika|attention required|erişime engellenmiştir|5651 sayılı|btk\.gov\.tr/i.test(txt)) {
     return false;
   }
-  if (/wp-content\/|wp-includes\/|wp-json/i.test(txt)) return false;
+  if (/wp-content\/|wp-includes\/|wp-json|hdfvip_session|name=["']csrf-token["']/i.test(txt)) return false;
   const m = txt.match(/<title[^>]*>([^<]+)<\/title>/i);
   const title = m ? m[1] : '';
   return /hdfilmcehennemi/i.test(title) && (/images\/(?:list|thumb)\/poster\//i.test(txt) || /class=["'][^"']*poster/i.test(txt));
@@ -2515,9 +2519,17 @@ async function searchHdfcCanonicalInHost(win, { queries = [], isTv = false, year
     if(/just a moment|bir dakika|checking|attention required/i.test(t)||document.getElementById('challenge-running'))return {ok:false,error:'cf-challenge'};
     var norm=function(s){return String(s||'').toLowerCase().replace(/\\(\\s*(?:19|20)\\d{2}\\s*\\)/g,' ').replace(/ç/g,'c').replace(/ğ/g,'g').replace(/ı/g,'i').replace(/İ/g,'i').replace(/ö/g,'o').replace(/ş/g,'s').replace(/ü/g,'u').replace(/[^a-z0-9]+/g,' ').replace(/\\s+/g,' ').trim();};
     var stripArt=function(s){return String(s||'').replace(/^(?:the|a|an)\\s+/i,'').trim();};
-    var cleanTail=function(s){return String(s||'').replace(/\\b(?:turkce|dublaj|altyazili|full|hd|izle|film|dizi|1080p|720p)\\b/gi,' ').replace(/\\s+/g,' ').trim();};
+    var cleanTail=function(s){return String(s||'').replace(/\\b(?:turkce|dublaj|altyazili|full|hd|izle|film|dizi|1080p|720p|4k|fragman)\\b/gi,' ').replace(/\\s+/g,' ').trim();};
     var dice=function(a,b){var wa=a.split(' ').filter(Boolean),wb=b.split(' ').filter(Boolean);if(!wa.length||!wb.length)return 0;var sa=new Set(wa),h=0;for(var i=0;i<wb.length;i++)if(sa.has(wb[i]))h++;return (2*h)/(wa.length+wb.length);};
-    var queries=${JSON.stringify(queries)};
+    var containsAllWords=function(needle,hay){var wn=needle.split(' ').filter(Boolean),wh=new Set(hay.split(' ').filter(Boolean));if(wn.length<2)return false;for(var i=0;i<wn.length;i++)if(!wh.has(wn[i]))return false;return true;};
+    var rawQueries=${JSON.stringify(queries)};
+    var queries=[];
+    for(var rqi=0;rqi<rawQueries.length;rqi++){
+      var rq=String(rawQueries[rqi]||'').trim();
+      if(rq&&queries.indexOf(rq)===-1)queries.push(rq);
+      var rqClean=rq.replace(/[:!?;,–—-]+/g,' ').replace(/\\s+/g,' ').trim();
+      if(rqClean&&rqClean!==rq&&!/^tt\\d+$/i.test(rqClean)&&queries.indexOf(rqClean)===-1)queries.push(rqClean);
+    }
     var isTv=${isTv ? 'true' : 'false'};
     var targetYear=${Number(year) || 0};
     var imdbQ=queries.find(function(q){return /^tt\\d+$/i.test(q);})||'';
@@ -2543,7 +2555,7 @@ async function searchHdfcCanonicalInHost(win, { queries = [], isTv = false, year
         if(isTv!==cardIsTv)continue;
         var cy=Number((ham.match(/\\b(19\\d{2}|20\\d{2})\\b/)||[])[1]||0);
         var imdbHit=imdbQ&&(ham.indexOf(imdbQ)!==-1||(si===0&&queries[0]===imdbQ));
-        var maxYearDiff=isTv?12:1;
+        var maxYearDiff=isTv?12:2;
         if(!imdbHit&&targetYear&&cy&&Math.abs(targetYear-cy)>maxYearDiff)continue;
         var slugPart=href.replace(/^https?:\\/\\/[^/]+/i,'').replace(/\\/+$/,'').split('/').filter(Boolean).pop()||'';
         slugPart=slugPart.replace(/-(?:izle|hd\\d*)$/i,'').replace(/-/g,' ');
@@ -2557,7 +2569,8 @@ async function searchHdfcCanonicalInHost(win, { queries = [], isTv = false, year
             var sv=[segs[gi],stripArt(segs[gi]),cleanTail(segs[gi]),stripArt(cleanTail(segs[gi]))].filter(Boolean);
             for(var qi=0;qi<qv.length;qi++)for(var vi=0;vi<sv.length;vi++){
               if(sv[vi]===qv[qi]){sc=Math.max(sc,150+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}
-              else{var dc=dice(sv[vi],qv[qi]);if(dc>=0.78){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}}
+              else if(containsAllWords(qv[qi],sv[vi])){sc=Math.max(sc,130+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}
+              else{var dc=dice(sv[vi],qv[qi]);if(dc>=0.75){sc=Math.max(sc,Math.round(dc*120)+(imdbQ&&ham.indexOf(imdbQ)!==-1?300:0));titleOk=true;}}
             }
           }
         }

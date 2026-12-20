@@ -44,10 +44,14 @@ import {
 import { openDecisionRoomModal } from './components/modals/DecisionRoomModal.js';
 import { initDeviceSync } from './services/altyapi/deviceSyncService.js';
 import { initPlatformBridge, isNativeAndroidApp, isNativeAndroid, isAppPlatform, isDesktopApp, isWebPlatform } from './services/platform/platformBridge.js';
+import { initKeyboardNavigation } from './services/platform/keyboardNav.js';
+import { initCustomSelects } from './components/ui/customSelect.js';
 
 // Platform Köprüsünü Çalıştır:
 // Ortam tespitine göre Web, Android veya Desktop modüllerini dinamik yükler.
 const platformReady = initPlatformBridge();
+initKeyboardNavigation();
+initCustomSelects();
 
 // Disable browser default scroll jump on SPA hash changes
 if ('scrollRestoration' in history) {

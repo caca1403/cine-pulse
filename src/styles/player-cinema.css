@@ -158,3 +158,229 @@
   background: rgba(148, 163, 184, 0.2);
   color: #cbd5e1;
 }
+
+/* ==========================================================================
+   Vizyona-Tarzı Logo İlerlemeli Yükleme Perdesi (Masaüstü / Web)
+   - Saf siyah (#000) arka plan, sol üstte başlık + Sx By (veya Film)
+   - Ortada aşağıdan yukarı dolan saydam TMDB logosu (clip-path: inset)
+   - Altında canlı 1..15 sn sayacı, kaynak rumuzu ve ESC/tıkla kaynak atlama
+   ========================================================================== */
+.cp-vsplash {
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #000000 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  padding: clamp(20px, 4vw, 44px);
+  box-sizing: border-box;
+  opacity: 1;
+  transition: opacity 260ms ease;
+  user-select: none;
+}
+
+.cp-vsplash.is-hiding {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cp-vsplash-top {
+  position: absolute;
+  top: clamp(18px, 3vw, 34px);
+  left: clamp(20px, 3.4vw, 42px);
+  right: clamp(20px, 3.4vw, 42px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.cp-vsplash-title {
+  font-size: clamp(0.98rem, 1.5vw, 1.28rem);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.94);
+  line-height: 1.2;
+  max-width: 72ch;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-vsplash-ep {
+  font-size: clamp(0.76rem, 1vw, 0.88rem);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.cp-vsplash-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 2.6vw, 26px);
+  width: min(82vw, 560px);
+  max-width: 100%;
+  text-align: center;
+}
+
+.cp-vsplash-logo-wrap {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: clamp(64px, 14vw, 132px);
+  max-height: clamp(110px, 24vh, 210px);
+}
+
+.cp-vsplash-logo-img {
+  grid-area: 1 / 1;
+  display: block;
+  max-width: min(74vw, 460px);
+  max-height: clamp(92px, 20vh, 180px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.cp-vsplash-logo-dim {
+  opacity: 0.18;
+  filter: grayscale(0.75) brightness(0.78);
+}
+
+.cp-vsplash-logo-fill {
+  opacity: 1;
+  will-change: clip-path;
+  filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.65));
+}
+
+.cp-vsplash-title-fallback {
+  grid-area: 1 / 1;
+  display: inline-block;
+  font-size: clamp(1.7rem, 4.5vw, 3.4rem);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+  max-width: 100%;
+  word-break: break-word;
+  color: #f8fafc;
+}
+
+.cp-vsplash-title-fallback.cp-vsplash-logo-dim {
+  opacity: 0.2;
+  color: #cbd5e1;
+}
+
+.cp-vsplash-status {
+  font-size: clamp(0.8rem, 1.1vw, 0.94rem);
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  color: rgba(255, 255, 255, 0.68);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.cp-vsplash-skip-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 0.48rem 1.05rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 120ms ease;
+}
+
+.cp-vsplash-skip-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(223, 255, 118, 0.52);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.cp-vsplash-skip-btn:active {
+  transform: translateY(0);
+}
+
+.cp-vsplash-skip-btn.hidden {
+  display: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-vsplash,
+  .cp-vsplash-skip-btn {
+    transition: none !important;
+  }
+}
+
+/* ---- Android APK: WebView oynatıcı üst/alt çubuklarının anlık görünmesini tamamen kapat ---- */
+html.cp-android-exoplayer #player-modal .player-cinema-bar,
+html.cp-android-exoplayer #player-modal .player-header,
+html.cp-android-exoplayer #player-modal .player-modal-header,
+html.cp-android-exoplayer #player-modal .player-top-bar,
+html.cp-android-exoplayer #player-modal .custom-player-controls,
+html.cp-android-exoplayer #player-modal #custom-player-controls,
+html.cp-android-exoplayer #player-modal .custom-screen-lock-btn,
+html.cp-android-exoplayer #player-modal .custom-screen-unlock-badge,
+html.cp-android-exoplayer #player-modal #custom-btn-screen-lock,
+html.cp-android-exoplayer #player-modal #custom-btn-screen-unlock,
+html.cp-android-exoplayer #player-modal .custom-center-controls,
+html.cp-android-exoplayer #player-modal .custom-video-controls,
+html.cp-android-exoplayer #player-modal .video-controls-bar,
+html.cp-android-exoplayer #player-modal .player-controls-overlay,
+html.cp-android-exoplayer #player-modal .player-bottom-controls,
+html.cp-android-exoplayer #player-modal .player-footer,
+html.cp-android-exoplayer #player-modal .player-stage-controls {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html.cp-android-exoplayer #player-modal,
+html.cp-android-exoplayer #player-modal .player-stage-wrapper,
+html.cp-android-exoplayer #player-modal #player-iframe-wrapper {
+  background: #000 !important;
+}
+
+/* ---- Birlikte İzle: Üst oynatıcı çubuğuyla çakışmayı önle ---- */
+#player-modal .player-cinema-bar {
+  z-index: 60 !important;
+}
+html.desktop-app #player-modal #player-smart-sources-bar {
+  display: none !important;
+}
+#player-modal .room-player-hud,
+#player-modal .room-player-cloud-hud {
+  top: 72px !important;
+  left: 16px !important;
+  right: auto !important;
+  z-index: 55 !important;
+}
+#player-modal .room-reaction-dock {
+  top: 72px !important;
+  right: 16px !important;
+  z-index: 55 !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Logo dolgusu: JS rAF'tan bamsz CSS animasyonu (APK WebView + masast) */
+@keyframes cpVsplashFill {
+  from { clip-path: inset(100% 0 0 0); -webkit-clip-path: inset(100% 0 0 0); }
+  to { clip-path: inset(0 0 0 0); -webkit-clip-path: inset(0 0 0 0); }
+}
+.cp-vsplash .cp-vsplash-logo-fill {
+  animation: cpVsplashFill 15s linear forwards;
+}
+
