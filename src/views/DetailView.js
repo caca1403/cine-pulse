@@ -761,12 +761,14 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
       // Bölüm kartı tıklaması (SeasonSelector): oynatıcı DOĞRUDAN o bölümle
       // açılır (kullanıcı 2026-11-14) — kaynak paneli/sekmesi yok; tarama ve
       // kaynak seçimi oynatıcının içinde otomatik.
-      container.addEventListener('cp:kaynak-bolum', (olay) => {
+      const onKaynakBolum = (olay) => {
         if (!container.isConnected) return;
         const sezonNo = Number(olay.detail?.sezon) || 1;
         const bolumNo = Number(olay.detail?.bolum) || 1;
         bolumOynat(sezonNo, bolumNo);
-      });
+      };
+      container.addEventListener('cp:kaynak-bolum', onKaynakBolum);
+      detailTemizlikKaydet(() => container.removeEventListener('cp:kaynak-bolum', onKaynakBolum));
 
       const backBtn = container.querySelector('#btn-detail-back');
       if (backBtn) {
@@ -797,7 +799,7 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
         try { aktifBolumKaynakAbort?.abort(); } catch (_) {}
         aktifBolumKaynakAbort = null;
       });
-      container.addEventListener('click', (ev) => {
+      const onEpSourcesClick = (ev) => {
         const srcBtn = ev.target?.closest?.('.btn-ep-sources');
         if (!srcBtn || !container.contains(srcBtn)) return;
         ev.preventDefault();
@@ -810,9 +812,11 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           bubbles: false,
           detail: { sezon, bolum, card, mode: 'play' }
         }));
-      }, true);
+      };
+      container.addEventListener('click', onEpSourcesClick, true);
+      detailTemizlikKaydet(() => container.removeEventListener('click', onEpSourcesClick, true));
 
-      container.addEventListener('cp:bolum-kaynak-ac', (olay) => {
+      const onBolumKaynakAc = (olay) => {
         if (!container.isConnected) return;
         const sezonNo = Number(olay.detail?.sezon) || 1;
         const bolumNo = Number(olay.detail?.bolum) || 1;
@@ -904,7 +908,10 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
               const alias = (labelFn ? labelFn(item, allRaw) : String(item.source || item.name || item.provider || 'Pulse'))
                 .replace(/\s*[·•].*$/, '').trim() || 'Pulse';
               const qual = kisaKalite(item.quality || item.kalite || item.label || '');
-              const k = `${cat}|${alias}|${qual}|${rawUrl.slice(0, 72)}`;
+              // Proxy URL'lerinin ilk 72 karakteri (http://127.0.0.1:PORT/api/hls_proxy?...)
+              // ayni oldugundan farkli akislar yanlis tekillestiriliyordu; tam URL tabanini veya item.id kullan.
+              const urlKey = rawUrl ? rawUrl.split('&ref=')[0].split('?token=')[0].slice(-140) : String(item.id || '');
+              const k = `${cat}|${alias}|${qual}|${urlKey}`;
               if (seen.has(k)) continue;
               seen.add(k);
               all.push({ item, cat, alias, qual, rawUrl });
@@ -936,6 +943,15 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           }
 
           gridEl.innerHTML = '';
+          if (!all.length) {
+            const emptyMsg = document.createElement('div');
+            emptyMsg.style.cssText = 'grid-column:1/-1;padding:12px 4px;font-size:0.84rem;color:rgba(148,163,184,0.88);';
+            emptyMsg.textContent = isComplete
+              ? 'Bu bölüm için oynatılabilir kaynak bulunamadı. Oynat tuşundan otomatik yedekleri deneyebilirsin.'
+              : 'Kaynaklar paralel taranıyor, bulunanlar anında listelenecek…';
+            gridEl.appendChild(emptyMsg);
+            return;
+          }
           for (const entry of all) {
             const isDub = entry.cat === 'dubbed';
             const isHd = /4k|2160|1080/i.test(entry.qual);
@@ -1002,6 +1018,18 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           }
         };
 
+        renderMerged();
+
+        // Tek bir yavaş sağlayıcı çekmeceyi sonsuza dek "Taranıyor…"da kilitlemesin;
+        // ancak providerAggregator'ın 42 sn'lik HDFC/canlı motor penceresini de erken kesmesin.
+        const hardStopTimer = window.setTimeout(() => {
+          if (ac?.signal?.aborted || !drawer.isConnected) return;
+          progDone = true;
+          addonDone = true;
+          renderMerged();
+        }, 44000);
+        ac?.signal?.addEventListener('abort', () => window.clearTimeout(hardStopTimer), { once: true });
+
         Promise.all([
           import('../services/kaynak/providerAggregator.js'),
           import('../services/kaynak/sourceLabels.js'),
@@ -1030,6 +1058,24 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
             }
           } catch (_) {}
 
+          // 1b) Daha önce ön-ısıtma / oynatıcı tarafından yazılmış sessionStorage önbelleğini anında göster (0 ms)
+          try {
+            const needle = oynatTur === 'movie' ? `movie_${id}` : `tv_${id}_s${sezonNo}_e${bolumNo}`;
+            for (let si = 0; si < sessionStorage.length; si += 1) {
+              const sk = sessionStorage.key(si);
+              if (!sk || !sk.startsWith('cp_streams_') || !sk.includes(needle)) continue;
+              const raw = sessionStorage.getItem(sk);
+              if (!raw) continue;
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed?.dubbed) && parsed.dubbed.length) progDub = parsed.dubbed;
+              if (Array.isArray(parsed?.subtitled) && parsed.subtitled.length) progSub = parsed.subtitled;
+              if (progDub.length || progSub.length) {
+                renderMerged();
+                break;
+              }
+            }
+          } catch (_) {}
+
           // 2) Eklenti + canlı kaynak havuzunu paralel tara
           if (eklMod?.eklentilerdeAra) {
             eklMod.eklentilerdeAra(
@@ -1047,7 +1093,7 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
             addonDone = true;
           }
 
-          // 3) Yerleşik + HDFC sağlayıcı taraması
+          // 3) Yerleşik + HDFC sağlayıcı taraması (mevcut sonuçları ezmeden birleştir)
           aggMod.getStreamingServersProgressive({
             type: oynatTur,
             tmdbId: id,
@@ -1062,14 +1108,14 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
             signal: ac?.signal,
             onUpdate: (p) => {
               if (ac?.signal?.aborted || !drawer.isConnected) return;
-              if (Array.isArray(p?.dubbed)) progDub = p.dubbed;
-              if (Array.isArray(p?.subtitled)) progSub = p.subtitled;
+              if (Array.isArray(p?.dubbed) && (p.dubbed.length || !progDub.length)) progDub = p.dubbed;
+              if (Array.isArray(p?.subtitled) && (p.subtitled.length || !progSub.length)) progSub = p.subtitled;
               if (p?.isComplete) progDone = true;
               renderMerged();
             },
           }).then((p) => {
-            if (Array.isArray(p?.dubbed)) progDub = p.dubbed;
-            if (Array.isArray(p?.subtitled)) progSub = p.subtitled;
+            if (Array.isArray(p?.dubbed) && (p.dubbed.length || !progDub.length)) progDub = p.dubbed;
+            if (Array.isArray(p?.subtitled) && (p.subtitled.length || !progSub.length)) progSub = p.subtitled;
             progDone = true;
             renderMerged();
           }).catch(() => {
@@ -1081,7 +1127,9 @@ export async function renderDetailView(typeOrObj = 'tv', maybeId) {
           addonDone = true;
           renderMerged();
         });
-      });
+      };
+      container.addEventListener('cp:bolum-kaynak-ac', onBolumKaynakAc);
+      detailTemizlikKaydet(() => container.removeEventListener('cp:bolum-kaynak-ac', onBolumKaynakAc));
 
       /* ISITMA (sessiz arka plan ön-ısıtma — üst hero'yu kirletmez) */
       try {

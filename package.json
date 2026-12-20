@@ -1,7 +1,7 @@
 {
   "name": "cinepulse-studio",
   "private": true,
-  "version": "2.5.6",
+  "version": "2.5.7",
   "description": "CinePulse Studio - yerli ve global kaynakli hibrit medya merkezi",
   "author": {
     "name": "CinePulse Studio",
@@ -179,5 +179,5 @@
       "runAfterFinish": true
     }
   },
-  "versionCode": 256
+  "versionCode": 257
 }

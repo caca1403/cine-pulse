@@ -596,8 +596,10 @@ export function attachMediaCardEvents(container) {
     if (activeExpandedCard && activeExpandedCard !== card) {
       collapseExpanded();
     }
-    // Dokunmatikte yalniz yatay raf (.card-rail) kartlari yana genisler
-    if (!card.closest?.('.card-rail')) return;
+    // Dokunmatikte yatay raf (.card-rail) ve izgara kartlari (Filmler, Diziler, Cizgi Film, Kesfet, Kitaplik) genisler
+    const isRailCard = Boolean(card.closest?.('.card-rail'));
+    const isGridCard = Boolean(card.closest?.('.media-grid, .discover-grid, .popular-grid, .library-grid'));
+    if (!isRailCard && !isGridCard) return;
     if (card.classList?.contains('is-expanded')) return;
     touchStartX = t.clientX;
     touchStartY = t.clientY;
@@ -609,7 +611,7 @@ export function attachMediaCardEvents(container) {
       if (uzunBasisTimer) { clearTimeout(uzunBasisTimer); uzunBasisTimer = null; }
       uzunBasisNokta = null;
       try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
-      expandCard(card, { alignForGrid: false, byTouch: true });
+      expandCard(card, { alignForGrid: isGridCard, byTouch: true });
       suppressCardNavigationUntil = Date.now() + 900;
     }, 220);
   }, { passive: true });
@@ -655,7 +657,8 @@ export function attachMediaCardEvents(container) {
         collapseExpanded();
       } else {
         try { if (navigator.vibrate) navigator.vibrate(6); } catch (_) {}
-        expandCard(targetCard, { alignForGrid: false, byTouch: true });
+        const isGridTarget = Boolean(targetCard.closest?.('.media-grid, .discover-grid, .popular-grid, .library-grid'));
+        expandCard(targetCard, { alignForGrid: isGridTarget, byTouch: true });
       }
       return;
     }
@@ -828,8 +831,8 @@ export function attachMediaCardEvents(container) {
     const hedef = e.target;
     const kart = hedef.closest && hedef.closest('.media-card');
     if (!kart || (hedef.closest && hedef.closest('button'))) return;
-    // Yatay raf kartlarinda uzun basis zaten kart genislemesine ayrilmistir
-    if (kart.closest && kart.closest('.card-rail')) return;
+    // Yatay raf ve izgara kartlarinda uzun basis zaten kart genislemesine ayrilmistir
+    if (kart.closest && kart.closest('.card-rail, .media-grid, .discover-grid, .popular-grid, .library-grid')) return;
     const p = e.touches[0];
     uzunBasisNokta = { x: p.clientX, y: p.clientY };
     if (uzunBasisTimer) clearTimeout(uzunBasisTimer);

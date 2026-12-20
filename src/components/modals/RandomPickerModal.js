@@ -272,7 +272,7 @@ export function openRandomPickerModal({ type = 'all' } = {}) {
     };
     winnerEl.querySelector('#lw3d-detail').onclick = () => {
       closeRandomPickerModal();
-      window.location.hash = `#/${mediaType}/${item.id}`;
+      window.location.hash = `#detail?type=${mediaType}&id=${item.id}`;
     };
   }
 

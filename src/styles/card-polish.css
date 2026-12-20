@@ -733,6 +733,94 @@
     transform: none !important;
   }
 
+  /* Izgara sayfalari (Filmler, Diziler, Cizgi Film, Anime, Kesfet, Populer, Kitaplik)
+     icin mobilde / dokunmatikte Netflix tarzi 16:9 yatay genisleyen onizleme */
+  .media-grid .media-card,
+  .discover-grid .media-card,
+  .popular-grid .media-card,
+  .library-grid .media-card {
+    position: relative;
+    overflow: visible !important;
+    content-visibility: visible !important;
+    contain: none !important;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+
+  .media-grid .media-card .card-poster-wrapper,
+  .discover-grid .media-card .card-poster-wrapper,
+  .popular-grid .media-card .card-poster-wrapper,
+  .library-grid .media-card .card-poster-wrapper {
+    position: relative;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: auto !important;
+    aspect-ratio: 2 / 3;
+    border-radius: 13px;
+    overflow: hidden;
+    background: #0b0e14;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    transition: width 260ms cubic-bezier(.22, 1, .36, 1),
+                height 260ms cubic-bezier(.22, 1, .36, 1),
+                transform 260ms cubic-bezier(.22, 1, .36, 1),
+                box-shadow 220ms ease,
+                border-color 220ms ease;
+  }
+
+  .media-grid .media-card.is-expanded,
+  .discover-grid .media-card.is-expanded,
+  .popular-grid .media-card.is-expanded,
+  .library-grid .media-card.is-expanded {
+    z-index: 200 !important;
+  }
+
+  .media-grid .media-card.is-expanded .card-poster-wrapper,
+  .discover-grid .media-card.is-expanded .card-poster-wrapper,
+  .popular-grid .media-card.is-expanded .card-poster-wrapper,
+  .library-grid .media-card.is-expanded .card-poster-wrapper {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: min(330px, 84vw);
+    height: min(198px, 50vw) !important;
+    aspect-ratio: 16 / 9;
+    transform: translate(-50%, -50%) scale(1.02);
+    border-color: rgba(255, 255, 255, 0.45);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(223, 255, 118, 0.38);
+    z-index: 201;
+  }
+
+  .media-grid .media-card.is-expanded.expand-align-left .card-poster-wrapper,
+  .discover-grid .media-card.is-expanded.expand-align-left .card-poster-wrapper,
+  .popular-grid .media-card.is-expanded.expand-align-left .card-poster-wrapper,
+  .library-grid .media-card.is-expanded.expand-align-left .card-poster-wrapper {
+    left: 0;
+    transform: translate(0, -50%) scale(1.02);
+  }
+
+  .media-grid .media-card.is-expanded.expand-align-right .card-poster-wrapper,
+  .discover-grid .media-card.is-expanded.expand-align-right .card-poster-wrapper,
+  .popular-grid .media-card.is-expanded.expand-align-right .card-poster-wrapper,
+  .library-grid .media-card.is-expanded.expand-align-right .card-poster-wrapper {
+    left: auto;
+    right: 0;
+    transform: translate(0, -50%) scale(1.02);
+  }
+
+  /* Izgara karti genislerken altta bosluk kaymasin */
+  .media-grid .media-card.is-expanded::before,
+  .discover-grid .media-card.is-expanded::before,
+  .popular-grid .media-card.is-expanded::before,
+  .library-grid .media-card.is-expanded::before {
+    content: '';
+    display: block;
+    aspect-ratio: 2 / 3;
+    width: 100%;
+  }
+
   /* Dokunmatikte yapiskan :hover / :focus-within kaynakli titremeyi engelle */
   .card-rail .media-card:not(.is-expanded):hover .card-poster-wrapper,
   .card-rail .media-card:not(.is-expanded):focus-within .card-poster-wrapper {
@@ -950,13 +1038,29 @@
 .card-touch-expand-btn .icon-collapse { display: none; }
 
 @media (hover: none), (pointer: coarse) {
-  .card-rail .media-card .card-touch-expand-btn {
+  .card-rail .media-card .card-touch-expand-btn,
+  .media-grid .media-card .card-touch-expand-btn,
+  .discover-grid .media-card .card-touch-expand-btn,
+  .popular-grid .media-card .card-touch-expand-btn,
+  .library-grid .media-card .card-touch-expand-btn {
     display: inline-flex;
   }
 }
 html.cp-android-app .card-rail .media-card .card-touch-expand-btn,
+html.cp-android-app .media-grid .media-card .card-touch-expand-btn,
+html.cp-android-app .discover-grid .media-card .card-touch-expand-btn,
+html.cp-android-app .popular-grid .media-card .card-touch-expand-btn,
+html.cp-android-app .library-grid .media-card .card-touch-expand-btn,
 body.native-android .card-rail .media-card .card-touch-expand-btn,
-.capacitor-android .card-rail .media-card .card-touch-expand-btn {
+body.native-android .media-grid .media-card .card-touch-expand-btn,
+body.native-android .discover-grid .media-card .card-touch-expand-btn,
+body.native-android .popular-grid .media-card .card-touch-expand-btn,
+body.native-android .library-grid .media-card .card-touch-expand-btn,
+.capacitor-android .card-rail .media-card .card-touch-expand-btn,
+.capacitor-android .media-grid .media-card .card-touch-expand-btn,
+.capacitor-android .discover-grid .media-card .card-touch-expand-btn,
+.capacitor-android .popular-grid .media-card .card-touch-expand-btn,
+.capacitor-android .library-grid .media-card .card-touch-expand-btn {
   display: inline-flex;
 }
 

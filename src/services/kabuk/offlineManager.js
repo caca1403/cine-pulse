@@ -16,6 +16,50 @@ let dbInstance = null;
 let activeOfflineObjectUrls = [];
 const activeOfflinePosterUrls = new Map();
 const pendingOfflinePosterJobs = new Map();
+const activeDownloads = new Map();
+const activeDownloadControllers = new Map();
+let lastProgressEmitAt = 0;
+
+function serializeDownloadEntry(entry) {
+  if (!entry) return null;
+  const { abortController, ...rest } = entry;
+  return { ...rest };
+}
+
+function emitOfflineProgress(entry, force = false) {
+  if (typeof window === 'undefined') return;
+  const now = Date.now();
+  if (!force && now - lastProgressEmitAt < 120) return;
+  lastProgressEmitAt = now;
+  window.dispatchEvent(new CustomEvent('cinepulse_offline_progress', {
+    detail: { key: entry?.key || '', entry: serializeDownloadEntry(entry) }
+  }));
+}
+
+export function getActiveOfflineDownloads() {
+  return Array.from(activeDownloads.values())
+    .map(serializeDownloadEntry)
+    .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+}
+
+export function cancelOfflineDownload(key) {
+  const ctrl = activeDownloadControllers.get(String(key || ''));
+  if (ctrl) {
+    try { ctrl.abort(); } catch (_) {}
+    return true;
+  }
+  return false;
+}
+
+export function dismissOfflineDownloadEntry(key) {
+  const k = String(key || '');
+  const entry = activeDownloads.get(k);
+  if (!entry || entry.state === 'downloading') return false;
+  activeDownloads.delete(k);
+  activeDownloadControllers.delete(k);
+  emitOfflineProgress({ key: k, state: 'dismissed' }, true);
+  return true;
+}
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 120000) {
   const controller = new AbortController();
@@ -254,7 +298,11 @@ export function resolvePlaylistUrl(uri, baseUrl) {
   try {
     const parsed = extractTargetAndRef(baseUrl);
     const resolvedUpstream = new URL(cleanUri, parsed.target || baseUrl).href;
-    if (resolvedUpstream.includes('/api/hls_proxy?')) return resolvedUpstream;
+    if (resolvedUpstream.includes('/api/hls_proxy?')) {
+      const inner = extractTargetAndRef(resolvedUpstream);
+      if (inner.target) return buildProxyUrl(inner.target, inner);
+      return apiUrl(new URL(resolvedUpstream).pathname + new URL(resolvedUpstream).search);
+    }
     return buildProxyUrl(resolvedUpstream, parsed);
   } catch (_) {
     return cleanUri;
@@ -262,9 +310,14 @@ export function resolvePlaylistUrl(uri, baseUrl) {
 }
 
 function getOfflineFetchUrl(streamUrl, customHeaders = null) {
+  if (!streamUrl || typeof streamUrl !== 'string') return streamUrl;
+  if (streamUrl.startsWith('/api/hls_proxy?')) {
+    const inner = extractTargetAndRef(streamUrl);
+    if (inner.target) return buildProxyUrl(inner.target, inner);
+    return apiUrl(streamUrl);
+  }
   if (streamUrl.startsWith('/api/')) return apiUrl(streamUrl);
   if (!/^https?:\/\//i.test(streamUrl)) return streamUrl;
-  if (streamUrl.includes('/api/hls_proxy?')) return streamUrl;
   const parsed = extractTargetAndRef(streamUrl);
   if (customHeaders && typeof customHeaders === 'object') {
     const ref = customHeaders.Referer || customHeaders.referer || null;
@@ -362,7 +415,8 @@ async function saveHlsResource(cache, key, index, url, onProgress, progress, sig
   });
   progress.loaded += blob.size;
   progress.done += 1;
-  onProgress({ percent: 0, loaded: progress.loaded, total: 0, done: progress.done, count: progress.count, status: `${progress.done}/${progress.count} parça alındı` });
+  const livePct = progress.count > 0 ? Math.min(98, Math.max(5, Math.round((progress.done / progress.count) * 100))) : 0;
+  onProgress({ percent: livePct, loaded: progress.loaded, total: 0, done: progress.done, count: progress.count, status: `${progress.done}/${progress.count} parça alındı` });
   return blob.size;
 }
 
@@ -594,6 +648,58 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
   }
 
   const key = getItemKey(tmdbId, season, episode);
+  const internalController = new AbortController();
+  if (signal) {
+    if (signal.aborted) internalController.abort();
+    else signal.addEventListener('abort', () => internalController.abort(), { once: true });
+  }
+  const effectiveSignal = internalController.signal;
+  activeDownloadControllers.set(key, internalController);
+  const liveEntry = {
+    key,
+    tmdbId: String(tmdbId),
+    type: type || 'tv',
+    title: title || 'İsimsiz İçerik',
+    seriesTitle: seriesTitle || '',
+    poster: poster || '',
+    backdrop: backdrop || '',
+    season: season !== null && season !== undefined ? Number(season) : null,
+    episode: episode !== null && episode !== undefined ? Number(episode) : null,
+    percent: 0,
+    loaded: 0,
+    total: 0,
+    status: 'Başlatılıyor…',
+    state: 'downloading',
+    error: '',
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    speedBps: 0
+  };
+  activeDownloads.set(key, liveEntry);
+  emitOfflineProgress(liveEntry, true);
+
+  let lastSampleAt = Date.now();
+  let lastSampleBytes = 0;
+  const reportProgress = (info = {}) => {
+    const now = Date.now();
+    const loaded = Number(info.loaded ?? liveEntry.loaded) || 0;
+    const total = Number(info.total ?? liveEntry.total) || 0;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(info.percent ?? liveEntry.percent) || 0)));
+    const dt = (now - lastSampleAt) / 1000;
+    if (dt >= 0.4 && loaded > lastSampleBytes) {
+      liveEntry.speedBps = Math.round((loaded - lastSampleBytes) / dt);
+      lastSampleAt = now;
+      lastSampleBytes = loaded;
+    }
+    liveEntry.percent = pct;
+    liveEntry.loaded = loaded;
+    liveEntry.total = total;
+    liveEntry.status = info.status || liveEntry.status;
+    liveEntry.updatedAt = now;
+    emitOfflineProgress(liveEntry, pct === 100 || pct <= 5);
+    try { onProgress(info); } catch (_) {}
+  };
+
   const cacheUrl = `/offline/${key}`;
   const posterCacheKey = poster
     ? (type === 'tv' ? `series_${tmdbId}` : `media_${key}`)
@@ -603,11 +709,11 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     : Promise.resolve(false);
 
   const safeStreamUrl = getOfflineFetchUrl(streamUrl, headers);
-  onProgress({ percent: 5, loaded: 0, total: 0, status: 'Başlatılıyor...' });
+  reportProgress({ percent: 5, loaded: 0, total: 0, status: 'Başlatılıyor…' });
 
   try {
-    if (signal?.aborted) throw new Error('İndirme iptal edildi');
-    const response = await fetchWithTimeout(safeStreamUrl, { cache: 'no-store', signal });
+    if (effectiveSignal.aborted) throw new Error('İndirme iptal edildi');
+    const response = await fetchWithTimeout(safeStreamUrl, { cache: 'no-store', signal: effectiveSignal });
     if (!response.ok) throw new Error(`İndirme başarısız (${response.status})`);
 
     const contentType = response.headers.get('content-type') || '';
@@ -616,12 +722,12 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
       const firstText = await response.text();
       if (!firstText.includes('#EXTM3U')) throw new Error('Kaynak geçerli HLS video akışı döndürmedi.');
       const cache = desktopStore ? null : await caches.open(CACHE_NAME);
-      const bundle = await downloadHlsBundle(cache, key, response, firstText, onProgress, signal);
+      const bundle = await downloadHlsBundle(cache, key, response, firstText, reportProgress, effectiveSignal);
       if (!bundle || !bundle.sizeBytes || bundle.sizeBytes < 32 * 1024) {
         throw new Error('İndirilen akış boş veya oynatılamaz; başka bir kaynak seçin.');
       }
       if (posterCacheKey) {
-        onProgress({ percent: 99, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Afiş çevrimdışı kullanıma kaydediliyor…' });
+        reportProgress({ percent: 99, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Afiş çevrimdışı kullanıma kaydediliyor…' });
         await posterSave;
       }
       const db = await openDB();
@@ -635,7 +741,10 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
         const req = db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(itemRecord);
         req.onsuccess = resolve; req.onerror = () => reject(req.error);
       });
-      onProgress({ percent: 100, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Tamamlandı' });
+      liveEntry.state = 'done';
+      reportProgress({ percent: 100, loaded: bundle.sizeBytes, total: bundle.sizeBytes, status: 'Tamamlandı' });
+      activeDownloads.delete(key);
+      activeDownloadControllers.delete(key);
       window.dispatchEvent(new CustomEvent('cinepulse_offline_changed', { detail: { action: 'add', key } }));
       return true;
     }
@@ -652,17 +761,13 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
       const reader = response.body.getReader();
       const chunks = [];
       while (true) {
-        if (signal?.aborted) throw new Error('İndirme iptal edildi');
+        if (effectiveSignal.aborted) throw new Error('İndirme iptal edildi');
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
         loaded += value.length;
         const percent = Math.min(99, Math.round((loaded / total) * 100));
-        onProgress({ percent, loaded, total, status: `%${percent} indiriliyor...` });
-        // Some providers send the complete Content-Length but leave the
-        // connection open, so reader.read() never returns `done: true`.
-        // The declared byte count is authoritative; close the reader and
-        // continue committing the completed file once all bytes arrived.
+        reportProgress({ percent, loaded, total, status: `%${percent} indiriliyor…` });
         if (loaded >= total) {
           reader.cancel().catch(() => {});
           break;
@@ -673,21 +778,21 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
       const reader = response.body.getReader();
       const chunks = [];
       while (true) {
-        if (signal?.aborted) throw new Error('İndirme iptal edildi');
+        if (effectiveSignal.aborted) throw new Error('İndirme iptal edildi');
         const { done, value } = await reader.read();
         if (done) break;
         chunks.push(value);
         loaded += value.length;
-        onProgress({ percent: 0, loaded, total: 0, status: `${formatBytes(loaded)} alındı` });
+        reportProgress({ percent: 0, loaded, total: 0, status: `${formatBytes(loaded)} alındı` });
       }
       blob = new Blob(chunks, { type: response.headers.get('content-type') || 'video/mp4' });
     } else {
       blob = await response.blob();
       loaded = blob.size;
-      onProgress({ percent: 0, loaded, total: 0, status: `${formatBytes(loaded)} alındı` });
+      reportProgress({ percent: 0, loaded, total: 0, status: `${formatBytes(loaded)} alındı` });
     }
 
-    if (signal?.aborted) throw new Error('İndirme iptal edildi');
+    if (effectiveSignal.aborted) throw new Error('İndirme iptal edildi');
     if (!blob || blob.size < 64 * 1024) {
       throw new Error('İndirilen dosya çok küçük veya geçersiz; başka bir kaynak seçin.');
     }
@@ -700,7 +805,7 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
     } catch (chkErr) {
       if (chkErr?.message?.includes('HTML/hata')) throw chkErr;
     }
-    onProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'İndirme tamamlandı, cihaz depolamasına yazılıyor…' });
+    reportProgress({ percent: 99, loaded: blob.size, total: total || blob.size, status: 'Cihaz depolamasına yazılıyor…' });
 
     const cache = desktopStore ? null : await caches.open(CACHE_NAME);
     await storeOfflineBlob({
@@ -744,11 +849,26 @@ export async function startOfflineDownload(mediaData, onProgress = () => {}, sig
       req.onerror = () => reject(req.error);
     });
 
-    onProgress({ percent: 100, loaded: blob.size, total: blob.size, status: 'Tamamlandı' });
+    liveEntry.state = 'done';
+    reportProgress({ percent: 100, loaded: blob.size, total: blob.size, status: 'Tamamlandı' });
+    activeDownloads.delete(key);
+    activeDownloadControllers.delete(key);
     window.dispatchEvent(new CustomEvent('cinepulse_offline_changed', { detail: { action: 'add', key } }));
     return true;
   } catch (err) {
     console.error('Offline download failed:', err);
+    activeDownloadControllers.delete(key);
+    const isCancel = effectiveSignal.aborted || /iptal/i.test(String(err?.message || ''));
+    if (isCancel) {
+      activeDownloads.delete(key);
+      emitOfflineProgress({ key, state: 'cancelled' }, true);
+    } else {
+      liveEntry.state = 'error';
+      liveEntry.error = err?.message || 'İndirme başarısız.';
+      liveEntry.status = liveEntry.error;
+      liveEntry.updatedAt = Date.now();
+      emitOfflineProgress(liveEntry, true);
+    }
     try {
       if (desktopStore) {
         await window.CinePulseDesktop.offlineDelete({ key });
