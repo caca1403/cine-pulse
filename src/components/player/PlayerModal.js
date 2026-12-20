@@ -380,8 +380,11 @@ export async function openPlayerModal({
   // Closing a previous player releases all cached blob URLs. Create the new
   // playback URL only after that cleanup so the downloaded source stays alive.
   if (offlineSavedItem || offlinePlaybackUrl) {
-    if (offlinePlaybackUrl) releaseDownloadedPlaybackUrls();
-    const localUrl = await getDownloadedPlaybackUrl(tmdbId, season, episode);
+    let localUrl = offlinePlaybackUrl;
+    if (!localUrl || offlineSavedItem) {
+      releaseDownloadedPlaybackUrls();
+      localUrl = await getDownloadedPlaybackUrl(tmdbId, season, episode);
+    }
     if (!localUrl) {
       showToast('İndirilen video bulunamadı. İndirilenler listesini yenileyin.', 'error');
       return;

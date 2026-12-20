@@ -2386,6 +2386,78 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ============ HLS & Video Proxy Endpoint (Bypasses Referer & Origin Blocks) ============
+  // ── Çevrimdışı dosya akışı (0 MB RAM, Range destekli, 2 GB+ güvenli) ──────
+  if (reqUrl.pathname.startsWith('/api/offline_file/')) {
+    try {
+      const parts = reqUrl.pathname.slice('/api/offline_file/'.length).split('/').filter(Boolean).map(p => {
+        try { return decodeURIComponent(p); } catch (_) { return p; }
+      });
+      if (parts.length !== 2) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Invalid offline path');
+        return;
+      }
+      const safeKey = parts[0].replace(/[^a-zA-Z0-9_.-]/g, '_');
+      const safeName = parts[1].replace(/[^a-zA-Z0-9_.-]/g, '_');
+      if (!safeKey || !safeName || safeKey.includes('..') || safeName.includes('..')) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
+      const filePath = path.join(MEDIA_DIR, 'offline', safeKey, safeName);
+      if (!fs.existsSync(filePath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('Offline file not found');
+        return;
+      }
+      const stat = fs.statSync(filePath);
+      const total = stat.size;
+      const range = req.headers.range;
+      let contentType = 'application/octet-stream';
+      if (/\.m3u8$/i.test(safeName)) contentType = 'application/vnd.apple.mpegurl';
+      else if (/\.mp4$/i.test(safeName) || safeName === 'media.bin') contentType = 'video/mp4';
+      else if (/\.bin$/i.test(safeName)) {
+        // MPEG-TS (0x47) ise video/mp2t, AES anahtari (16 bayt) ise octet-stream
+        contentType = total === 16 ? 'application/octet-stream' : 'video/mp2t';
+      }
+      const baseHeaders = {
+        'Content-Type': contentType,
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+        'Cache-Control': 'no-store'
+      };
+      if (range) {
+        const m = String(range).match(/bytes=(\d*)-(\d*)/);
+        if (m) {
+          const start = m[1] ? Math.max(0, parseInt(m[1], 10)) : 0;
+          const end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+          if (start >= total || start > end) {
+            res.writeHead(416, { ...baseHeaders, 'Content-Range': `bytes */${total}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, {
+            ...baseHeaders,
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Content-Length': String(end - start + 1)
+          });
+          if (req.method === 'HEAD') { res.end(); return; }
+          fs.createReadStream(filePath, { start, end }).pipe(res);
+          return;
+        }
+      }
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': String(total) });
+      if (req.method === 'HEAD') { res.end(); return; }
+      fs.createReadStream(filePath).pipe(res);
+      return;
+    } catch (err) {
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end(String(err?.message || err));
+      return;
+    }
+  }
+
   if (reqUrl.pathname === '/hls_proxy' || reqUrl.pathname === '/api/hls_proxy') {
     const rawTarget = reqUrl.searchParams.get('url') || '';
     const rawRef = reqUrl.searchParams.get('ref') || '';

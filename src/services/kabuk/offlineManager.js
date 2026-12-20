@@ -420,28 +420,110 @@ async function saveHlsResource(cache, key, index, url, onProgress, progress, sig
   return blob.size;
 }
 
+function pickMasterAudioVariant(text, baseUrl, preferredGroupId = '') {
+  const lines = text.split(/\r?\n/);
+  const audios = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith('#EXT-X-MEDIA:') || !/TYPE=AUDIO/i.test(line)) continue;
+    const uriM = line.match(/URI="([^"]+)"/i);
+    if (!uriM) continue;
+    const groupM = line.match(/GROUP-ID="([^"]+)"/i);
+    const groupId = groupM ? groupM[1] : '';
+    if (preferredGroupId && groupId && groupId !== preferredGroupId) continue;
+    const langM = line.match(/LANGUAGE="([^"]+)"/i);
+    const nameM = line.match(/NAME="([^"]+)"/i);
+    const lang = (langM ? langM[1] : '').toLowerCase();
+    const name = (nameM ? nameM[1] : '').toLowerCase();
+    const isDefault = /DEFAULT=YES/i.test(line);
+    const isTr = /^(tr|tur)/.test(lang) || /t[uü]rk|dublaj|\btr\b/.test(name);
+    audios.push({
+      url: resolvePlaylistUrl(uriM[1].trim(), baseUrl),
+      groupId: groupId || 'aud',
+      lang: lang || (isTr ? 'tr' : 'und'),
+      name: nameM ? nameM[1] : (isTr ? 'Türkçe' : 'Ses'),
+      isDefault,
+      isTr
+    });
+  }
+  if (!audios.length) return null;
+  audios.sort((a, b) => {
+    if (a.isTr !== b.isTr) return a.isTr ? -1 : 1;
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    return 0;
+  });
+  return audios[0];
+}
+
+function pickMasterSubtitleVariant(text, baseUrl) {
+  const lines = text.split(/\r?\n/);
+  const subs = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith('#EXT-X-MEDIA:') || !/TYPE=SUBTITLES/i.test(line)) continue;
+    const uriM = line.match(/URI="([^"]+)"/i);
+    if (!uriM) continue;
+    const groupM = line.match(/GROUP-ID="([^"]+)"/i);
+    const langM = line.match(/LANGUAGE="([^"]+)"/i);
+    const nameM = line.match(/NAME="([^"]+)"/i);
+    const lang = (langM ? langM[1] : '').toLowerCase();
+    const name = (nameM ? nameM[1] : '').toLowerCase();
+    const isTr = /^(tr|tur)/.test(lang) || /t[uü]rk|\btr\b/.test(name);
+    const isDefault = /DEFAULT=YES/i.test(line);
+    subs.push({
+      url: resolvePlaylistUrl(uriM[1].trim(), baseUrl),
+      groupId: groupM ? groupM[1] : 'subs',
+      lang: lang || (isTr ? 'tr' : 'und'),
+      name: nameM ? nameM[1] : (isTr ? 'Türkçe' : 'Altyazı'),
+      isTr,
+      isDefault
+    });
+  }
+  if (!subs.length) return null;
+  subs.sort((a, b) => {
+    if (a.isTr !== b.isTr) return a.isTr ? -1 : 1;
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    return 0;
+  });
+  return subs[0];
+}
+
 function getMasterVariant(text, baseUrl) {
   const lines = text.split(/\r?\n/);
   const variants = [];
   for (let i = 0; i < lines.length; i += 1) {
     if (!lines[i].startsWith('#EXT-X-STREAM-INF:')) continue;
-    const bandwidth = Number(lines[i].match(/(?:AVERAGE-)?BANDWIDTH=(\d+)/)?.[1]) || 0;
-    const uri = lines.slice(i + 1).find(line => line && !line.startsWith('#'));
-    if (uri) variants.push({ bandwidth, url: resolvePlaylistUrl(uri.trim(), baseUrl) });
+    const line = lines[i];
+    const bandwidth = Number(line.match(/(?:AVERAGE-)?BANDWIDTH=(\d+)/)?.[1]) || 0;
+    const audioGroupM = line.match(/AUDIO="([^"]+)"/i);
+    const resM = line.match(/RESOLUTION=(\d+x\d+)/i);
+    const codecsM = line.match(/CODECS="([^"]+)"/i);
+    const uri = lines.slice(i + 1).find(l => l && !l.startsWith('#'));
+    if (uri) {
+      variants.push({
+        bandwidth,
+        audioGroup: audioGroupM ? audioGroupM[1] : '',
+        resolution: resM ? resM[1] : '',
+        codecs: codecsM ? codecsM[1] : '',
+        url: resolvePlaylistUrl(uri.trim(), baseUrl)
+      });
+    }
   }
   if (!variants.length) return null;
-  // Pick optimal mobile bandwidth ~1.8Mbps to 3Mbps (not excessive 4K/10Mbps that exhausts memory)
   variants.sort((a, b) => {
     const targetBw = 2200000;
     return Math.abs(a.bandwidth - targetBw) - Math.abs(b.bandwidth - targetBw);
   });
-  return variants[0]?.url || null;
+  return variants[0] || null;
 }
 
 async function downloadHlsBundle(cache, key, response, firstText, onProgress, signal = null) {
   let playlistUrl = response.url || response.url;
   let playlistText = firstText;
-  let mediaUrl = getMasterVariant(playlistText, playlistUrl);
+  let selectedVariant = getMasterVariant(playlistText, playlistUrl);
+  let selectedAudio = selectedVariant ? pickMasterAudioVariant(playlistText, playlistUrl, selectedVariant.audioGroup) : null;
+  let selectedSub = pickMasterSubtitleVariant(playlistText, playlistUrl);
+  let mediaUrl = selectedVariant?.url || null;
   let depth = 0;
   while (mediaUrl && depth < 3) {
     if (signal?.aborted) throw new Error('İndirme iptal edildi');
@@ -450,48 +532,150 @@ async function downloadHlsBundle(cache, key, response, firstText, onProgress, si
     if (!mediaResponse.ok) throw new Error(`Bölüm listesi alınamadı (HTTP ${mediaResponse.status})`);
     playlistUrl = mediaResponse.url || mediaUrl;
     playlistText = await mediaResponse.text();
-    mediaUrl = getMasterVariant(playlistText, playlistUrl);
+    const nextVariant = getMasterVariant(playlistText, playlistUrl);
+    if (nextVariant) {
+      selectedVariant = nextVariant;
+      if (!selectedAudio) selectedAudio = pickMasterAudioVariant(playlistText, playlistUrl, nextVariant.audioGroup);
+      mediaUrl = nextVariant.url;
+    } else {
+      mediaUrl = null;
+    }
   }
   if (!playlistText.includes('#EXT-X-ENDLIST')) {
     playlistText += '\n#EXT-X-ENDLIST\n';
   }
   if (playlistText.includes('#EXT-X-BYTERANGE')) throw new Error('Bu kaynak parçalı byte aralığı kullanıyor; başka bir yayın hattı seçin.');
 
-  const lines = playlistText.split(/\r?\n/);
-  const itemsToFetch = [];
-  const rewritten = [];
-  let resourceIndex = 0;
-
-  for (const line of lines) {
-    if (!line) { rewritten.push(line); continue; }
-    if (line.startsWith('#EXT-X-BYTERANGE')) throw new Error('Bu kaynak parçalı byte aralığı kullanıyor; başka bir yayın hattı seçin.');
-    if (line.startsWith('#EXT-X-KEY:') || line.startsWith('#EXT-X-MAP:')) {
-      const match = line.match(/URI="([^"]+)"/);
-      if (match) {
-        const idx = resourceIndex++;
-        const resUrl = resolvePlaylistUrl(match[1], playlistUrl);
-        itemsToFetch.push({ index: idx, url: resUrl });
-        rewritten.push(line.replace(match[0], `URI="__CP_OFFLINE_RESOURCE_${idx}__"`));
-      } else {
-        rewritten.push(line);
+  let audioPlaylistUrl = '';
+  let audioPlaylistText = '';
+  if (selectedAudio?.url) {
+    try {
+      const audRes = await fetchWithTimeout(selectedAudio.url, { cache: 'no-store', signal });
+      if (audRes.ok) {
+        const audTxt = await audRes.text();
+        if (audTxt.includes('#EXTM3U') && !audTxt.includes('#EXT-X-BYTERANGE')) {
+          audioPlaylistUrl = audRes.url || selectedAudio.url;
+          audioPlaylistText = audTxt.includes('#EXT-X-ENDLIST') ? audTxt : `${audTxt}\n#EXT-X-ENDLIST\n`;
+        }
       }
-      continue;
+    } catch (_) {}
+  }
+
+  let subPlaylistUrl = '';
+  let subPlaylistText = '';
+  if (selectedSub?.url) {
+    try {
+      const subRes = await fetchWithTimeout(selectedSub.url, { cache: 'no-store', signal });
+      if (subRes.ok) {
+        const subTxt = await subRes.text();
+        if (subTxt.includes('#EXTM3U') && !subTxt.includes('#EXT-X-BYTERANGE')) {
+          subPlaylistUrl = subRes.url || selectedSub.url;
+          subPlaylistText = subTxt.includes('#EXT-X-ENDLIST') ? subTxt : `${subTxt}\n#EXT-X-ENDLIST\n`;
+        }
+      }
+    } catch (_) {}
+  }
+
+  const itemsToFetch = [];
+  let resourceIndex = 0;
+  const rewriteMedia = (rawText, baseUrl) => {
+    const out = [];
+    for (const line of rawText.split(/\r?\n/)) {
+      if (!line) { out.push(line); continue; }
+      if (line.startsWith('#EXT-X-BYTERANGE')) throw new Error('Bu kaynak parçalı byte aralığı kullanıyor; başka bir yayın hattı seçin.');
+      if (line.startsWith('#EXT-X-KEY:') || line.startsWith('#EXT-X-MAP:')) {
+        const match = line.match(/URI="([^"]+)"/);
+        if (match) {
+          const idx = resourceIndex++;
+          itemsToFetch.push({ index: idx, url: resolvePlaylistUrl(match[1], baseUrl) });
+          out.push(line.replace(match[0], `URI="__CP_OFFLINE_RESOURCE_${idx}__"`));
+        } else {
+          out.push(line);
+        }
+        continue;
+      }
+      if (!line.startsWith('#')) {
+        const idx = resourceIndex++;
+        itemsToFetch.push({ index: idx, url: resolvePlaylistUrl(line.trim(), baseUrl) });
+        out.push(`__CP_OFFLINE_RESOURCE_${idx}__`);
+      } else {
+        out.push(line);
+      }
     }
-    if (!line.startsWith('#')) {
-      const idx = resourceIndex++;
-      const resUrl = resolvePlaylistUrl(line.trim(), playlistUrl);
-      itemsToFetch.push({ index: idx, url: resUrl });
-      rewritten.push(`__CP_OFFLINE_RESOURCE_${idx}__`);
-    } else {
-      rewritten.push(line);
+    return out.join('\n');
+  };
+
+  const rewrittenVideo = rewriteMedia(playlistText, playlistUrl);
+  let finalPlaylistTemplate = rewrittenVideo;
+  const extraKeys = [];
+
+  // Ayrı ses ve/veya altyazı akışı varsa (Pulse Prime / Zirve / Çift vb.) hepsini indirip
+  // yerel master #EXTM3U içine bağla ki indirilen dosya ASLA sessiz veya altyazısız kalmasın.
+  if ((audioPlaylistText && selectedAudio) || (subPlaylistText && selectedSub)) {
+    const vIdx = resourceIndex++;
+    await storeOfflineBlob({
+      cache,
+      legacyRequest: hasDesktopOfflineStore() ? null : cacheRequest(key, vIdx),
+      key,
+      name: `res_${vIdx}.bin`,
+      blob: new Blob([rewrittenVideo], { type: 'application/vnd.apple.mpegurl' }),
+      contentType: 'application/vnd.apple.mpegurl'
+    });
+    extraKeys.push(vIdx);
+
+    const masterLines = ['#EXTM3U', '#EXT-X-VERSION:3'];
+    const attrs = [`BANDWIDTH=${Math.max(100000, selectedVariant?.bandwidth || 2200000)}`];
+
+    if (audioPlaylistText && selectedAudio) {
+      const rewrittenAudio = rewriteMedia(audioPlaylistText, audioPlaylistUrl);
+      const aIdx = resourceIndex++;
+      await storeOfflineBlob({
+        cache,
+        legacyRequest: hasDesktopOfflineStore() ? null : cacheRequest(key, aIdx),
+        key,
+        name: `res_${aIdx}.bin`,
+        blob: new Blob([rewrittenAudio], { type: 'application/vnd.apple.mpegurl' }),
+        contentType: 'application/vnd.apple.mpegurl'
+      });
+      extraKeys.push(aIdx);
+      const safeGrp = String(selectedAudio.groupId || 'aud').replace(/"/g, '');
+      const safeLang = String(selectedAudio.lang || 'tr').replace(/"/g, '');
+      const safeName = String(selectedAudio.name || 'Ses').replace(/"/g, '');
+      masterLines.push(`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="${safeGrp}",NAME="${safeName}",LANGUAGE="${safeLang}",DEFAULT=YES,AUTOSELECT=YES,URI="__CP_OFFLINE_RESOURCE_${aIdx}__"`);
+      attrs.push(`AUDIO="${safeGrp}"`);
     }
+
+    if (subPlaylistText && selectedSub) {
+      const rewrittenSub = rewriteMedia(subPlaylistText, subPlaylistUrl);
+      const sIdx = resourceIndex++;
+      await storeOfflineBlob({
+        cache,
+        legacyRequest: hasDesktopOfflineStore() ? null : cacheRequest(key, sIdx),
+        key,
+        name: `res_${sIdx}.bin`,
+        blob: new Blob([rewrittenSub], { type: 'application/vnd.apple.mpegurl' }),
+        contentType: 'application/vnd.apple.mpegurl'
+      });
+      extraKeys.push(sIdx);
+      const safeSubGrp = String(selectedSub.groupId || 'subs').replace(/"/g, '');
+      const safeSubLang = String(selectedSub.lang || 'tr').replace(/"/g, '');
+      const safeSubName = String(selectedSub.name || 'Altyazı').replace(/"/g, '');
+      masterLines.push(`#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="${safeSubGrp}",NAME="${safeSubName}",LANGUAGE="${safeSubLang}",DEFAULT=YES,AUTOSELECT=YES,URI="__CP_OFFLINE_RESOURCE_${sIdx}__"`);
+      attrs.push(`SUBTITLES="${safeSubGrp}"`);
+    }
+
+    if (selectedVariant?.resolution) attrs.push(`RESOLUTION=${selectedVariant.resolution}`);
+    if (selectedVariant?.codecs) attrs.push(`CODECS="${selectedVariant.codecs}"`);
+    masterLines.push(`#EXT-X-STREAM-INF:${attrs.join(',')}`, `__CP_OFFLINE_RESOURCE_${vIdx}__`);
+    finalPlaylistTemplate = masterLines.join('\n');
   }
 
   const resourceCount = itemsToFetch.length;
   if (!resourceCount) throw new Error('Bu bölümde indirilebilir video parçası bulunamadı.');
 
   const progress = { done: 0, count: resourceCount, loaded: 0 };
-  const resourceKeys = itemsToFetch.map(item => item.index);
+  const resourceKeys = [...itemsToFetch.map(item => item.index), ...extraKeys];
+  onProgress({ percent: 5, loaded: 0, total: 0, done: 0, count: resourceCount, status: audioPlaylistText ? `Video + ses indiriliyor (${resourceCount} parça)…` : `${resourceCount} parça indiriliyor…` });
 
   // Parallel pool with 4 concurrent workers
   const CONCURRENCY = 4;
@@ -508,7 +692,7 @@ async function downloadHlsBundle(cache, key, response, firstText, onProgress, si
   const workers = Array.from({ length: Math.min(CONCURRENCY, itemsToFetch.length) }, () => worker());
   await Promise.all(workers);
 
-  return { playlistTemplate: rewritten.join('\n'), resourceKeys, sizeBytes: progress.loaded };
+  return { playlistTemplate: finalPlaylistTemplate, resourceKeys, sizeBytes: progress.loaded };
 }
 
 function openDB() {
@@ -592,6 +776,16 @@ export async function getDownloadedPlaybackUrl(tmdbId, season = null, episode = 
     const cache = desktopStore ? null : await caches.open(CACHE_NAME);
     if (record.mediaKind === 'hls') {
       let manifest = record.playlistTemplate || '';
+      if (desktopStore) {
+        // Masaüstünde 2 GB+ HLS arşivlerini IPC ile RAM'e okumak yerine doğrudan yerel HTTP sidecar'dan akıt (0 MB RAM, anında açılış).
+        for (const index of record.resourceKeys || []) {
+          const segUrl = apiUrl(`/api/offline_file/${encodeURIComponent(key)}/res_${index}.bin`);
+          manifest = manifest.replaceAll(`__CP_OFFLINE_RESOURCE_${index}__`, segUrl);
+        }
+        const url = URL.createObjectURL(new Blob([manifest], { type: 'application/vnd.apple.mpegurl' }));
+        activeOfflineObjectUrls.push(url);
+        return url;
+      }
       for (const index of record.resourceKeys || []) {
         const blob = await readOfflineBlob({
           cache,
@@ -608,6 +802,9 @@ export async function getDownloadedPlaybackUrl(tmdbId, season = null, episode = 
       const url = URL.createObjectURL(new Blob([manifest], { type: 'application/vnd.apple.mpegurl' }));
       activeOfflineObjectUrls.push(url);
       return url;
+    }
+    if (desktopStore) {
+      return apiUrl(`/api/offline_file/${encodeURIComponent(key)}/media.bin`);
     }
     const blob = await readOfflineBlob({
       cache,

@@ -1,27 +1,19 @@
-## CinePulse v2.5.7 (versionCode 257)
+## CinePulse v2.5.8 (versionCode 258)
 
-### Detay Sayfası Kaynak Çekmecesi (EXE ve APK)
-- **Yinelenen Dinleyici Koruması (`src/views/DetailView.js`):**
-  - `#main-content` kapsayıcısına eklenen `click` (`.btn-ep-sources`), `cp:bolum-kaynak-ac` ve `cp:kaynak-bolum` dinleyicileri `detailTemizlikKaydet(...)` ile temizlenerek ardışık içerik açılışlarında çekmecenin aynı tıklamada açılıp kapanması giderildi.
-- **Tam Kaynak Listesi ve Hızlı Tohumlama (`src/views/DetailView.js`):**
-  - Proxy URL'lerinin ilk 72 karakteri üzerinden yapılan hatalı tekilleştirme kaldırıldı; `&ref=` / `?token=` öncesi URL sonu ve `item.id` kullanılarak aynı sağlayıcıdan gelen farklı akışların elenmesi önlendi.
-  - `sessionStorage` (`cp_streams_*`) önbelleğinden 0 ms tohumlama eklendi; boş/ara `onUpdate` yanıtlarının mevcut sonuçları ezmesi engellendi ve üst zaman aşımı `44 sn` olarak `providerAggregator` penceresiyle eşitlendi.
+### Çevrimdışı İndirme ve Oynatma (EXE ve APK)
+- **Diskten Doğrudan Akış (`server/mediaServer.js`, `src/services/kabuk/offlineManager.js`, `src/components/player/PlayerModal.js`):**
+  - Masaüstünde `Range` destekli `/api/offline_file/<key>/<name>` yerel HTTP ucu eklendi.
+  - 2 GB üzerindeki HLS ve MP4 indirmelerinin Electron IPC üzerinden RAM'e kopyalanarak hata vermesi giderildi; parçalar doğrudan diskten akıtılır.
+  - `PlayerModal.js`, `DownloadsView` tarafından hazırlanan `offlinePlaybackUrl` değerini iptal edip yeniden yüklemeyecek şekilde güncellendi.
+- **Çoklu İzli HLS İndirme — Ses ve Altyazı (`src/services/kabuk/offlineManager.js`):**
+  - `downloadHlsBundle` artık `#EXT-X-MEDIA:TYPE=AUDIO` ve `#EXT-X-MEDIA:TYPE=SUBTITLES` akışlarını (Türkçe/varsayılan öncelikli) video ile birlikte indirip yerel master `#EXTM3U` listesinde birleştirir.
+  - Ayrı ses akışı kullanan kaynakların (ör. `Pulse Prime`, `Pulse Zirve`, `Pulse Çift`) sessiz indirilmesi giderildi.
 
-### Çevrimdışı İndirme ve Canlı Kuyruk (EXE ve APK)
-- **Canlı İndirme Kayıt Defteri ve Hata Düzeltmesi (`src/services/kabuk/offlineManager.js`):**
-  - Aktif indirmeler bellek içi `activeDownloads` haritasında izlenir; `getActiveOfflineDownloads()`, `cancelOfflineDownload(key)` ve `dismissOfflineDownloadEntry(key)` dışa aktarıldı.
-  - `getOfflineFetchUrl` ve `resolvePlaylistUrl` önbellekten veya eski porttan gelen `/api/hls_proxy?...` adreslerini güncel ağ geçidi origin'i, `__cp_token` ve başlıklarla yeniden oluşturacak şekilde düzeltilerek `Failed to fetch` hatası giderildi.
-  - `downloadHlsBundle` ilerleme yayını `0` yerine gerçek parça yüzdesi (`%5`–`%98`) ile güncellendi.
-- **İndirilenler Ekranı (`src/views/DownloadsView.js`, `src/styles/downloads-premium.css`):**
-  - Aktif/Kayıtlı/Arşiv KPI şeridi, animasyonlu depolama çubuğu, yerinde güncellenen **Şu Anda İndiriliyor** canlı kuyruk bölümü (yüzde, boyut, hız, iptal/kaldırma) ve tek sezonlu dizileri açık getiren kayıtlı içerik görünümü eklendi.
-
-### Arayüz ve Yönlendirme Düzeltmeleri (EXE ve APK)
-- **Şanslı Çark Detay Rotası (`src/components/modals/RandomPickerModal.js`):**
-  - `#lw3d-detail` yönlendirmesi `#/${mediaType}/${item.id}` yerine `#detail?type=${mediaType}&id=${item.id}` olarak düzeltildi.
-- **Mobil/Dokunmatik Izgara Kart Genişlemesi (`src/components/ui/MediaCard.js`, `src/styles/card-polish.css`):**
-  - Dokunmatik uzun basış (`220 ms`) ve görünür genişletme düğmesi `.card-rail` dışındaki tüm ızgara kapsayıcılarına (`.media-grid`, `.discover-grid`, `.popular-grid`, `.library-grid`) yayıldı; `16:9` yüzen önizleme ve `::before` yer tutucusu eklendi.
+### CI / Otomasyon Temizliği
+- **GitHub Actions (`.github/workflows/provider-health-monitor.yml`):**
+  - Zamanlanmış ve başarısız olan `Provider Health & Drift Monitor` iş akışı depodan kaldırıldı.
 
 ### Derleme ve Paket Bilgileri
-- `version`: `2.5.7`, `versionCode`: `257`
+- `version`: `2.5.8`, `versionCode`: `258`
 - Android APK mevcut kalıcı imza anahtarıyla imzalanır; önceki resmî sürümlerin üzerine doğrudan güncellenir.
 - Dağıtım paketleri: Android APK, Windows NSIS EXE, Linux DEB, Linux Flatpak.
